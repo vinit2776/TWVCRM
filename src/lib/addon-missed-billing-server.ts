@@ -12,6 +12,8 @@ export interface AddonMissedBillingRow extends MissedAddonBilling {
   addon_description: string;
   /** Set when a pro-rata invoice for this add-on and month was already raised. */
   raised_invoice_number: string | null;
+  /** That invoice's status ("draft" until it is emailed to the customer). */
+  raised_invoice_status: string | null;
 }
 
 export interface AddonMissedBillingReport {
@@ -84,6 +86,7 @@ export async function loadAddonMissedBilling(admin: SupabaseClient, contractId: 
         addon_id: addon.id as string,
         addon_description: terms.description,
         raised_invoice_number: (existing?.invoice_number as string | undefined) ?? null,
+        raised_invoice_status: (existing?.status as string | undefined) ?? null,
       });
     }
     for (const h of result.byHand) report.byHand.push({ addon_description: terms.description, ...h });
