@@ -69,7 +69,7 @@ export function draftProblem(d: DeductionDraft): string | null {
   return null;
 }
 
-async function upload(file: File): Promise<{ file_url: string; file_name: string }> {
+export async function uploadDeductionFile(file: File): Promise<{ file_url: string; file_name: string }> {
   if (file.size > MAX_FILE_BYTES) throw new Error(`${file.name} is over 10 MB`);
   const supabase = createBrowserClient();
   const ext = file.name.split(".").pop() ?? "bin";
@@ -85,8 +85,8 @@ export async function draftsToPayload(drafts: DeductionDraft[]): Promise<NewDedu
   const out: NewDeductionPayload[] = [];
   for (const d of drafts) {
     const files: NewDeductionPayload["files"] = [];
-    if (d.creditNoteFile) files.push({ ...(await upload(d.creditNoteFile)), file_role: "credit_note" });
-    for (const f of d.proofFiles) files.push({ ...(await upload(f)), file_role: "proof" });
+    if (d.creditNoteFile) files.push({ ...(await uploadDeductionFile(d.creditNoteFile)), file_role: "credit_note" });
+    for (const f of d.proofFiles) files.push({ ...(await uploadDeductionFile(f)), file_role: "proof" });
     out.push({
       kind: d.kind,
       reason: d.reason,

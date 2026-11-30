@@ -44,7 +44,8 @@ import { VendorEmailBanner } from "@/components/finance-intelligence/vendor-emai
 import { ElectricityBillBreakupCard } from "@/components/procurement/electricity-bill-breakup-card";
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
-import { BillDeductionsCard } from "@/components/procurement/bill-deductions-card";
+import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
+import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
@@ -158,6 +159,8 @@ export default function VendorBillDetailPage() {
   // Approval
   const [approveLoading, setApproveLoading] = useState(false);
   const [approveDialog, setApproveDialog] = useState(false);
+  // Discount / credit-note claims on this bill (reported by the Deductions card)
+  const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
@@ -510,6 +513,15 @@ export default function VendorBillDetailPage() {
 
   const vendor = bill.procurement_vendors as { id: string; name: string; contact_name?: string; contact_phone?: string } | null;
   const billGst   = Number(bill.gst_amount ?? 0);
+  // Claims must be decided before approving; accepted ones lower what Accounts will pay.
+  const deductionLikes = deductionRows.map((r) => ({
+    kind: r.kind, status: r.status,
+    claimed_amount: Number(r.claimed_amount), claimed_gst: Number(r.claimed_gst),
+    accepted_amount: r.accepted_amount == null ? null : Number(r.accepted_amount),
+    accepted_gst: r.accepted_gst == null ? null : Number(r.accepted_gst),
+  }));
+  const deductionApproveBlock = deductionsBlockApproval(deductionLikes);
+  const acceptedDeductions = acceptedDeductionTotal(deductionLikes);
   const remaining = Number(bill.total_amount) + billGst - Number(bill.amount_paid);
   const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
@@ -690,11 +702,15 @@ export default function VendorBillDetailPage() {
                   setApproveDialog(true);
                 }}
                 className="bg-green-600 hover:bg-green-700"
-                disabled={approveLoading || rejectLoading}
+                disabled={approveLoading || rejectLoading || !!deductionApproveBlock}
+                title={deductionApproveBlock ?? undefined}
               >
                 {approveLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
                 <CheckCircle2 className="h-4 w-4 mr-1" /> Approve
               </Button>
+              {deductionApproveBlock && (
+                <p className="basis-full text-xs text-amber-700">{deductionApproveBlock} See Discounts &amp; credit notes below.</p>
+              )}
             </>
           )}
           {bill.approval_status === "approved" &&
@@ -958,6 +974,8 @@ export default function VendorBillDetailPage() {
               paymentStatus={bill.payment_status}
               totalAmount={Number(bill.total_amount)}
               gstAmount={Number(bill.gst_amount ?? 0)}
+              canDecide={currentUserRole === "admin" && bill.approval_status === "pending"}
+              onLoaded={setDeductionRows}
               onChanged={fetchAll}
             />
             {bill.notes && (
@@ -1708,6 +1726,13 @@ export default function VendorBillDetailPage() {
             <p className="text-sm text-muted-foreground">
               Invoice total: <strong>{formatCurrency(Number(bill.total_amount))}</strong>
             </p>
+            {acceptedDeductions > 0 && (
+              <p className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900" data-testid="approve-net-payable">
+                Accepted deductions of {formatCurrency(acceptedDeductions)} lower what Accounts pays: invoice incl. GST{" "}
+                {formatCurrency(billGrossPayable(bill.total_amount, bill.gst_amount))} → net payable{" "}
+                <strong>{formatCurrency(netPayable(billGrossPayable(bill.total_amount, bill.gst_amount), deductionLikes))}</strong>.
+              </p>
+            )}
 
             {bill.out_of_tolerance && (
               <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 cursor-pointer">

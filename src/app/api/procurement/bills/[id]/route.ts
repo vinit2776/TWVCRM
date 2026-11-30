@@ -10,6 +10,7 @@ import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules
 import { z } from "zod";
 import { checkTieInvoiceToCycle } from "@/lib/procurement/tie-invoice";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
+import { deductionsBlockApproval } from "@/lib/procurement/bill-deductions";
 import { poStatusAfterWithdraw } from "@/lib/procurement/po-status-after-withdraw";
 import {
   approvalAfterAmountChange,
@@ -582,6 +583,23 @@ export async function PATCH(
           { error: "Only pending bills can be approved" },
           { status: 422 }
         );
+      }
+
+      // Every discount / credit-note claim must be decided first, so none slips through unseen.
+      const { data: claimedDeductions } = await supabase
+        .from("vendor_bill_deductions")
+        .select("kind, status, claimed_amount, claimed_gst, accepted_amount, accepted_gst")
+        .eq("bill_id", id)
+        .eq("status", "claimed");
+      const deductionBlock = deductionsBlockApproval(
+        (claimedDeductions ?? []).map((d) => ({
+          kind: d.kind, status: d.status,
+          claimed_amount: Number(d.claimed_amount), claimed_gst: Number(d.claimed_gst),
+          accepted_amount: null, accepted_gst: null,
+        })),
+      );
+      if (deductionBlock) {
+        return NextResponse.json({ error: deductionBlock, code: "DEDUCTIONS_UNDECIDED" }, { status: 422 });
       }
 
       // A bill outside its PO's price tolerance needs the admin to confirm they saw the variance.
