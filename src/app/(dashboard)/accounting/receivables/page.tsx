@@ -22,6 +22,7 @@ import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -73,7 +74,7 @@ interface Contract {
   id: string;
   contract_number: string;
   title?: string;
-  billing_mode?: "proforma_first" | "gst_direct" | null;
+  billing_mode?: InvoiceType | null;
   lead?: Lead;
 }
 
@@ -99,6 +100,7 @@ interface AggregatorRef {
   primary_email?: string | null;
   primary_phone?: string | null;
   gst_number?: string | null;
+  billing_mode?: InvoiceType | null;
 }
 
 interface CaseRef {
@@ -110,6 +112,8 @@ interface CaseRef {
   client_phone?: string | null;
   client_gst_number?: string | null;
   bill_to?: "aggregator" | "client" | null;
+  case_source?: "aggregator" | "direct" | null;
+  billing_mode?: InvoiceType | null;
   aggregator?: AggregatorRef | null;
 }
 
@@ -305,6 +309,20 @@ function customerName(lead?: Lead): string {
   if (!lead) return "—";
   if (lead.company) return lead.company;
   return `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "—";
+}
+
+/** The invoice type a receivable follows, and whose setting it comes from.
+ *  Contract rows carry the contract's mode; VO case rows follow the aggregator
+ *  for aggregator cases (resolveCaseInvoiceType); aggregator rows carry the
+ *  aggregator's. Proposal / ad-hoc / booking rows have no choice, so no badge. */
+function rowInvoiceType(row: { contract?: Contract | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): { type: InvoiceType; from: string } | null {
+  if (row.case) {
+    const r = resolveCaseInvoiceType(row.case);
+    return { type: r.type, from: r.source === "aggregator" ? `aggregator ${row.case.aggregator?.name ?? ""}`.trim() : "this case" };
+  }
+  if (row.aggregator) return { type: row.aggregator.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", from: `aggregator ${row.aggregator.name}` };
+  if (row.contract?.billing_mode) return { type: row.contract.billing_mode, from: `contract ${row.contract.contract_number}` };
+  return null;
 }
 
 /** gst_direct contracts never have a proforma stage — the invoice route is
@@ -1085,6 +1103,19 @@ export default function AccountsReceivablePage() {
                                 {party.kind === "aggregator" && (
                                   <Badge variant="outline" className="text-[10px]">Aggregator</Badge>
                                 )}
+                                {(() => {
+                                  const it = rowInvoiceType(r);
+                                  if (!it) return null;
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${INVOICE_TYPE_COLORS[it.type]}`}
+                                      title={`${INVOICE_TYPE_HINTS[it.type]}${it.from ? ` Set on ${it.from}.` : ""}`}
+                                    >
+                                      {INVOICE_TYPE_LABELS[it.type]}
+                                    </Badge>
+                                  );
+                                })()}
                                 <span className="text-sm text-gray-700">— {customerName(party.lead)}</span>
                               </div>
 
