@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { FollowUpDateTimeInput } from "@/components/shared/followup-datetime-input";
 import { useLocations } from "@/hooks/use-locations";
-import { LEAD_EXTRAS, LEAD_EXTRA_LABELS, WORKSPACE_TYPES, WORKSPACE_TYPE_LABELS } from "@/lib/constants";
+import { JUNK_REASONS, JUNK_REASON_LABELS, LEAD_EXTRAS, LEAD_EXTRA_LABELS, WORKSPACE_TYPES, WORKSPACE_TYPE_LABELS, type JunkReason } from "@/lib/constants";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { ContactBackHints, ContactBackPrefill } from "@/lib/contact-back";
 import { REACHED_UPDATE_KIND, stepsMissing, type Reached } from "@/lib/call-form-steps";
@@ -96,6 +96,7 @@ export function CallInLeadForm({
   const guided = !!contactBack;
   const [real, setReal] = useState<"real" | "junk" | null>(guided && !contactBack?.needsReview ? "real" : null);
   const [reached, setReached] = useState<Reached | null>(null);
+  const [junkReason, setJunkReason] = useState<JunkReason | null>(null);
   const [existing, setExisting] = useState<{ id: string; name: string } | null>(null);
 
   // Our standard rates, only to estimate a price when neither a quote nor a budget is given.
@@ -154,7 +155,7 @@ export function CallInLeadForm({
   const hasLocation = locationIds.length > 0 || (otherOn && otherLocation.trim() !== "");
   const contactOk = (phone.trim() !== "" || email.trim() !== "") && emailOk;
   const missing = guided
-    ? stepsMissing({ real, reached, hasLocation, hasType: types.length > 0, contactOk, hasWhen: !!followUp, hasWhat: !!followUpNote.trim() })
+    ? stepsMissing({ real, reached, hasLocation, hasType: types.length > 0, contactOk, hasWhen: !!followUp, hasWhat: !!followUpNote.trim(), hasJunkReason: junkReason !== null })
     : [];
   const canSave = guided
     ? missing.length === 0 && (real === "junk" || reached !== "spoke" || (seats >= 1 && emailOk))
@@ -191,7 +192,7 @@ export function CallInLeadForm({
       try {
         // Not a real enquiry: it goes to Spam (restorable from the Enquiry Log) and nothing else is saved.
         if (real === "junk") {
-          const err = await post(`/api/enquiries/${contactBack.enquiryId}/spam`, { spam: true });
+          const err = await post(`/api/enquiries/${contactBack.enquiryId}/spam`, { spam: true, junk_reason: junkReason });
           if (err) return void toast.error(err);
           toast.success("Marked as not an enquiry. It is in the Spam section of the Enquiry Log.");
           return finish(null);
@@ -322,7 +323,15 @@ export function CallInLeadForm({
               <button type="button" className={chip(real === "junk")} onClick={() => setReal("junk")}>Not an enquiry</button>
             </div>
             {real === "junk" && (
-              <p className="text-xs text-muted-foreground">It goes to Spam, out of the queue and every count. You can restore it from the Enquiry Log.</p>
+              <>
+                <p className="text-xs font-medium">Why is it not an enquiry? <span className="font-normal text-muted-foreground">one reason, so junk can be counted by cause</span></p>
+                <div className="flex flex-wrap gap-2">
+                  {JUNK_REASONS.map((r) => (
+                    <button key={r} type="button" className={chip(junkReason === r)} onClick={() => setJunkReason(r)}>{JUNK_REASON_LABELS[r]}</button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">It goes to Spam, out of the queue and every count. You can restore it from the Enquiry Log.</p>
+              </>
             )}
           </Step>
           {real === "real" && (
