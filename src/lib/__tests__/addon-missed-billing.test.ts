@@ -49,6 +49,21 @@ describe("missedAddonBilling", () => {
     expect(missedAddonBilling(valet, [carried]).missed).toEqual([]);
   });
 
+  it("skips a first invoice that already prints the add-on as a pro-rata line", () => {
+    const withLine = {
+      ...prorata,
+      line_items: [{ label: "Rent", items: [{ description: "Pro-Rata Valet Parking (Nov 20–30)", amount: 1100 }] }],
+    };
+    expect(missedAddonBilling(valet, [withLine]).missed).toEqual([]);
+  });
+
+  it("prices a full-month add-on on a proposal invoice covering a whole month", () => {
+    const first: IssuedRentStatement = { ...prorata, period_start: "2026-11-01", period_end: "2026-11-30", line_items: [{ type: "rent", label: "Proposal Items", items: [{ description: "Private cabin", amount: 20000 }] }] };
+    const parking = { ...valet, description: "Car parking charges", amount: 3500, effective_from: "2026-11-01" };
+    const [row] = missedAddonBilling(parking, [first]).missed;
+    expect(row).toMatchObject({ days: 30, subtotal: 3500, tax: 630, total: 4130, month_key: "2026-11" });
+  });
+
   it("skips a statement the add-on has not started by", () => {
     const december = { ...valet, effective_from: "2026-12-01" };
     expect(missedAddonBilling(december, [prorata]).missed).toEqual([]);

@@ -72,7 +72,12 @@ export function missedAddonBilling(addon: AddonTerms, statements: IssuedRentStat
   for (const stmt of statements) {
     const sameMonth = stmt.period_start.slice(0, 7) === stmt.period_end.slice(0, 7);
     const sections = stmt.line_items ?? [];
-    const alreadyCarried = sections.some((s) => (s.items ?? []).some((item) => itemMatchesAddon(item, addon)));
+    // Carried either as the monthly line or as the pro-rata line a first invoice prints
+    // ("Pro-Rata <name> (Nov 20–30)"), whose amount is a part of the month and so has no rate to match.
+    const proRataName = `Pro-Rata ${addon.description}`;
+    const alreadyCarried = sections.some((s) =>
+      (s.items ?? []).some((item) => itemMatchesAddon(item, addon) || String(item.description ?? "").startsWith(proRataName)),
+    );
     if (alreadyCarried) continue;
 
     const month = monthWindow(stmt.period_start);
