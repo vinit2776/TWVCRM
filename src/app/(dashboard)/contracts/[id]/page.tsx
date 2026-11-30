@@ -56,6 +56,8 @@ import { EscalationApprovalActions } from "@/components/contracts/escalation-app
 import { ContractMoratoriumSection } from "@/components/contracts/contract-moratorium-section";
 import { ContractDepositSection } from "@/components/contracts/contract-deposit-section";
 import { partialDepositState, partialDepositWarning } from "@/lib/deposit-activation";
+import { canAcceptProrataShortfall, prorataShortfallWarning, PRORATA_SHORTFALL_REASON_MIN_LENGTH } from "@/lib/prorata-shortfall";
+import type { ProrataShortfall } from "@/lib/prorata-shortfall-server";
 import { ContractDepositAdjustmentsSection } from "@/components/contracts/contract-deposit-adjustments-section";
 import { ContractDepositTopupsSection } from "@/components/contracts/contract-deposit-topups-section";
 import { ContractInvoicesSection } from "@/components/contracts/contract-invoices-section";
@@ -346,7 +348,11 @@ export default function ContractDetailPage({
   };
   const [deferredActivateOpen, setDeferredActivateOpen] = useState(false);
   const [spaceWarningOpen, setSpaceWarningOpen] = useState(false);
-  const [pendingActivateArgs, setPendingActivateArgs] = useState<{ overrideReason?: string; ackPartial?: boolean } | null>(null);
+  const [pendingActivateArgs, setPendingActivateArgs] = useState<{ overrideReason?: string; ackPartial?: boolean; shortfallAck?: { reason: string } } | null>(null);
+  // The proposal's first invoice is part-paid within the agreed bands: activation needs an acknowledgement.
+  const prorataShortfall = (contract?.prorata_shortfall ?? null) as ProrataShortfall | null;
+  const [shortfallOpen, setShortfallOpen] = useState(false);
+  const [shortfallReason, setShortfallReason] = useState("");
   const [partialDepositOpen, setPartialDepositOpen] = useState(false);
 
   // Assigned spaces
@@ -465,21 +471,33 @@ export default function ContractDetailPage({
   };
 
   /** Wraps activation to check space allocation first */
-  const attemptActivation = (overrideReason?: string, ackPartial = false) => {
+  const activationExtras = (ackPartial?: boolean, shortfallAck?: { reason: string }) => ({
+    ...(ackPartial ? { acknowledge_partial_deposit: true } : {}),
+    ...(shortfallAck ? { acknowledge_prorata_shortfall: true, ...(shortfallAck.reason ? { prorata_shortfall_reason: shortfallAck.reason } : {}) } : {}),
+  });
+
+  const attemptActivation = (overrideReason?: string, ackPartial = false, shortfallAck?: { reason: string }) => {
+    // The first invoice is a little short: the balance stays in Receivables, but the person activating must accept that.
+    if (prorataShortfall && !overrideReason && !shortfallAck) {
+      setPendingActivateArgs({ overrideReason, ackPartial });
+      setShortfallReason("");
+      setShortfallOpen(true);
+      return;
+    }
     // The deposit is only part-paid (over half): the person activating must see and accept that.
     if (depositPartialOk && !overrideReason && !ackPartial) {
-      setPendingActivateArgs({ overrideReason });
+      setPendingActivateArgs({ overrideReason, shortfallAck });
       setPartialDepositOpen(true);
       return;
     }
     const validation = validateSpaceAllocation(spaceAllocations, contract?.seats ?? 1);
     if (validation.isUnderAllocated) {
       // Show warning but still allow activation
-      setPendingActivateArgs({ overrideReason, ackPartial });
+      setPendingActivateArgs({ overrideReason, ackPartial, shortfallAck });
       setSpaceWarningOpen(true);
       return;
     }
-    handleStatusUpdate("active", overrideReason, ackPartial ? { acknowledge_partial_deposit: true } : undefined);
+    handleStatusUpdate("active", overrideReason, activationExtras(ackPartial, shortfallAck));
   };
 
   const confirmActivationWithSpaceWarning = () => {
@@ -487,14 +505,23 @@ export default function ContractDetailPage({
     handleStatusUpdate(
       "active",
       pendingActivateArgs?.overrideReason,
-      pendingActivateArgs?.ackPartial ? { acknowledge_partial_deposit: true } : undefined,
+      activationExtras(pendingActivateArgs?.ackPartial, pendingActivateArgs?.shortfallAck),
     );
     setPendingActivateArgs(null);
   };
 
   const confirmPartialDepositActivation = () => {
     setPartialDepositOpen(false);
-    attemptActivation(pendingActivateArgs?.overrideReason, true);
+    attemptActivation(pendingActivateArgs?.overrideReason, true, pendingActivateArgs?.shortfallAck);
+  };
+
+  const confirmProrataShortfallActivation = () => {
+    if (prorataShortfall?.tier === "wide" && shortfallReason.trim().length < PRORATA_SHORTFALL_REASON_MIN_LENGTH) {
+      toast.error(`Say why this can start now (at least ${PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters)`);
+      return;
+    }
+    setShortfallOpen(false);
+    attemptActivation(pendingActivateArgs?.overrideReason, pendingActivateArgs?.ackPartial ?? false, { reason: shortfallReason.trim() });
   };
 
   // Withdraw = terminating a contract that never reached activation. Same
@@ -1319,8 +1346,11 @@ export default function ContractDetailPage({
                 && inv.attribution_purpose !== ACTIVATION_UNBLOCKING_PURPOSE
                 && inv.attribution_purpose !== "security_deposit"
             );
+            // A part-paid first invoice inside the agreed bands (see prorata-shortfall.ts) also opens the gate
+            // for a role allowed to accept it; the balance stays in Receivables.
+            const shortfallOk = !!prorataShortfall && canAcceptProrataShortfall(prorataShortfall.tier, userRole);
             const proposalPaid = isRenewal
-              || (!!contract.proposal_id && (linkedProposal?.payment_status === "paid" || !!paidProrataInvoice));
+              || (!!contract.proposal_id && (linkedProposal?.payment_status === "paid" || !!paidProrataInvoice || shortfallOk));
             const depositRequired = linkedProposal ? Number(linkedProposal.security_deposit_months || 0) > 0 : false;
             // A proposal's collected deposit belongs to whichever contract first
             // claims it at activation (see contracts/[id]/route.ts) — if a
@@ -1374,6 +1404,12 @@ export default function ContractDetailPage({
                     {!proposalMissing && !proposalPaid && (
                       <div>
                         <p>• Proposal payment collected</p>
+                        {prorataShortfall && !shortfallOk && (
+                          <p className="mt-1 pl-3 text-amber-800">
+                            {prorataShortfallWarning(prorataShortfall)} This is more than a small shortfall, so an admin or manager has to activate it
+                            {" "}(or collect the balance of {formatCurrency(prorataShortfall.balance)} in Receivables).
+                          </p>
+                        )}
                         {!linkedUnpaidProrataInvoice && paidInvoiceTaggedElsewhere && (
                           <p className="mt-1 pl-3 text-amber-800">
                             <span className="font-mono">{paidInvoiceTaggedElsewhere.invoice_number}</span>
@@ -3081,6 +3117,45 @@ export default function ContractDetailPage({
             >
               {statusUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Activate Anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Part-paid first invoice: confirm activating with the balance still to collect */}
+      <Dialog open={shortfallOpen} onOpenChange={setShortfallOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Activate with a small balance pending?
+            </DialogTitle>
+            <DialogDescription>
+              The first invoice is almost fully paid. The contract can start now; the balance stays open in Receivables and keeps being followed up until it is paid.
+            </DialogDescription>
+          </DialogHeader>
+          {prorataShortfall && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+              {prorataShortfallWarning(prorataShortfall)}
+            </div>
+          )}
+          {prorataShortfall?.tier === "wide" && (
+            <div>
+              <Label htmlFor="shortfall-reason">Why can this start now, and who agreed? <span className="text-destructive">*</span></Label>
+              <Textarea
+                id="shortfall-reason"
+                value={shortfallReason}
+                onChange={(e) => setShortfallReason(e.target.value)}
+                placeholder="e.g. Customer moving in Monday; balance promised by Friday"
+                className="mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">Kept in the audit trail. At least {PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters.</p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShortfallOpen(false)}>Go Back</Button>
+            <Button className="bg-amber-600 hover:bg-amber-700 text-white" onClick={confirmProrataShortfallActivation}>
+              Activate anyway
             </Button>
           </DialogFooter>
         </DialogContent>
