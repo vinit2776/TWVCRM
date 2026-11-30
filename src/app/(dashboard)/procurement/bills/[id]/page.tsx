@@ -45,6 +45,7 @@ import { VendorEmailBanner } from "@/components/finance-intelligence/vendor-emai
 import { ElectricityBillBreakupCard } from "@/components/procurement/electricity-bill-breakup-card";
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
+import { BillDeductionsCard } from "@/components/procurement/bill-deductions-card";
 import type { VendorBill, PaymentBatchType } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
@@ -950,6 +951,14 @@ export default function VendorBillDetailPage() {
               approvalStatus={bill.approval_status}
               approvedAt={bill.approved_at ?? null}
               documents={bill.vendor_bill_documents ?? []}
+              onChanged={fetchAll}
+            />
+            <BillDeductionsCard
+              billId={bill.id}
+              approvalStatus={bill.approval_status}
+              paymentStatus={bill.payment_status}
+              totalAmount={Number(bill.total_amount)}
+              gstAmount={Number(bill.gst_amount ?? 0)}
               onChanged={fetchAll}
             />
             {bill.notes && (

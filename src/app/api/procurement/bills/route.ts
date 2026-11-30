@@ -15,6 +15,8 @@ import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-serve
 import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
 import { findDuplicateVendorBill, loadElectricityFacts, rememberConnectionName } from "@/lib/electricity-bill-context-server";
+import { newDeductionSchema } from "@/lib/procurement/bill-deductions";
+import { addBillDeduction } from "@/lib/procurement/bill-deductions-server";
 
 // Any 8-4-4-4-12 hex id, which is what Postgres accepts. Zod's strict .uuid() also demands an RFC version
 // nibble, which would reject perfectly valid database ids (e.g. a hand-seeded location).
@@ -52,6 +54,8 @@ const createBillSchema = z.object({
   acknowledge_mismatch: z.boolean().default(false),
   // Required when the invoice falls outside the PO's price tolerance.
   tolerance_exception_reason: z.string().trim().max(500).optional().nullable(),
+  // Discounts / credit notes / damage the uploader is claiming against this bill (proof already uploaded).
+  deductions: z.array(newDeductionSchema).max(10).default([]),
   // Teach the connection this wording so the next bill carrying it is recognised by itself.
   remember_name: z.boolean().default(false),
 }).refine(
@@ -497,10 +501,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 
+  // Deductions claimed with the bill. Added before the auto-approval check so a bill that
+  // carries a claim always waits for a person, never waved through by a rule. A failed claim
+  // never undoes the bill; the uploader is told to add it from the bill page.
+  const deductionWarnings: string[] = [];
+  let deductionsClaimed = 0;
+  for (const d of parsed.data.deductions) {
+    const r = await addBillDeduction(createAdminClient(), { billId: bill.id, userId: dbUser.id, input: d, notify: false });
+    if (r.ok) deductionsClaimed += 1;
+    else deductionWarnings.push(`A deduction of ₹${d.claimed_amount.toLocaleString("en-IN")} was not saved: ${r.error} Add it again from the bill page.`);
+  }
+
   // If this vendor has an active recurring bill rule, see if it clears the
   // guardrails to skip manual approval entirely.
   // An out-of-tolerance bill always waits for a human; no rule may wave it through.
-  const needsHumanReview = !!toleranceFacts?.out_of_tolerance;
+  const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
   if (!needsHumanReview) autoApproval = await tryAutoApproveBill(supabase, bill.id, parsed.data.vendor_id);
   let autoApprovalSource: "recurring_rule" | "amc_cycle" | null = autoApproval.autoApproved ? "recurring_rule" : null;
@@ -534,7 +549,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Teach the connection the wording on this bill, if asked. Best-effort: it never undoes the bill.
-  const warnings: string[] = [];
+  const warnings: string[] = [...deductionWarnings];
   if (rememberName) {
     const r = await rememberConnectionName(createAdminClient(), {
       connectionId: rememberName.connection_id,

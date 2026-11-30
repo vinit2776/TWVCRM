@@ -1,5 +1,31 @@
+import { z } from "zod";
 import { billEditLockReason, type BillEditState } from "@/lib/procurement/bill-edit-rules";
-import type { BillDeductionKind, BillDeductionStatus } from "@/lib/constants";
+import {
+  BILL_DEDUCTION_KINDS,
+  BILL_DEDUCTION_REASONS,
+  type BillDeductionKind,
+  type BillDeductionStatus,
+} from "@/lib/constants";
+
+/** A proof file already uploaded to storage (the vendor's credit note, or a photo/estimate). */
+export const deductionFileSchema = z.object({
+  file_url: z.string().url(),
+  file_name: z.string().trim().min(1).max(255),
+  file_role: z.enum(["credit_note", "proof"]).default("proof"),
+});
+
+/** What the uploader (or approver) sends to claim a deduction. Cross-field rules live in validateNewDeduction. */
+export const newDeductionSchema = z.object({
+  kind: z.enum(BILL_DEDUCTION_KINDS),
+  reason: z.enum(BILL_DEDUCTION_REASONS),
+  description: z.string().trim().min(5, "Say what happened (a few words at least).").max(1000),
+  claimed_amount: z.number().positive("Enter the deduction amount (more than zero)."),
+  claimed_gst: z.number().min(0).default(0),
+  credit_note_number: z.string().trim().max(60).nullish(),
+  credit_note_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  files: z.array(deductionFileSchema).max(10).default([]),
+});
+export type NewDeductionPayload = z.infer<typeof newDeductionSchema>;
 
 /**
  * Vendor bill deductions: discounts, credit notes and damage recoveries that
@@ -49,6 +75,15 @@ export function claimedDeductionTotal(rows: DeductionLike[]): number {
 
 export function openDeductionCount(rows: DeductionLike[]): number {
   return rows.filter((r) => r.status === "claimed").length;
+}
+
+/**
+ * What the vendor is owed on a bill before deductions. `vendor_bills.total_amount` is the
+ * amount BEFORE GST; GST sits in `gst_amount` and Accounts pays the two together. Pass this
+ * (not total_amount alone) as `billTotal` to the net-payable helpers.
+ */
+export function billGrossPayable(totalAmount: number | string, gstAmount: number | string | null | undefined): number {
+  return round2(Number(totalAmount) + Number(gstAmount ?? 0));
 }
 
 /** What Accounts pays: the bill total less accepted deductions. Never negative. */
