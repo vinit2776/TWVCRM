@@ -60,6 +60,7 @@ const CRON_THRESHOLDS: Record<string, number> = {
   // weekly
   "cron/kyc-reminder":            WEEKLY,
   "cron/vendor-email-digest":     WEEKLY,
+  "cron/consumption-reminder":    WEEKLY,
   "cron/invoice-gap-audit":       WEEKLY,
   // monthly
   "cron/billing-reminder":        MONTHLY,
