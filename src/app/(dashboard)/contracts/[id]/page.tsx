@@ -2142,6 +2142,7 @@ export default function ContractDetailPage({
           <div id="section-addons" className="scroll-mt-4">
           <ContractAddonsSection
             contractId={id}
+            leadId={contract.lead_id}
             contractStartDate={contract.start_date}
             contractEndDate={contract.end_date}
             taxPercentage={contract.tax_percentage ?? 18}

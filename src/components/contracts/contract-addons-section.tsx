@@ -25,6 +25,8 @@ import type { ContractAddon } from "@/types";
 
 interface ContractAddonsSectionProps {
   contractId: string;
+  /** The customer's lead, for the link to the page where an invoice is emailed. */
+  leadId?: string | null;
   contractStartDate?: string;
   contractEndDate?: string;
   taxPercentage?: number;
@@ -56,7 +58,7 @@ function emptyForm(termStart?: string, termEnd?: string) {
   };
 }
 
-export function ContractAddonsSection({ contractId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
+export function ContractAddonsSection({ contractId, leadId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
   const [addons, setAddons] = useState<ContractAddon[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -102,7 +104,7 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
         toast.error(json?.error || "Could not raise the invoice");
         return;
       }
-      toast.success(`Invoice ${json.data.invoice_number} created as a draft. Review and send it from Invoices; nothing has gone to the customer.`, { duration: 10000 });
+      toast.success(`Invoice ${json.data.invoice_number} created as a draft. Nothing has gone to the customer yet: open the customer's Proposals tab, find it, and use ⋯ → Email to Lead to send it.`, { duration: 12000 });
       fetch();
     } finally {
       setRaising(null);
@@ -260,6 +262,10 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
     }
   }
 
+  // A raised invoice that has been sent (or paid) is billed: nothing left to warn about.
+  const outstanding = missed.filter((r) => !r.raised_invoice_number || r.raised_invoice_status === "draft");
+  const proposalsHref = leadId ? `/leads/${leadId}?tab=proposals` : null;
+
   const active = addons.filter(a => a.is_active);
   const inactive = addons.filter(a => !a.is_active);
   const today = new Date().toISOString().split("T")[0];
@@ -282,13 +288,13 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
           </div>
         </CardHeader>
         <CardContent className="pt-0">
-          {missed.length > 0 && (
+          {outstanding.length > 0 && (
             <div className="mb-3 space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
               <p className="flex items-center gap-1.5 font-semibold">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 Not billed yet: invoices already issued don&apos;t include these add-ons
               </p>
-              {missed.map((row) => {
+              {outstanding.map((row) => {
                 const key = `${row.addon_id}:${row.month_key}`;
                 return (
                   <div key={key} className="flex flex-wrap items-center justify-between gap-2">
@@ -297,7 +303,13 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
                       {formatCurrency(row.subtotal)} + {row.tax_percentage}% GST = <span className="font-medium">{formatCurrency(row.total)}</span>
                     </span>
                     {row.raised_invoice_number ? (
-                      <span>Raised as <Link href="/invoices" className="font-medium underline">{row.raised_invoice_number}</Link>. Send it from Invoices.</span>
+                      <span>
+                        Raised as <span className="font-medium">{row.raised_invoice_number}</span>, <span className="font-medium">draft, not sent to the customer yet</span>.{" "}
+                        {proposalsHref ? (
+                          <Link href={proposalsHref} className="font-medium underline">Open the customer&apos;s Proposals tab</Link>
+                        ) : "Open the customer's Proposals tab"}
+                        {" "}and use ⋯ → Email to Lead on it.
+                      </span>
                     ) : !readOnly && canEndBilling ? (
                       <Button size="sm" variant="outline" className="h-7 bg-white" disabled={raising === key} onClick={() => raiseMissed(row)}>
                         {raising === key && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
@@ -307,7 +319,7 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
                   </div>
                 );
               })}
-              <p className="text-amber-800">This creates a draft invoice on this contract; nothing is sent to the customer until you send it from Invoices. Once sent it is followed up in Receivables.</p>
+              <p className="text-amber-800">This creates a draft invoice on this contract; nothing is sent to the customer until you email it from the customer&apos;s Proposals tab (⋯ → Email to Lead). Once sent it is followed up in Receivables, and this warning clears.</p>
             </div>
           )}
           {loading ? (
