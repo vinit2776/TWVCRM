@@ -113,6 +113,7 @@ describe("who and when", () => {
     expect(issueBlocker("admin", "accepted", false)).toContain("payment is recorded in full");
     expect(issueBlocker("manager", "paid", true)).toContain("Only an admin");
     expect(issueBlocker("admin", "paid", true)).toBeNull();
+    expect(issueBlocker("admin", "paid", true, false)).toContain("accepted the terms");
     expect(issueBlocker("admin", "issued", true)).toBe("Already issued.");
     expect(issueBlocker("admin", "void", true)).toBe("This order is void.");
   });

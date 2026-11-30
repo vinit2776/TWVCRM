@@ -66,3 +66,21 @@ export function buildReceiptEmail(i: ReceiptEmailInput) {
     ),
   };
 }
+
+export interface IssuedEmailInput {
+  customerName: string; companyName: string; purposeLabel: string; centre: string; validUntilLabel: string; verifyUrl: string; reference: string;
+}
+
+/** Sent when the NOC is stamped, sealed and issued. The certificate is attached. */
+export function buildIssuedEmail(i: IssuedEmailInput) {
+  return {
+    subject: `Your No Objection Certificate for ${i.companyName}`,
+    html: shell(
+      `<p>Dear ${esc(i.customerName)},</p>
+       <p>Your No Objection Certificate for <b>${esc(i.companyName)}</b> is issued and attached to this email.</p>` +
+        table([["For", `NOC · ${i.purposeLabel} · ${i.centre}`], ["Reference", i.reference], ["Valid till", i.validUntilLabel]]) +
+        `<p>It is valid until the end of your agreement and is not carried into a renewal; a renewed agreement needs a new NOC. Anyone can check that it is genuine:</p>` +
+        button(i.verifyUrl, "Verify this certificate"),
+    ),
+  };
+}

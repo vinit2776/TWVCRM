@@ -10,6 +10,7 @@ export interface NocBundle {
     sent_at: string | null; sent_to: string | null; accepted_at: string | null; accepted_by_name: string | null; accepted_by_designation: string | null;
     accepted_text_hash: string | null; accepted_ip: string | null; accepted_user_agent: string | null; acceptance_document_id: string | null;
     razorpay_link_id: string | null; razorpay_link_url: string | null; paid_at: string | null; payment_reference: string | null; created_at: string;
+    issued_at: string | null; issued_by: string | null; stamp_reference: string | null; issued_document_id: string | null; verify_code: string | null; issued_sent_at: string | null;
   };
   reference: string;
   centreName: string;
