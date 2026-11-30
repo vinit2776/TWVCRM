@@ -27,6 +27,10 @@ interface PendingBookingPayment {
 interface Props {
   /** Fires after a payment is verified or rejected so the tab count can refresh. */
   onChanged?: () => void;
+  /** The inbox search box (debounced). This list is loaded whole, so it filters here. */
+  search?: string;
+  /** The parent already shows a heading (All open); skip this list's own. */
+  hideHeading?: boolean;
 }
 
 /**
@@ -39,7 +43,7 @@ interface Props {
  * PATCH /api/booking-payments/[id] — the same call the booking page makes — so
  * a verified payment still flips the booking to paid and raises its GST task.
  */
-export function BookingPaymentsToVerify({ onChanged }: Props) {
+export function BookingPaymentsToVerify({ onChanged, search = "", hideHeading }: Props) {
   const [items, setItems] = useState<PendingBookingPayment[]>([]);
   // A snapshot, so the panel keeps showing the payment while the list reloads.
   const [opened, setOpened] = useState<PendingBookingPayment | null>(null);
@@ -122,16 +126,29 @@ export function BookingPaymentsToVerify({ onChanged }: Props) {
     [opened, load, onChanged],
   );
 
-  if (items.length === 0) return null;
+  const needle = search.trim().toLowerCase();
+  const shown = needle
+    ? items.filter((p) =>
+        [p.customer, p.booking_number, p.reported_by, p.payment_reference, String(p.amount)].some((v) =>
+          v?.toLowerCase().includes(needle),
+        ),
+      )
+    : items;
+
+  if (shown.length === 0) return null;
 
   return (
     <div className="space-y-2">
-      <h3 className="text-sm font-medium">Booking payments to verify</h3>
-      <p className="text-xs text-muted-foreground -mt-1">
-        Recorded without a verification report, so they would not otherwise appear here.
-      </p>
+      {!hideHeading && (
+        <>
+          <h3 className="text-sm font-medium">Booking payments to verify</h3>
+          <p className="text-xs text-muted-foreground -mt-1">
+            Recorded without a verification report, so they would not otherwise appear here.
+          </p>
+        </>
+      )}
       <div className="rounded-lg border divide-y">
-        {items.map((p) => (
+        {shown.map((p) => (
           <button
             key={p.id}
             type="button"

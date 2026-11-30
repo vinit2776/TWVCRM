@@ -45,7 +45,7 @@ export async function POST(
 
   if (!row) {
     return NextResponse.json(
-      { error: "Nothing to chase — this receivable is settled, cancelled, or not chaseable" },
+      { error: "Nothing to chase — this receivable is settled, cancelled, not chaseable, or an invoice that has not been sent yet (send it first)" },
       { status: 404 },
     );
   }

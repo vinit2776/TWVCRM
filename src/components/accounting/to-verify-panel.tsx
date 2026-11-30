@@ -27,8 +27,13 @@ import type { QueryListItem } from "@/lib/queries/types";
 interface Props {
   /** Fires after any outcome so the tab count and sidebar badge can refresh. */
   onChanged?: () => void;
-  /** The inbox search box. /api/queries has no text search, so this filters the loaded rows. */
+  /** The inbox search box (already debounced). Searched on the server across every open
+   *  report, not just the page loaded, so a customer is found however far down the list. */
   search?: string;
+  /** Limit to reports on one kind of record, e.g. "booking" for the Bookings tab. */
+  entityType?: string;
+  /** Render nothing (not an empty-state box) when there is nothing to verify, for use inside All open. */
+  hideWhenEmpty?: boolean;
 }
 
 function daysWaiting(createdAt: string): number {
@@ -45,7 +50,7 @@ const CHECKED_CHIP_CLASS: Record<LastCheckedTone, string> = {
   stale: "bg-muted text-muted-foreground",
 };
 
-export function ToVerifyPanel({ onChanged, search = "" }: Props) {
+export function ToVerifyPanel({ onChanged, search = "", entityType, hideWhenEmpty }: Props) {
   const [items, setItems] = useState<QueryListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,9 +63,11 @@ export function ToVerifyPanel({ onChanged, search = "" }: Props) {
 
   const url = useCallback((cursor?: string | null) => {
     const params = new URLSearchParams({ tab: "open", kind: "payment_reported" });
+    if (entityType) params.set("entity_type", entityType);
+    if (search.trim()) params.set("q", search.trim());
     if (cursor) params.set("cursor", cursor);
     return `/api/queries?${params.toString()}`;
-  }, []);
+  }, [entityType, search]);
 
   const loadFirstPage = useCallback(async () => {
     setLoading(true);
@@ -108,19 +115,9 @@ export function ToVerifyPanel({ onChanged, search = "" }: Props) {
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const needle = search.trim().toLowerCase();
-  const visibleItems = needle
-    ? items.filter((item) =>
-        [
-          item.entity?.title,
-          item.entity?.reference,
-          item.entity?.subtitle,
-          item.created_by.full_name,
-          item.reported_payment?.payment_reference,
-          item.reported_amount != null ? String(item.reported_amount) : null,
-        ].some((v) => v?.toLowerCase().includes(needle)),
-      )
-    : items;
+  const visibleItems = items;
+
+  if (hideWhenEmpty && items.length === 0) return null;
 
   if (loading && items.length === 0) {
     return (
@@ -139,15 +136,9 @@ export function ToVerifyPanel({ onChanged, search = "" }: Props) {
   if (items.length === 0) {
     return (
       <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-        Nothing to verify. Reported payments waiting on a bank check will show up here.
-      </div>
-    );
-  }
-
-  if (visibleItems.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-        No reported payments match “{search.trim()}”.
+        {search.trim()
+          ? `No reported payments match “${search.trim()}”.`
+          : "Nothing to verify. Reported payments waiting on a bank check will show up here."}
       </div>
     );
   }

@@ -15,6 +15,9 @@ interface VerifyResult {
   approved_by?: string;
   company?: string;
   brand?: string;
+  holder?: string;
+  premises?: string;
+  valid_until?: string;
   message?: string;
 }
 
@@ -93,7 +96,7 @@ export default function PublicVerifyPage() {
                     <ShieldCheck className="h-8 w-8 text-green-600" />
                   </div>
                   <h2 className="text-xl font-bold text-green-700">Verified & Authentic</h2>
-                  <p className="text-sm text-gray-500 mt-1">This approval is genuine and cryptographically verified.</p>
+                  <p className="text-sm text-gray-500 mt-1">{result.holder ? "This certificate was issued by us and is currently valid." : "This approval is genuine and cryptographically verified."}</p>
                 </div>
 
                 <div className="space-y-3 text-sm">
@@ -101,14 +104,36 @@ export default function PublicVerifyPage() {
                   <Row label="Reference" value={result.reference} mono />
                   {result.department && <Row label="Department" value={result.department} capitalize />}
                   <Row label="Status" value={result.status} capitalize />
-                  <Row label="Approved On" value={result.approved_on} />
-                  <Row label="Approved By" value={result.approved_by} />
+                  {result.holder && <Row label="Issued to" value={result.holder} />}
+                  {result.premises && <Row label="Centre" value={result.premises} />}
+                  <Row label={result.holder ? "Issued On" : "Approved On"} value={result.approved_on} />
+                  {result.valid_until && <Row label="Valid Till" value={result.valid_until} />}
+                  <Row label={result.holder ? "Issued By" : "Approved By"} value={result.approved_by} />
+                </div>
+              </div>
+            )}
+
+            {/* Found — a certificate that has expired */}
+            {result && result.found && !result.is_valid && result.valid_until && !loading && (
+              <div>
+                <div className="text-center mb-6">
+                  <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-amber-100 mb-3">
+                    <ShieldAlert className="h-8 w-8 text-amber-600" />
+                  </div>
+                  <h2 className="text-xl font-bold text-amber-700">Genuine, but Expired</h2>
+                  <p className="text-sm text-gray-500 mt-1">This certificate was issued by us but is no longer valid. It ended with the agreement it was issued for.</p>
+                </div>
+                <div className="space-y-3 text-sm">
+                  <Row label="Type" value={result.type} />
+                  <Row label="Reference" value={result.reference} mono />
+                  {result.holder && <Row label="Issued to" value={result.holder} />}
+                  <Row label="Expired On" value={result.valid_until} />
                 </div>
               </div>
             )}
 
             {/* Found — Signature Mismatch */}
-            {result && result.found && !result.is_valid && !loading && (
+            {result && result.found && !result.is_valid && !result.valid_until && !loading && (
               <div>
                 <div className="text-center mb-6">
                   <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-amber-100 mb-3">
