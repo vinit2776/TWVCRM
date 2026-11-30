@@ -31,6 +31,7 @@ import { CreditNoteUploadDialog } from "@/components/billing/credit-note-upload-
 import { StatementPaymentPanel } from "@/components/billing/payment-collected-panel";
 import { CaseAdhocInvoices } from "@/components/cases/case-adhoc-invoices";
 import type { InboxPayment } from "@/lib/tally-handoff";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS } from "@/lib/invoice-type";
 
 interface CaseBillingTabProps {
   caseId: string;
@@ -38,6 +39,7 @@ interface CaseBillingTabProps {
 
 interface CaseBillingInfo {
   case_source: "aggregator" | "direct";
+  aggregator_id?: string | null;
   bill_to: "aggregator" | "client" | null;
   billing_mode: "proforma_first" | "gst_direct";
   client_name: string | null;
@@ -543,6 +545,33 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
               {caseInfo.billing_mode === "gst_direct"
                 ? "Tax invoice issued directly · Accountant creates it in Tally, then the customer is billed · No proforma"
                 : "Proforma invoice sent immediately with a payment link · Real GST invoice issued once paid"}
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {caseInfo?.case_source === "aggregator" && (
+        <Card>
+          <CardContent className="py-4 space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-sm font-medium">Invoice Type</p>
+              <Badge variant="outline" className={`text-xs ${INVOICE_TYPE_COLORS[resolvedBillingMode]}`}>
+                {INVOICE_TYPE_LABELS[resolvedBillingMode]}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {INVOICE_TYPE_HINTS[resolvedBillingMode]} Set on the aggregator
+              {caseInfo.aggregator?.name ? (
+                <>
+                  {" "}
+                  {caseInfo.aggregator_id ? (
+                    <Link href={`/aggregators/${caseInfo.aggregator_id}`} className="text-teal-700 hover:underline">{caseInfo.aggregator.name}</Link>
+                  ) : (
+                    caseInfo.aggregator.name
+                  )}
+                </>
+              ) : null}
+              , not on this case. To change it, edit the aggregator&apos;s billing tab; it applies from the next invoice.
             </p>
           </CardContent>
         </Card>
