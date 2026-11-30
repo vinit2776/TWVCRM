@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   acceptedDeductionTotal,
   approvalAfterDeductionAdded,
+  billGrossPayable,
+  newDeductionSchema,
   claimedDeductionTotal,
   creditNoteAwaited,
   deductionAddLockReason,
@@ -159,5 +161,34 @@ describe("adding to an existing bill", () => {
     expect(approvalAfterDeductionAdded("approved")).toBe("reset");
     expect(approvalAfterDeductionAdded("pending")).toBe("keep");
     expect(approvalAfterDeductionAdded("rejected")).toBe("keep");
+  });
+});
+
+describe("bill gross payable", () => {
+  it("adds GST to the pre-GST total, as Accounts pays them together", () => {
+    expect(billGrossPayable(118000, 21240)).toBe(139240);
+    expect(billGrossPayable("1000.10", "180.02")).toBe(1180.12);
+  });
+  it("treats missing GST as zero", () => {
+    expect(billGrossPayable(500, null)).toBe(500);
+    expect(billGrossPayable(500, undefined)).toBe(500);
+  });
+});
+
+describe("newDeductionSchema", () => {
+  const ok = { kind: "credit_note", reason: "defective_material", description: "Dented casing", claimed_amount: 18000, claimed_gst: 3240 };
+  it("accepts a claim and defaults files to none", () => {
+    const r = newDeductionSchema.safeParse(ok);
+    expect(r.success && r.data.files).toEqual([]);
+  });
+  it("rejects unknown kinds, zero amounts and short descriptions", () => {
+    expect(newDeductionSchema.safeParse({ ...ok, kind: "refund" }).success).toBe(false);
+    expect(newDeductionSchema.safeParse({ ...ok, claimed_amount: 0 }).success).toBe(false);
+    expect(newDeductionSchema.safeParse({ ...ok, description: "hi" }).success).toBe(false);
+  });
+  it("defaults a proof file's role and rejects a non-URL", () => {
+    const r = newDeductionSchema.safeParse({ ...ok, files: [{ file_url: "https://x.test/a.jpg", file_name: "a.jpg" }] });
+    expect(r.success && r.data.files[0].file_role).toBe("proof");
+    expect(newDeductionSchema.safeParse({ ...ok, files: [{ file_url: "nope", file_name: "a" }] }).success).toBe(false);
   });
 });

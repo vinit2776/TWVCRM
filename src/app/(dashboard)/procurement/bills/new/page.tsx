@@ -23,6 +23,7 @@ import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hint
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
 import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
+import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
@@ -87,6 +88,8 @@ function NewVendorBillForm() {
 
   // File upload state
   const [invoiceFile, setInvoiceFile] = useState<File | null>(null);
+  // Discounts / credit notes claimed with this bill (optional)
+  const [deductionDrafts, setDeductionDrafts] = useState<DeductionDraft[]>([]);
   // Advisory read of the uploaded invoice (never blocks, never overwrites typed values)
   const [invoiceCheck, setInvoiceCheck] = useState<InvoiceCheckState>({ status: "idle" });
   const extractSeq = useRef(0);
@@ -440,6 +443,10 @@ function NewVendorBillForm() {
     // File is mandatory when linked to a PO
     if (poId && !invoiceFile) return "Please upload the vendor invoice file";
     if (showElectricity && !elecStatus.ok) return elecStatus.reason ?? "Choose the location this electricity bill is for";
+    for (const d of deductionDrafts) {
+      const problem = draftProblem(d);
+      if (problem) return `Deduction: ${problem}`;
+    }
     return null;
   };
 
@@ -481,6 +488,14 @@ function NewVendorBillForm() {
         invoiceFileUrl = urlData.publicUrl;
       }
 
+      let deductions: Awaited<ReturnType<typeof draftsToPayload>> = [];
+      try {
+        deductions = await draftsToPayload(deductionDrafts);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not upload the deduction files");
+        return;
+      }
+
       const payload = {
         po_id: poId ?? null,
         company_id: companyId || null,
@@ -494,6 +509,7 @@ function NewVendorBillForm() {
         invoice_file_url: invoiceFileUrl,
         invoice_check: invoiceCheck.status === "ok" ? buildInvoiceCheckRecord(invoiceCheck.extracted, invoiceFindings) : null,
         replaces_bill_id: replacesBill?.id ?? null,
+        deductions,
         ...(needsToleranceReason ? { tolerance_exception_reason: toleranceReason.trim() } : {}),
         ...(showElectricity
           ? {
@@ -1089,6 +1105,25 @@ function NewVendorBillForm() {
               </span>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Discounts &amp; credit notes <span className="text-xs font-normal text-muted-foreground">(optional)</span></CardTitle>
+        </CardHeader>
+        <CardContent>
+          <BillDeductionsEditor
+            drafts={deductionDrafts}
+            onChange={setDeductionDrafts}
+            gstRatePercent={(() => {
+              const base = parseFloat(totalAmount);
+              const gst = parseFloat(gstAmount);
+              return base > 0 && gst > 0 ? Math.round((gst / base) * 10000) / 100 : 0;
+            })()}
+            billTotal={parseFloat(totalAmount) || 0}
+            billGst={parseFloat(gstAmount) || 0}
+          />
         </CardContent>
       </Card>
 
