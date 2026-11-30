@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ExternalLink, Loader2, Paperclip, Plus } from "lucide-react";
+import { ExternalLink, Loader2, Paperclip, Plus, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import {
@@ -15,16 +17,23 @@ import {
   type BillDeductionReason,
   type BillDeductionStatus,
 } from "@/lib/constants";
-import { billGrossPayable, deductionGross } from "@/lib/procurement/bill-deductions";
+import {
+  billGrossPayable,
+  creditNoteAwaited,
+  deductionGross,
+  validateDecision,
+  type DeductionLike,
+} from "@/lib/procurement/bill-deductions";
 import {
   BillDeductionsEditor,
   draftProblem,
   draftsToPayload,
   newDeductionDraft,
+  uploadDeductionFile,
   type DeductionDraft,
 } from "@/components/procurement/bill-deductions-editor";
 
-interface DeductionRow {
+export interface DeductionRow {
   id: string;
   kind: BillDeductionKind;
   reason: BillDeductionReason;
@@ -49,6 +58,10 @@ interface Props {
   paymentStatus: string;
   totalAmount: number;
   gstAmount: number;
+  /** The signed-in user may accept / change / reject claims (admin) and the bill is pending. */
+  canDecide?: boolean;
+  /** Reports the loaded rows so the bill page can gate Approve and show the net figure. */
+  onLoaded?: (rows: DeductionRow[]) => void;
   /** Called after a change so the bill page can reload (an approved bill goes back to pending). */
   onChanged: () => void | Promise<void>;
 }
@@ -58,7 +71,7 @@ interface Props {
  * in a later change; here a claim is shown as awaiting decision and its adder can withdraw it.
  * Adding to an approved bill asks first, because it sends the bill back for approval.
  */
-export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, totalAmount, gstAmount, onChanged }: Props) {
+export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, totalAmount, gstAmount, canDecide, onLoaded, onChanged }: Props) {
   const [rows, setRows] = useState<DeductionRow[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<DeductionDraft>(newDeductionDraft());
@@ -68,8 +81,10 @@ export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, tota
   const load = useCallback(async () => {
     const res = await fetch(`/api/procurement/bills/${billId}/deductions`);
     const json = await res.json().catch(() => null);
-    setRows(res.ok ? (json?.data as DeductionRow[]) : []);
-  }, [billId]);
+    const next = res.ok ? (json?.data as DeductionRow[]) : [];
+    setRows(next);
+    onLoaded?.(next);
+  }, [billId, onLoaded]);
   useEffect(() => { void load(); }, [load]);
 
   const locked = approvalStatus === "withdrawn" || paymentStatus !== "unpaid";
@@ -167,6 +182,12 @@ export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, tota
               </Button>
             )}
           </div>
+          {r.status === "claimed" && canDecide && !locked && (
+            <DecisionPanel billId={billId} row={r} onDone={async () => { await load(); await onChanged(); }} />
+          )}
+          {(r.status === "claimed" || r.status === "accepted") && !(approvalStatus === "withdrawn") && !r.files.some((f) => f.file_role === "credit_note") && (
+            <AttachCreditNote billId={billId} row={r} onDone={async () => { await load(); await onChanged(); }} />
+          )}
         </div>
       ))}
 
@@ -199,6 +220,129 @@ export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, tota
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function toLike(r: DeductionRow): DeductionLike {
+  return {
+    kind: r.kind, status: r.status,
+    claimed_amount: Number(r.claimed_amount), claimed_gst: Number(r.claimed_gst),
+    accepted_amount: r.accepted_amount == null ? null : Number(r.accepted_amount),
+    accepted_gst: r.accepted_gst == null ? null : Number(r.accepted_gst),
+    hasCreditNoteFile: r.files.some((f) => f.file_role === "credit_note"),
+  };
+}
+
+/** True when the accepted deduction still waits for the vendor's credit note file. Used by the bill page. */
+export function rowAwaitsCreditNote(r: DeductionRow): boolean {
+  return creditNoteAwaited(toLike(r));
+}
+
+/** The approver's decision on one claim: accept as claimed, accept for less, or reject. */
+function DecisionPanel({ billId, row, onDone }: { billId: string; row: DeductionRow; onDone: () => void | Promise<void> }) {
+  const [mode, setMode] = useState<"accept" | "change" | "reject">("accept");
+  const [amount, setAmount] = useState(String(row.claimed_amount));
+  const [gst, setGst] = useState(String(row.claimed_gst));
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    const body =
+      mode === "reject"
+        ? ({ decision: "reject", note } as const)
+        : ({
+            decision: "accept",
+            accepted_amount: mode === "accept" ? Number(row.claimed_amount) : parseFloat(amount),
+            accepted_gst: row.kind === "damage_recovery" ? 0 : mode === "accept" ? Number(row.claimed_gst) : parseFloat(gst) || 0,
+            note: note.trim() || undefined,
+          } as const);
+    const problem = validateDecision(
+      { kind: row.kind, claimed_amount: Number(row.claimed_amount), claimed_gst: Number(row.claimed_gst) },
+      body.decision === "reject"
+        ? { decision: "reject", note }
+        : { decision: "accept", acceptedAmount: body.accepted_amount, acceptedGst: body.accepted_gst, note },
+    );
+    if (problem) { toast.error(problem); return; }
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/procurement/bills/${billId}/deductions/${row.id}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) { toast.error(typeof json.error === "string" ? json.error : "Could not save the decision"); return; }
+      toast.success(mode === "reject" ? "Deduction rejected" : "Deduction accepted");
+      await onDone();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/50 p-2.5">
+      <div className="flex flex-wrap gap-3 text-sm">
+        {([["accept", `Accept ${formatCurrency(deductionGross(row.claimed_amount, row.claimed_gst))}`], ["change", "Change amount"], ["reject", "Reject"]] as const).map(([m, label]) => (
+          <label key={m} className="flex items-center gap-1.5">
+            <input type="radio" name={`decide-${row.id}`} checked={mode === m} onChange={() => setMode(m)} /> {label}
+          </label>
+        ))}
+      </div>
+      {mode === "change" && (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1"><Label className="text-xs">Accepted amount before GST (₹)</Label><Input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
+          <div className="space-y-1"><Label className="text-xs">Accepted GST (₹)</Label><Input type="number" step="0.01" disabled={row.kind === "damage_recovery"} value={row.kind === "damage_recovery" ? "0" : gst} onChange={(e) => setGst(e.target.value)} /></div>
+        </div>
+      )}
+      {mode !== "accept" && (
+        <div className="space-y-1">
+          <Label className="text-xs">{mode === "reject" ? "Why are you rejecting it? (required)" : "Why was the amount changed? (required)"}</Label>
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Visible to the uploader and Accounts" />
+        </div>
+      )}
+      <Button size="sm" disabled={saving} onClick={submit}>
+        {saving && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} Save decision
+      </Button>
+    </div>
+  );
+}
+
+/** Attaches the vendor's credit note to a claim, in any approval state (it often arrives late). */
+function AttachCreditNote({ billId, row, onDone }: { billId: string; row: DeductionRow; onDone: () => void | Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const awaited = row.status === "accepted";
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      {awaited && <span className="text-amber-700">Vendor credit note awaited.</span>}
+      <label className="inline-flex cursor-pointer items-center gap-1 rounded border bg-white px-2 py-0.5 hover:bg-muted">
+        {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />} Attach credit note
+        <input
+          type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png,.webp" disabled={busy}
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (!file) return;
+            setBusy(true);
+            try {
+              const up = await uploadDeductionFile(file);
+              const res = await fetch(`/api/procurement/bills/${billId}/deductions/${row.id}/files`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ files: [{ ...up, file_role: "credit_note" }] }),
+              });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) { toast.error(typeof json.error === "string" ? json.error : "Could not attach the file"); return; }
+              toast.success("Credit note attached");
+              await onDone();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Upload failed");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      </label>
     </div>
   );
 }

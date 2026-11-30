@@ -74,6 +74,36 @@ function summarizeContract(c: AuditChanges, action: string): AuditSummary | null
 }
 
 function summarizeVendorBill(c: AuditChanges, action: string): AuditSummary | null {
+  // ── Deductions: credit notes, discounts, damage recoveries ─────────────
+  if (has(c, "deduction_decided")) {
+    const text = String(c.deduction_decided.new ?? "");
+    const accepted = text.startsWith("accepted");
+    return {
+      label: accepted ? "Deduction accepted" : "Deduction rejected",
+      tone: accepted ? "green" : "red",
+      flag: true,
+      detail: text.replace(/^(accepted|rejected)\s*/, "") || undefined,
+    };
+  }
+  if (has(c, "deduction_added")) {
+    const reset = has(c, "approval_reset");
+    return {
+      label: reset ? "Deduction claimed — sent back for approval" : "Deduction claimed",
+      tone: "amber",
+      flag: true,
+      detail: String(c.deduction_added.new ?? "") || undefined,
+    };
+  }
+  if (has(c, "deduction_withdrawn")) {
+    return { label: "Deduction withdrawn", tone: "grey", detail: String(c.deduction_withdrawn.old ?? "") || undefined };
+  }
+  if (has(c, "deduction_credit_note_attached")) {
+    return { label: "Vendor credit note attached", tone: "green", detail: String(c.deduction_credit_note_attached.new ?? "") || undefined };
+  }
+  if (has(c, "deduction_proof_added")) {
+    return { label: "Deduction proof added", tone: "blue", detail: String(c.deduction_proof_added.new ?? "") || undefined };
+  }
+
   // ── Admin rollbacks (src/lib/procurement/admin-rollback.ts) ────────────
   if (action === "rollback") {
     const kind = (c.rollback_kind?.new as string | null) ?? "";
