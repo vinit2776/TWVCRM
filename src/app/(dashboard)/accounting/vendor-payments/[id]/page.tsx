@@ -488,6 +488,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
         setTdsRate(rate);
         setTdsRateMin(json.pan_available ? (json.section?.rate_min ?? rate) : 20);
         setTdsRateMax(json.pan_available ? (json.section?.rate_max ?? rate) : 20);
+        // Accepted vendor deductions (credit notes etc.) lower the taxable value: pre-fill the net base.
+        const dedBase = Number(chain.bill.deduction_amount ?? 0);
+        if (dedBase > 0) {
+          setTdsBaseAmount(String(Math.max(0, Number(chain.bill.approved_amount ?? chain.bill.total_amount) - dedBase)));
+        }
       } else {
         setTdsApplicable(false);
         setTdsEnabled(false);
@@ -500,7 +505,8 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
   const vendor = chain?.vendor;
   const billGstAmount = bill ? Number(bill.gst_amount ?? 0) : 0;
   // Effective total = pre-GST base + GST (additive). This is what was actually due.
-  const outstanding = bill ? Math.max(0, Number(bill.total_amount) + billGstAmount - Number(bill.amount_paid ?? 0)) : 0;
+  // Net of accepted vendor deductions (credit notes, discounts, damage recoveries).
+  const outstanding = bill ? Math.max(0, Number(bill.total_amount) + billGstAmount - Number(bill.deduction_amount ?? 0) - Number(bill.deduction_gst ?? 0) - Number(bill.amount_paid ?? 0)) : 0;
   // True when a GST value is typed in the input but Apply has not been clicked yet
   const hasUnappliedGst = parseFloat(inlineGstAmount) > 0 && billGstAmount === 0;
   // total_amount IS the base (pre-GST). gst_amount is additive on top.
@@ -1657,6 +1663,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
           )}
 
           <div className="space-y-4 py-1">
+            {Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0) > 0 && (
+              <div className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-900" data-testid="payment-accepted-deductions">
+                Accepted vendor deductions of <strong>{formatCurrency(Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0))}</strong> (credit notes, discounts, damage recoveries) are already taken off. Pay only the net amount below; see the bill&apos;s Discounts &amp; credit notes for the proof.
+              </div>
+            )}
             {/* GST Breakdown Banner — always visible */}
             {billGstAmount > 0 ? (
               <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-sm space-y-1">
@@ -2017,6 +2028,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
                       placeholder="Amount excl. GST"
                       className="h-8 text-xs"
                     />
+                    {Number(bill?.deduction_amount ?? 0) > 0 && (
+                      <p className="text-[10px] text-blue-700">
+                        Net of {formatCurrency(Number(bill?.deduction_amount))} accepted deductions (credit notes, discounts). Change it if the vendor&apos;s credit note says otherwise.
+                      </p>
+                    )}
                   </div>
 
                   <div className="col-span-2 rounded bg-blue-100/60 px-3 py-2 text-xs space-y-0.5">

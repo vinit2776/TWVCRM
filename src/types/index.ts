@@ -2915,6 +2915,9 @@ export interface VendorBill {
   approved_at?: string;
   approval_code?: string;
   approved_amount?: number | null;
+  /** Accepted vendor deductions snapshotted at approval (migration 00759); they lower what can be paid. */
+  deduction_amount?: number | null;
+  deduction_gst?: number | null;
   approved_amount_note?: string | null;
   approved_amount_reason?: string | null;
   gst_rate?: number | null;

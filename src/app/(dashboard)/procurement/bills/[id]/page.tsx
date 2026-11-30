@@ -46,7 +46,7 @@ import { ElectricityBillBreakupCard } from "@/components/procurement/electricity
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
-import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
+import { acceptedDeductionTotal, billGrossPayable, billPayableCeiling, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
@@ -68,6 +68,8 @@ type ChainData = {
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null;
     approved_amount: number | null;
+    deduction_amount?: number | null;
+    deduction_gst?: number | null;
     approved_amount_note: string | null;
     gst_amount: number | null;
     creator: { id: string; full_name: string } | null;
@@ -523,7 +525,9 @@ export default function VendorBillDetailPage() {
   }));
   const deductionApproveBlock = deductionsBlockApproval(deductionLikes);
   const acceptedDeductions = acceptedDeductionTotal(deductionLikes);
-  const remaining = Number(bill.total_amount) + billGst - Number(bill.amount_paid);
+  // Accepted vendor deductions (snapshotted at approval) lower what is owed.
+  const acceptedDeductionsGross = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+  const remaining = Number(bill.total_amount) + billGst - acceptedDeductionsGross - Number(bill.amount_paid);
   const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
     .filter((p) => !p.reversed_at).length;
@@ -1149,6 +1153,12 @@ export default function VendorBillDetailPage() {
                 )}
               </div>
             )}
+            {acceptedDeductionsGross > 0 && (
+              <div className="flex justify-between text-sm" data-testid="bill-accepted-deductions">
+                <span className="text-muted-foreground">Less: accepted deductions (credit notes, discounts)</span>
+                <span className="font-medium text-green-700">− {formatCurrency(acceptedDeductionsGross)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Amount Paid</span>
               <span className="font-medium text-green-700">{formatCurrency(bill.amount_paid)}</span>
@@ -1158,7 +1168,7 @@ export default function VendorBillDetailPage() {
                 <div className="flex justify-between text-sm">
                   <span className="text-teal-700 font-medium">Balance Approved</span>
                   <span className="font-medium text-teal-700">
-                    {formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))}
+                    {formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))}
                   </span>
                 </div>
                 <div className="flex justify-between text-sm">
@@ -1654,7 +1664,7 @@ export default function VendorBillDetailPage() {
                   </td>
                   <td colSpan={4} className="px-4 py-2.5 text-xs text-muted-foreground">
                     {bill.approved_amount !== null && Number(bill.approved_amount) < Number(bill.total_amount)
-                      ? `Balance approved: ${formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
+                      ? `Balance approved: ${formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
                       : `Outstanding: ${formatCurrency(Math.max(0, Number(bill.total_amount) + billGst - Number(bill.amount_paid)))}`
                     }
                   </td>
