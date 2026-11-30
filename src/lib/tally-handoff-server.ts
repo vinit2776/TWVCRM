@@ -456,6 +456,15 @@ export async function handleStatementFinalized(
   trigger: string,
   performedBy: string | null = null,
 ): Promise<{ skipLegacyDispatch: boolean }> {
+  // Stamp the type this invoice is raised under, so it can still be read correctly
+  // after the aggregator / contract / case setting changes. Display only: a failure
+  // here must never block the invoice. Unknown mode follows the same default as below.
+  const { error: stampErr } = await supabase
+    .from("billing_statements")
+    .update({ invoice_type: billingMode === "gst_direct" ? "gst_direct" : "proforma_first" })
+    .eq("id", statementId);
+  if (stampErr) console.error(`[handleStatementFinalized] invoice_type stamp failed for ${statementId}:`, stampErr.message);
+
   const v2Enabled = await isHandoffV2Enabled(supabase);
   if (!v2Enabled) {
     return { skipLegacyDispatch: false };

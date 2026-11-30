@@ -1,17 +1,15 @@
 import { Badge } from "@/components/ui/badge";
-import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS, type InvoiceType } from "@/lib/invoice-type";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_LABELS, describeInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 
-/** Renders nothing when the mode is unknown, so rows without an invoice-type choice stay clean. */
-export function InvoiceTypeBadge({ mode, from, className = "" }: { mode?: string | null; from?: string; className?: string }) {
-  if (mode !== "proforma_first" && mode !== "gst_direct") return null;
-  const type: InvoiceType = mode;
+/** Renders nothing when there is no invoice type to show, so rows without that choice stay clean.
+ *  `stamped` = type recorded when the invoice was raised; `mode` + `from` = today's setting. */
+export function InvoiceTypeBadge({ stamped, mode, from, className = "" }: { stamped?: string | null; mode?: string | null; from?: string; className?: string }) {
+  const isType = (v: unknown): v is InvoiceType => v === "proforma_first" || v === "gst_direct";
+  const d = describeInvoiceType(isType(stamped) ? stamped : null, isType(mode) ? { type: mode, from: from ?? "the setting" } : null);
+  if (!d) return null;
   return (
-    <Badge
-      variant="outline"
-      className={`text-[10px] ${INVOICE_TYPE_COLORS[type]} ${className}`}
-      title={`${INVOICE_TYPE_HINTS[type]}${from ? ` Set on ${from}.` : ""}`}
-    >
-      {INVOICE_TYPE_LABELS[type]}
+    <Badge variant="outline" className={`text-[10px] ${INVOICE_TYPE_COLORS[d.type]} ${className}`} title={d.tip}>
+      {INVOICE_TYPE_LABELS[d.type]}
     </Badge>
   );
 }

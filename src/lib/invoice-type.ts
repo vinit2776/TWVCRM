@@ -31,3 +31,22 @@ export function resolveCaseInvoiceType(c: CaseLike): { type: InvoiceType; source
   }
   return { type: c.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first", source: "case" };
 }
+
+/** What a statement row should say about its invoice type, and the hover text.
+ *  `stamped` is the type recorded when the invoice was raised (billing_statements.invoice_type);
+ *  `current` is today's setting and where it lives. The stamp wins, because the setting can be
+ *  changed later; when the two differ the hover says so. No stamp (older invoices) falls back
+ *  to today's setting. Returns null when there is no choice to show. */
+export function describeInvoiceType(
+  stamped: InvoiceType | null | undefined,
+  current: { type: InvoiceType; from: string } | null,
+): { type: InvoiceType; tip: string } | null {
+  if (stamped) {
+    const differs = current && current.type !== stamped
+      ? ` ${current.from} is now set to ${INVOICE_TYPE_LABELS[current.type]}; that applies to new invoices only.`
+      : "";
+    return { type: stamped, tip: `${INVOICE_TYPE_HINTS[stamped]} Raised as ${INVOICE_TYPE_LABELS[stamped]}.${differs}` };
+  }
+  if (current) return { type: current.type, tip: `${INVOICE_TYPE_HINTS[current.type]} Set on ${current.from}.` };
+  return null;
+}

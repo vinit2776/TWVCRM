@@ -130,7 +130,7 @@ export async function GET(_req: NextRequest) {
       proforma_sent_at, proforma_viewed_at, gst_invoice_viewed_at,
       razorpay_payment_link_url, razorpay_payment_link_id,
       last_reminder_sent_at, reminder_count, voided_at, created_at,
-      gst_invoice_number, pi_cancelled_at, accounted,
+      gst_invoice_number, pi_cancelled_at, accounted, invoice_type,
       cancellation_requested_at, cancellation_reason,
       cancellation_requested_by_user:users!billing_statements_cancellation_requested_by_fkey(full_name),
       tally_invoice_number, issuance_channel, proposal_id, case_id, aggregator_id,
