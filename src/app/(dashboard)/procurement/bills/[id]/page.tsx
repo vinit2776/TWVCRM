@@ -4,6 +4,7 @@ import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { BillAmcPanel, type BillAmcPo } from "@/components/procurement/bill-amc-panel";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
+import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
@@ -1424,6 +1425,8 @@ export default function VendorBillDetailPage() {
                 </div>
               </div>
             )}
+
+            {chain.po && <BillItemHistory billId={id} />}
 
             {/* Delivery Challans (goods) */}
             {isGoods && chain.deliveryChallans.length > 0 && chain.deliveryChallans.map((dc) => (
