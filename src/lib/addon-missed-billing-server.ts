@@ -27,12 +27,21 @@ export interface AddonMissedBillingReport {
 export async function loadAddonMissedBilling(admin: SupabaseClient, contractId: string): Promise<AddonMissedBillingReport> {
   const report: AddonMissedBillingReport = { rows: [], byHand: [] };
 
+  // The first month is usually billed on the proposal's own invoice (a proposal_pi
+  // statement), which is owned by the proposal and carries no contract_id. It is the
+  // invoice a late add-on most often misses, so it has to be looked at too.
+  const { data: contract } = await admin.from("contracts").select("proposal_id").eq("id", contractId).maybeSingle();
+  const proposalId = (contract?.proposal_id as string | null) ?? null;
+  const ownedBy = proposalId
+    ? `contract_id.eq.${contractId},and(proposal_id.eq.${proposalId},created_via.eq.proposal_pi)`
+    : `contract_id.eq.${contractId}`;
+
   const [{ data: addons }, { data: statements }] = await Promise.all([
     admin.from("contract_addons").select("id, description, amount, effective_from, effective_until, is_active").eq("contract_id", contractId).eq("is_active", true),
     admin
       .from("billing_statements")
       .select("id, statement_number, status, proforma_sent_at, period_start, period_end, tax_percentage, line_items")
-      .eq("contract_id", contractId)
+      .or(ownedBy)
       .eq("statement_type", "rent")
       .neq("status", "voided"),
   ]);
