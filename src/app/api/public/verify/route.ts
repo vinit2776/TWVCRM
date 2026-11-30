@@ -92,6 +92,38 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  if (prefix === "NOC") {
+    // Only an ISSUED certificate verifies. Validity is the agreement's end date, read live, so an extension lengthens it.
+    const { data: noc } = await supabase
+      .from("noc_requests")
+      .select("noc_number, purpose, company_name, issued_at, status, contract:contracts!noc_requests_contract_id_fkey(end_date), location:locations!noc_requests_location_id_fkey(name)")
+      .eq("verify_code", code)
+      .eq("status", "issued")
+      .maybeSingle();
+    if (noc) {
+      const contract = Array.isArray(noc.contract) ? noc.contract[0] : noc.contract;
+      const location = Array.isArray(noc.location) ? noc.location[0] : noc.location;
+      const endDate = (contract as { end_date?: string } | null)?.end_date ?? null;
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      const fmt = (d: string) => new Date(d).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "long", day: "numeric" });
+      const expired = !!endDate && today > endDate;
+      return NextResponse.json({
+        found: true,
+        is_valid: !expired,
+        type: `No Objection Certificate (${noc.purpose === "gst" ? "GST" : "ROC"} registration)`,
+        reference: noc.noc_number,
+        status: expired ? "expired" : "valid",
+        approved_on: noc.issued_at ? fmt(noc.issued_at) : null,
+        approved_by: "Sree Design Infrastructure Pvt Ltd",
+        holder: noc.company_name,
+        premises: (location as { name?: string } | null)?.name ?? null,
+        valid_until: endDate ? fmt(`${endDate}T00:00:00+05:30`) : null,
+        company: "Sree Design Infrastructure Pvt Ltd",
+        brand: "The WorkVilla",
+      });
+    }
+  }
+
   // Code not found — don't reveal which table was searched
   return NextResponse.json({
     found: false,

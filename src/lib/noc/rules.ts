@@ -48,10 +48,11 @@ export const canIssueNoc = (role: string | null | undefined) => role === "admin"
  * Why stamp-seal-issue cannot be used right now, in plain words, or null when it can. Payment must be recorded in
  * full (read from the payment itself by the caller, never a flag a person can set), and only an admin may do it.
  */
-export function issueBlocker(role: string | null | undefined, status: NocStatus, paymentRecordedInFull: boolean): string | null {
+export function issueBlocker(role: string | null | undefined, status: NocStatus, paymentRecordedInFull: boolean, termsAccepted = true): string | null {
   if (status === "issued") return "Already issued.";
   if (status === "void") return "This order is void.";
   if (!paymentRecordedInFull) return "Unlocks when the payment is recorded in full.";
+  if (!termsAccepted) return "The customer has not accepted the terms on their link yet. Ask them to open it and accept; the button unlocks then.";
   if (!canIssueNoc(role)) return "Only an admin can stamp, seal and issue.";
   return null;
 }

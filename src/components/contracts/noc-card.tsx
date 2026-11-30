@@ -40,6 +40,10 @@ interface NocRow {
   paid_at: string | null;
   payment_reference: string | null;
   void_reason: string | null;
+  issued_at: string | null;
+  stamp_reference: string | null;
+  verify_code: string | null;
+  issued_sent_at: string | null;
   created_at: string;
   location: { id: string; name: string } | null;
 }
@@ -229,8 +233,8 @@ const BANNER: Record<NocStatus, { tone: string; text: string }> = {
   draft: { tone: "border-amber-200 bg-amber-50 text-amber-800", text: "Not sent yet. Email the customer the proforma and link, or copy the link to send it by hand. The watermark stays and stamp and seal stay locked until the fee is paid in full." },
   sent: { tone: "border-amber-200 bg-amber-50 text-amber-800", text: "With the customer. Waiting for them to read and accept the terms on the link, then pay." },
   accepted: { tone: "border-amber-200 bg-amber-50 text-amber-800", text: "The customer has accepted the terms. Waiting for the payment." },
-  paid: { tone: "border-indigo-200 bg-indigo-50 text-indigo-800", text: "Paid in full. Stamp, seal and issue unlocks for an admin in the next release." },
-  issued: { tone: "border-green-200 bg-green-50 text-green-800", text: "Issued." },
+  paid: { tone: "border-indigo-200 bg-indigo-50 text-indigo-800", text: "Paid in full. An admin can now stamp, seal and issue the certificate below." },
+  issued: { tone: "border-green-200 bg-green-50 text-green-800", text: "Issued. The stamped certificate is saved below and is valid until the agreement ends." },
   void: { tone: "border-slate-200 bg-slate-50 text-slate-600", text: "Void." },
 };
 
@@ -244,6 +248,7 @@ function NocDetail({ contractId, noc, data, userRole, onChanged, onClose }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [issueConfirm, setIssueConfirm] = useState(false);
   const fee = useMemo(() => {
     const tax = Math.round(noc.fee_excl_gst * noc.tax_percentage) / 100;
     return { excl: noc.fee_excl_gst, tax, total: Math.round((noc.fee_excl_gst + tax) * 100) / 100 };
@@ -293,6 +298,26 @@ function NocDetail({ contractId, noc, data, userRole, onChanged, onClose }: {
       const j = await res.json().catch(() => ({}));
       if (!res.ok) return void toast.error(j.error ?? "Could not create the payment link.");
       toast.success("Payment link created"); onChanged(); reload();
+    } finally { setBusy(null); }
+  }
+  async function issueIt() {
+    setBusy("issue");
+    try {
+      const res = await fetch(`${base}/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) return void toast.error(j.error ?? "That did not work. Try again.");
+      if (j.data.emailed) toast.success("NOC stamped, sealed, issued and emailed to the customer");
+      else toast.warning(`NOC issued, but the email was not sent: ${j.data.emailProblem ?? "unknown reason"}. Use "Email the certificate" below.`);
+      setIssueConfirm(false); onChanged(); reload();
+    } finally { setBusy(null); }
+  }
+  async function emailIssued() {
+    setBusy("issued-email");
+    try {
+      const res = await fetch(`${base}/issued-email`, { method: "POST" });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) return void toast.error(j.error ?? "The email was not sent.");
+      toast.success("Certificate emailed to the customer"); reload();
     } finally { setBusy(null); }
   }
   async function voidIt() {
@@ -408,9 +433,38 @@ function NocDetail({ contractId, noc, data, userRole, onChanged, onClose }: {
       </div>
 
       {noc.status !== "void" && noc.status !== "issued" && (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/30 px-3 py-2">
-          <Button size="sm" disabled title={issueBlocker(userRole, noc.status, noc.status === "paid") ?? ""}><Stamp className="mr-1 h-4 w-4" />Stamp, seal and issue</Button>
-          <span className="text-muted-foreground text-xs">{noc.status === "paid" ? "Paid. Arrives in the next release for an admin." : issueBlocker(userRole, noc.status, false)} Admin only, using the same company stamp and seal as contracts and Virtual Office.</span>
+        <div className="space-y-2 rounded-md border bg-muted/30 px-3 py-2">
+          {issueConfirm && issueBlocker(userRole, noc.status, noc.status === "paid", !!noc.accepted_at) === null ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-900">
+              <span className="basis-full">Stamp, seal and issue this NOC? This puts the company signature and seal on a clean certificate dated today, valid till {data.contract ? formatDate(data.contract.end_date) : "the end of the agreement"}, saves it, and emails it to {noc.sent_to ?? "the customer"}. It cannot be undone.</span>
+              <Button size="sm" disabled={busy !== null} onClick={issueIt}><Stamp className="mr-1 h-4 w-4" />{busy === "issue" ? "Issuing…" : "Yes, stamp, seal and issue"}</Button>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setIssueConfirm(false)}>Not yet</Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" disabled={issueBlocker(userRole, noc.status, noc.status === "paid", !!noc.accepted_at) !== null} onClick={() => setIssueConfirm(true)}><Stamp className="mr-1 h-4 w-4" />Stamp, seal and issue</Button>
+              <span className="text-muted-foreground text-xs">{issueBlocker(userRole, noc.status, noc.status === "paid", !!noc.accepted_at) ?? "Asks you to confirm first. Nothing is stamped or sent until you do."} Admin only, using the same company stamp and seal as contracts and Virtual Office.</span>
+            </div>
+          )}
+        </div>
+      )}
+      {noc.status === "issued" && (
+        <div className="rounded-lg border border-green-200">
+          <div className="border-b border-green-200 bg-green-50 px-3 py-2 text-sm font-medium text-green-900">Issued certificate</div>
+          <div className="space-y-2.5 p-3 text-[13px]">
+            <p>Issued {noc.issued_at ? formatDate(noc.issued_at) : ""} · stamp reference <span className="font-mono">{noc.stamp_reference}</span> · verification code <span className="font-mono">{noc.verify_code}</span></p>
+            <ActionRow note="Opens the stamped PDF exactly as it was issued. Read-only; sends nothing.">
+              <a className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium hover:bg-muted" href={`${base}/certificate`} target="_blank" rel="noreferrer"><FileText className="mr-1 h-4 w-4" />Open issued certificate (PDF)</a>
+            </ActionRow>
+            {canOrderNoc(userRole) && (
+              <ActionRow note={`${noc.issued_sent_at ? `Last emailed ${formatDate(noc.issued_sent_at)}. ` : "Not emailed yet. "}Emails the stamped certificate again to ${noc.sent_to ?? "the customer"}.`}>
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={emailIssued}><Mail className="mr-1 h-4 w-4" />{busy === "issued-email" ? "Sending…" : noc.issued_sent_at ? "Email the certificate again" : "Email the certificate"}</Button>
+              </ActionRow>
+            )}
+            <ActionRow note="Opens the public page anyone can use to check this certificate is genuine and still valid.">
+              <a className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium hover:bg-muted" href={`/verify/${noc.verify_code}`} target="_blank" rel="noreferrer"><ShieldCheck className="mr-1 h-4 w-4" />Open verification page</a>
+            </ActionRow>
+          </div>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
@@ -534,6 +588,9 @@ const EVENT_LABELS: Record<string, string> = {
   payment_link_failed: "Payment link could not be created",
   payment_received: "Payment received in full",
   paid_without_acceptance: "Paid before the terms were accepted",
+  issued: "Stamped, sealed and issued",
+  issued_emailed: "Issued certificate emailed to the customer",
+  issued_not_sent: "Issued certificate not emailed",
   receipt_emailed: "Receipt and acceptance certificate emailed",
   receipt_not_sent: "Receipt could not be emailed",
   receipt_skipped: "Receipt not emailed",
