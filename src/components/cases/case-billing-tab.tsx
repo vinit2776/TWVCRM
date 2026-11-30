@@ -32,6 +32,8 @@ import { StatementPaymentPanel } from "@/components/billing/payment-collected-pa
 import { CaseAdhocInvoices } from "@/components/cases/case-adhoc-invoices";
 import type { InboxPayment } from "@/lib/tally-handoff";
 import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS } from "@/lib/invoice-type";
+import { InvoiceTypeBadge } from "@/components/billing/invoice-type-badge";
+import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 
 interface CaseBillingTabProps {
   caseId: string;
@@ -50,6 +52,8 @@ interface CaseBillingInfo {
 
 interface CaseStatement {
   id: string;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: string | null;
   created_at: string | null;
   statement_number: string | null;
   total_amount: number;
@@ -546,6 +550,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                 ? "Tax invoice issued directly · Accountant creates it in Tally, then the customer is billed · No proforma"
                 : "Proforma invoice sent immediately with a payment link · Real GST invoice issued once paid"}
             </p>
+            <InvoiceTypeHistory entityType="case" entityId={caseId} refreshKey={caseInfo.billing_mode} />
           </CardContent>
         </Card>
       )}
@@ -573,6 +578,9 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
               ) : null}
               , not on this case. To change it, edit the aggregator&apos;s billing tab; it applies from the next invoice.
             </p>
+            {caseInfo.aggregator_id && (
+              <InvoiceTypeHistory entityType="aggregator" entityId={caseInfo.aggregator_id} refreshKey={resolvedBillingMode} />
+            )}
           </CardContent>
         </Card>
       )}
@@ -619,6 +627,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                   <p className="text-lg font-semibold">{formatCurrency(statement.total_amount)}</p>
                 </div>
                 <div className="flex flex-col items-end gap-1">
+                  <InvoiceTypeBadge stamped={statement.invoice_type} />
                   <Badge variant={statement.payment_status === "paid" ? "default" : "outline"}>
                     {statement.payment_status === "paid" ? "Paid" : "Unpaid"}
                   </Badge>

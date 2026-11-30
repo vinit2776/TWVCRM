@@ -91,6 +91,8 @@ interface BilledStatement {
   status: string;
   period_start: string;
   total_amount: number;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: string | null;
   contract?: { contract_number: string; billing_mode?: string | null } | null;
   /** Renewal this rent was raised for, when billed on its parent (00508). */
   on_behalf?: { contract_number: string } | null;
@@ -342,7 +344,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
       <div className="min-w-0">
         <p className="text-sm font-medium truncate">
           <span className="font-mono text-xs text-teal-700">{row.contractNumber}</span>
-          <InvoiceTypeBadge mode={row.billingMode} from={`contract ${row.contractNumber}`} className="ml-1.5" />
+          <InvoiceTypeBadge mode={row.billingMode} from={`Contract ${row.contractNumber}`} className="ml-1.5" />
           {" → "}{row.customerName}
           {row.onBehalfOfContractNumber && (
             <span
@@ -668,7 +670,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
                       </td>
                       <td className="px-4 py-2.5 font-mono text-xs">
                         {s.contract?.contract_number ?? "—"}
-                        <InvoiceTypeBadge mode={s.contract?.billing_mode} from={s.contract ? `contract ${s.contract.contract_number}` : undefined} className="ml-1.5 align-middle" />
+                        <InvoiceTypeBadge stamped={s.invoice_type} mode={s.contract?.billing_mode} from={s.contract ? `Contract ${s.contract.contract_number}` : undefined} className="ml-1.5 align-middle" />
                         {s.on_behalf?.contract_number && (
                           <span className="block font-sans text-[11px] text-muted-foreground">for {s.on_behalf.contract_number}</span>
                         )}

@@ -22,7 +22,7 @@ import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_LABELS, describeInvoiceType, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -240,6 +240,8 @@ interface ReceivableRow {
   booking?: BookingRef | null;
   case?: CaseRef | null;
   aggregator?: AggregatorRef | null;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: InvoiceType | null;
 }
 
 /**
@@ -315,14 +317,17 @@ function customerName(lead?: Lead): string {
  *  Contract rows carry the contract's mode; VO case rows follow the aggregator
  *  for aggregator cases (resolveCaseInvoiceType); aggregator rows carry the
  *  aggregator's. Proposal / ad-hoc / booking rows have no choice, so no badge. */
-function rowInvoiceType(row: { contract?: Contract | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): { type: InvoiceType; from: string } | null {
+function rowInvoiceType(row: { invoice_type?: InvoiceType | null; contract?: Contract | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): { type: InvoiceType; tip: string } | null {
+  let current: { type: InvoiceType; from: string } | null = null;
   if (row.case) {
     const r = resolveCaseInvoiceType(row.case);
-    return { type: r.type, from: r.source === "aggregator" ? `aggregator ${row.case.aggregator?.name ?? ""}`.trim() : "this case" };
+    current = { type: r.type, from: r.source === "aggregator" ? `Aggregator ${row.case.aggregator?.name ?? ""}`.trim() : "This case" };
+  } else if (row.aggregator) {
+    current = { type: row.aggregator.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", from: `Aggregator ${row.aggregator.name}` };
+  } else if (row.contract?.billing_mode) {
+    current = { type: row.contract.billing_mode, from: `Contract ${row.contract.contract_number}` };
   }
-  if (row.aggregator) return { type: row.aggregator.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", from: `aggregator ${row.aggregator.name}` };
-  if (row.contract?.billing_mode) return { type: row.contract.billing_mode, from: `contract ${row.contract.contract_number}` };
-  return null;
+  return describeInvoiceType(row.invoice_type, current);
 }
 
 /** gst_direct contracts never have a proforma stage — the invoice route is
@@ -1110,7 +1115,7 @@ export default function AccountsReceivablePage() {
                                     <Badge
                                       variant="outline"
                                       className={`text-[10px] ${INVOICE_TYPE_COLORS[it.type]}`}
-                                      title={`${INVOICE_TYPE_HINTS[it.type]}${it.from ? ` Set on ${it.from}.` : ""}`}
+                                      title={it.tip}
                                     >
                                       {INVOICE_TYPE_LABELS[it.type]}
                                     </Badge>

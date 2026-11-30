@@ -20,6 +20,7 @@ import { unbilledMonths, backfillableRentMonths, type BillingMonth } from "@/lib
 import { toast } from "sonner";
 import { StatementLifecycleBadge, StatementQuickActions } from "@/components/accounting/statement-lifecycle";
 import { WaiveRentMonthDialog } from "@/components/billing/waive-rent-month-dialog";
+import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 import { RENT_WAIVER_KIND_LABELS, type StoredRentWaiverKind } from "@/lib/constants";
 
 interface Statement {
@@ -756,6 +757,7 @@ export function ContractInvoicesSection({
               Tax invoice issued directly each cycle · Due date = issue date + 7 days · No proforma
             </p>
           )}
+          <InvoiceTypeHistory entityType="contract" entityId={contractId} refreshKey={currentMode} />
         </div>
       )}
 
