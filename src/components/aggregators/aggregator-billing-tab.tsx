@@ -1,5 +1,6 @@
 "use client";
 
+import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -293,6 +294,7 @@ export function AggregatorBillingTab({ aggregatorId, creditLimit, billingMode, b
             Proforma invoice sent immediately with a payment link · Real GST invoice issued once paid
           </p>
         )}
+        <InvoiceTypeHistory entityType="aggregator" entityId={aggregatorId} refreshKey={currentMode} />
       </div>
 
       {isPostpaid && (
