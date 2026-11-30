@@ -14,14 +14,19 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Plus, Pencil, ToggleLeft, ToggleRight, Loader2, CalendarX2 } from "lucide-react";
+import Link from "next/link";
+import { Plus, Pencil, ToggleLeft, ToggleRight, Loader2, CalendarX2, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { addonTermKind, isAddonLiveOn } from "@/lib/addon-billing";
+import { addonLineForMonth, monthWindow } from "@/lib/addon-billing";
+import type { AddonMissedBillingRow } from "@/lib/addon-missed-billing-server";
 import type { ContractAddon } from "@/types";
 
 interface ContractAddonsSectionProps {
   contractId: string;
+  /** The customer's lead, for the link to the page where an invoice is emailed. */
+  leadId?: string | null;
   contractStartDate?: string;
   contractEndDate?: string;
   taxPercentage?: number;
@@ -36,17 +41,24 @@ interface ContractAddonsSectionProps {
 
 const MIN_END_REASON_LENGTH = 10;
 
-/** A new add-on runs the whole contract term unless the customer asks otherwise. */
+/**
+ * A new add-on runs to the end of the contract term. Billing starts today when
+ * the contract is already running (so the days from today are billed, pro-rata
+ * for a part month), else on the contract's start date. The person can move it.
+ */
 function emptyForm(termStart?: string, termEnd?: string) {
+  const today = new Date().toISOString().split("T")[0];
+  let from = termStart && termStart > today ? termStart : today;
+  if (termEnd && from > termEnd) from = termEnd;
   return {
     description: "",
     amount: "",
-    effective_from: termStart ?? new Date().toISOString().split("T")[0],
+    effective_from: from,
     effective_until: termEnd ?? "",
   };
 }
 
-export function ContractAddonsSection({ contractId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
+export function ContractAddonsSection({ contractId, leadId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
   const [addons, setAddons] = useState<ContractAddon[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -58,15 +70,46 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
   const [endReason, setEndReason] = useState("");
   // Moving an Until date earlier in the Edit dialog is an early end too, so it asks for the same reason.
   const [editReason, setEditReason] = useState("");
+  // Months of an add-on that an already-issued rent invoice did not carry.
+  const [missed, setMissed] = useState<AddonMissedBillingRow[]>([]);
+  const [raising, setRaising] = useState<string | null>(null);
 
   const fetch = useCallback(async () => {
-    const res = await window.fetch(`/api/contracts/${contractId}/addons`);
+    const [res, missedRes] = await Promise.all([
+      window.fetch(`/api/contracts/${contractId}/addons`),
+      window.fetch(`/api/contracts/${contractId}/addons/missed-billing`),
+    ]);
     if (res.ok) {
       const json = await res.json();
       setAddons(json.data || []);
     }
+    if (missedRes.ok) {
+      const json = await missedRes.json();
+      setMissed(json.data?.rows || []);
+    }
     setLoading(false);
   }, [contractId]);
+
+  async function raiseMissed(row: AddonMissedBillingRow) {
+    const key = `${row.addon_id}:${row.month_key}`;
+    setRaising(key);
+    try {
+      const res = await window.fetch(`/api/contracts/${contractId}/addons/missed-billing`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ addon_id: row.addon_id, month_key: row.month_key }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(json?.error || "Could not raise the invoice");
+        return;
+      }
+      toast.success(`Invoice ${json.data.invoice_number} created as a draft. Nothing has gone to the customer yet: open the customer's Proposals tab, find it, and use ⋯ → Email to Lead to send it.`, { duration: 12000 });
+      fetch();
+    } finally {
+      setRaising(null);
+    }
+  }
 
   useEffect(() => { fetch(); }, [fetch]);
 
@@ -152,7 +195,7 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
         return;
       }
 
-      toast.success(editing ? "Add-on updated" : "Add-on added — will appear in next billing cycle");
+      toast.success(editing ? "Add-on updated" : "Add-on added — appears in the next monthly invoice");
       await announceNotice(res);
       setDialogOpen(false);
       fetch();
@@ -219,6 +262,10 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
     }
   }
 
+  // A raised invoice that has been sent (or paid) is billed: nothing left to warn about.
+  const outstanding = missed.filter((r) => !r.raised_invoice_number || r.raised_invoice_status === "draft");
+  const proposalsHref = leadId ? `/leads/${leadId}?tab=proposals` : null;
+
   const active = addons.filter(a => a.is_active);
   const inactive = addons.filter(a => !a.is_active);
   const today = new Date().toISOString().split("T")[0];
@@ -241,6 +288,40 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
           </div>
         </CardHeader>
         <CardContent className="pt-0">
+          {outstanding.length > 0 && (
+            <div className="mb-3 space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Not billed yet: invoices already issued don&apos;t include these add-ons
+              </p>
+              {outstanding.map((row) => {
+                const key = `${row.addon_id}:${row.month_key}`;
+                return (
+                  <div key={key} className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <span className="font-medium">{row.addon_description}</span> · {row.period_label} ({row.days} of {row.days_in_month} days) on {row.statement_number ?? "the issued invoice"}:{" "}
+                      {formatCurrency(row.subtotal)} + {row.tax_percentage}% GST = <span className="font-medium">{formatCurrency(row.total)}</span>
+                    </span>
+                    {row.raised_invoice_number ? (
+                      <span>
+                        Raised as <span className="font-medium">{row.raised_invoice_number}</span>, <span className="font-medium">draft, not sent to the customer yet</span>.{" "}
+                        {proposalsHref ? (
+                          <Link href={proposalsHref} className="font-medium underline">Open the customer&apos;s Proposals tab</Link>
+                        ) : "Open the customer's Proposals tab"}
+                        {" "}and use ⋯ → Email to Lead on it.
+                      </span>
+                    ) : !readOnly && canEndBilling ? (
+                      <Button size="sm" variant="outline" className="h-7 bg-white" disabled={raising === key} onClick={() => raiseMissed(row)}>
+                        {raising === key && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        Raise invoice for these days
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+              <p className="text-amber-800">This creates a draft invoice on this contract; nothing is sent to the customer until you email it from the customer&apos;s Proposals tab (⋯ → Email to Lead). Once sent it is followed up in Receivables, and this warning clears.</p>
+            </div>
+          )}
           {loading ? (
             <p className="text-xs text-muted-foreground">Loading…</p>
           ) : addons.length === 0 ? (
@@ -377,6 +458,20 @@ export function ContractAddonsSection({ contractId, contractStartDate, contractE
                 />
               </div>
             </div>
+            {!editing && form.amount && parseFloat(form.amount) > 0 && form.effective_from && (() => {
+              const line = addonLineForMonth(
+                { description: "", amount: parseFloat(form.amount), effective_from: form.effective_from, effective_until: form.effective_until || null, is_active: true },
+                monthWindow(form.effective_from),
+              );
+              if (!line) return null;
+              return (
+                <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-200 rounded-md px-3 py-2">
+                  Billing starts {formatDate(form.effective_from)}.{" "}
+                  {line.days_used ? <>That month is pro-rated: {line.days_used} of {line.days_in_month} days = {formatCurrency(Number(line.amount))} + GST. </> : <>The first month is billed in full. </>}
+                  If this month&apos;s rent invoice has already gone out, you&apos;ll be offered an invoice for these days after saving.
+                </p>
+              );
+            })()}
             {editShortens && (
               <div>
                 <Label htmlFor="addon-edit-reason">Why billing ends early, and who asked <span className="text-destructive">*</span></Label>

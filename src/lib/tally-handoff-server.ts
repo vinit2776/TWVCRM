@@ -13,6 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { HandoffState } from "@/lib/tally-handoff";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
+import { syncNocOnPaid } from "@/lib/noc/payment-sync";
 
 /** Where per-event intimations land. EMAIL_REPLY_TO is the canonical accounts inbox. */
 const ACCOUNTS_INBOX_EMAIL = EMAIL_REPLY_TO;
@@ -374,6 +375,8 @@ export async function handleStatementPaid(
   // so without this the invoice stays stuck on "sent" even after the linked
   // statement is correctly paid and its GST invoice issued.
   if (invoiceId) {
+    // A NOC fee is an ad-hoc invoice too: tell the NOC order its payment is in (never throws, never blocks this).
+    await syncNocOnPaid(invoiceId, statementId, trigger, performedBy);
     const now = new Date().toISOString();
     const { data: invoiceRow } = await supabase
       .from("proforma_invoices")
@@ -456,6 +459,15 @@ export async function handleStatementFinalized(
   trigger: string,
   performedBy: string | null = null,
 ): Promise<{ skipLegacyDispatch: boolean }> {
+  // Stamp the type this invoice is raised under, so it can still be read correctly
+  // after the aggregator / contract / case setting changes. Display only: a failure
+  // here must never block the invoice. Unknown mode follows the same default as below.
+  const { error: stampErr } = await supabase
+    .from("billing_statements")
+    .update({ invoice_type: billingMode === "gst_direct" ? "gst_direct" : "proforma_first" })
+    .eq("id", statementId);
+  if (stampErr) console.error(`[handleStatementFinalized] invoice_type stamp failed for ${statementId}:`, stampErr.message);
+
   const v2Enabled = await isHandoffV2Enabled(supabase);
   if (!v2Enabled) {
     return { skipLegacyDispatch: false };

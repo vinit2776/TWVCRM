@@ -39,6 +39,8 @@ export interface Location {
   company_id: string;
   companies?: Pick<Company, "id" | "name" | "brand_name"> | null;
   address?: string;
+  /** Address text printed on NOCs for this centre; falls back to `address`. */
+  noc_address?: string | null;
   city?: string;
   state?: string;
   is_active: boolean;
@@ -849,6 +851,8 @@ export interface Contract {
   prorata_payment_status?: "not_applicable" | "pending" | "paid" | "waived";
   /** Set by GET /api/contracts/[id]: a mid-month renewal whose pro-rata invoice is neither sent, paid nor waived. */
   renewal_prorata_blocking?: boolean;
+  /** The proposal's first invoice, when part-paid within the activation bands (GET /api/contracts/[id]). */
+  prorata_shortfall?: import("@/lib/prorata-shortfall-server").ProrataShortfall | null;
   created_by?: string;
   created_at: string;
   updated_at: string;

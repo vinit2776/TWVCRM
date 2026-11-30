@@ -15,6 +15,13 @@ import { invoiceParty } from "@/lib/invoice-party";
 import { balanceDue, totalPaid } from "@/lib/settlement";
 import { bookingPiChaseable, BOOKING_PI_CREATED_VIA } from "@/lib/booking-pi-statement";
 
+/**
+ * Ad-hoc invoice statuses that are never chased. A draft has not been sent, so
+ * the customer has never seen it: reminding them about it (the follow-up ladder
+ * runs off its due date) would chase money for an invoice they were never given.
+ */
+export const ADHOC_UNCHASEABLE_STATUSES = ["draft", "paid", "cancelled"] as const;
+
 export type DunnableKind = "deposit" | "topup" | "adhoc_invoice" | "booking_pi";
 
 export interface DunnableRow {
@@ -140,7 +147,7 @@ export async function fetchDunnableReceivables(
           aggregator:aggregators!cases_aggregator_id_fkey(name, billing_method, primary_email, primary_phone, gst_number)
         )
       `)
-      .not("status", "in", "(paid,cancelled)");
+      .not("status", "in", `(${ADHOC_UNCHASEABLE_STATUSES.join(",")})`);
     if (only) q = q.eq("id", only.id);
     const { data } = await q;
 
