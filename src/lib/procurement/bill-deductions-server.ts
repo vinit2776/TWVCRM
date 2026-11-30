@@ -101,6 +101,8 @@ export async function addBillDeduction(
         approved_amount: null,
         approved_amount_note: null,
         approved_amount_reason: null,
+        deduction_amount: 0,
+        deduction_gst: 0,
         rejection_reason: null,
         rejection_outcome: null,
         payment_batch_type: null,

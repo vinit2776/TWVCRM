@@ -86,6 +86,35 @@ export function billGrossPayable(totalAmount: number | string, gstAmount: number
   return round2(Number(totalAmount) + Number(gstAmount ?? 0));
 }
 
+/** What goes into `vendor_bills.deduction_amount` / `deduction_gst` when a bill is approved. */
+export function deductionSnapshot(rows: DeductionLike[]): { deduction_amount: number; deduction_gst: number } {
+  const accepted = rows.filter((r) => r.status === "accepted");
+  return {
+    deduction_amount: round2(accepted.reduce((s, r) => s + Number(r.accepted_amount ?? 0), 0)),
+    deduction_gst: round2(accepted.reduce((s, r) => s + Number(r.accepted_gst ?? 0), 0)),
+  };
+}
+
+export interface PayableCeilingInput {
+  approved_amount?: number | string | null;
+  total_amount: number | string;
+  gst_amount?: number | string | null;
+  deduction_amount?: number | string | null;
+  deduction_gst?: number | string | null;
+}
+
+/**
+ * What a bill can be paid up to: approved base (or the invoice total) plus GST, less the
+ * accepted deductions snapshotted at approval. Mirrors the database function
+ * `vendor_bill_payable_ceiling` (migration 00759); keep the two in step. Pass `gstOverride`
+ * when the GST is being changed in the same step (batch payment).
+ */
+export function billPayableCeiling(b: PayableCeilingInput, gstOverride?: number | null): number {
+  const base = Number(b.approved_amount ?? b.total_amount);
+  const gst = gstOverride != null ? Number(gstOverride) : Number(b.gst_amount ?? 0);
+  return Math.max(0, round2(base + gst - Number(b.deduction_amount ?? 0) - Number(b.deduction_gst ?? 0)));
+}
+
 /** What Accounts pays: the bill total less accepted deductions. Never negative. */
 export function netPayable(billTotal: number, rows: DeductionLike[]): number {
   return Math.max(0, round2(Number(billTotal) - acceptedDeductionTotal(rows)));
