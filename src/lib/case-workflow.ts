@@ -125,6 +125,19 @@ export function caseEndDate(
 }
 
 /**
+ * Term end for a case read from an email. The start date comes from a parser, so
+ * only a real YYYY-MM-DD is trusted: anything else leaves the expiry absent for
+ * a person to fill in, instead of guessing it or failing the intake.
+ */
+export function intakeEndDate(
+  startDate: string | null | undefined,
+  tenureMonths: number | null | undefined,
+): string | null {
+  if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(Date.parse(startDate))) return null;
+  return caseEndDate(startDate, tenureMonths);
+}
+
+/**
  * Get the status group (for Kanban board) that a status belongs to.
  */
 export function getStatusGroup(

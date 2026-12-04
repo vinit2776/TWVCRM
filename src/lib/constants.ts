@@ -1050,6 +1050,19 @@ export const AGGREGATOR_STATUS_COLORS: Record<string, string> = {
   suspended: "bg-red-100 text-red-800",
 };
 
+// Which invoice a direct-client case receives first. Stored as cases.billing_mode.
+export const CASE_INVOICE_TYPES = ["proforma_first", "gst_direct"] as const;
+
+export const CASE_INVOICE_TYPE_LABELS: Record<string, string> = {
+  proforma_first: "Proforma First",
+  gst_direct: "GST Direct",
+};
+
+export const CASE_INVOICE_TYPE_DESCRIPTIONS: Record<string, string> = {
+  proforma_first: "A proforma invoice with a payment link is sent first. The GST invoice is issued once it is paid.",
+  gst_direct: "The GST tax invoice is issued directly, created by accounts in Tally. No proforma is sent.",
+};
+
 export const AGGREGATOR_BILLING_METHODS = ["postpaid", "prepaid"] as const;
 
 export const AGGREGATOR_BILLING_METHOD_LABELS: Record<string, string> = {
