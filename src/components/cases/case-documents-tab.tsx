@@ -21,6 +21,7 @@ import {
   Clock,
   Loader2,
   Eye,
+  History,
   Ban,
   RotateCcw,
 } from "lucide-react";
@@ -28,6 +29,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { useCaseDocuments } from "@/hooks/use-cases";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { toast } from "sonner";
+import { DocumentVersionsDialog } from "@/components/cases/document-versions-dialog";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
 import type { CaseCheckWithRequirement } from "@/lib/compliance-evidence-rules";
@@ -58,6 +60,7 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
   const [rejectionReason, setRejectionReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [history, setHistory] = useState<{ id: string; label: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
 
@@ -150,7 +153,11 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
         throw new Error(err.error || "Upload failed");
       }
 
-      toast.success("Document uploaded successfully");
+      toast.success(
+        documents.find((d) => d.id === docId)?.document_id
+          ? "Replaced. The earlier file is under History; approve the new one."
+          : "Document uploaded successfully"
+      );
       refetch();
     } catch (err) {
       if (err instanceof UploadTooLargeError) {
@@ -289,7 +296,13 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
                         View
                       </Button>
                     )}
-                    {(doc.status === "pending" || doc.status === "rejected") && (
+                    {(doc.document?.version ?? 1) > 1 && (
+                      <Button size="sm" variant="ghost" onClick={() => setHistory({ id: doc.id, label: doc.label })}>
+                        <History className="mr-1 h-4 w-4" />
+                        History ({doc.document!.version})
+                      </Button>
+                    )}
+                    {(doc.status === "pending" || doc.status === "rejected" || doc.status === "uploaded" || (doc.status === "approved" && canReview)) && (
                       <>
                         <input
                           type="file"
@@ -314,7 +327,7 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
                           ) : (
                             <Upload className="mr-2 h-4 w-4" />
                           )}
-                          Upload
+                          {doc.document_id ? "Replace" : "Upload"}
                         </Button>
                       </>
                     )}
@@ -441,6 +454,8 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <DocumentVersionsDialog caseId={caseId} slot={history} onClose={() => setHistory(null)} />
 
       {/* Review Dialog */}
       <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
