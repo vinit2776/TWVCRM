@@ -1,4 +1,4 @@
-import { approveCaseIfComplete } from "@/lib/case-compliance-approval";
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -91,7 +91,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     },
   });
 
-  await approveCaseIfComplete(supabase, caseId);
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updated });
 }
@@ -156,6 +156,8 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       },
     },
   });
+
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updated });
 }

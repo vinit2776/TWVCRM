@@ -171,7 +171,7 @@ export function ComplianceEvidence({
                   </span>
                 </div>
                 {d.status === "uploaded" && !canReview && (
-                  <p className="text-xs text-muted-foreground">Awaiting approval by admin, manager, sales or office admin.</p>
+                  <p className="text-xs text-muted-foreground">Awaiting approval by admin, manager, sales, coordinator or office admin.</p>
                 )}
                 {d.rejection_reason && <p className="text-xs text-red-500">Rejected: {d.rejection_reason}</p>}
                 {rejecting?.id === d.id && (

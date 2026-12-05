@@ -1312,7 +1312,7 @@ export const CASE_STATUS_TRANSITIONS: Record<string, string[]> = {
 export const CASE_COMPLIANCE_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
 
 // Who may approve or reject an uploaded case document.
-export const CASE_DOCUMENT_REVIEW_ROLES = ["admin", "manager", "sales_rep", "office_admin"] as const;
+export const CASE_DOCUMENT_REVIEW_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
 
 // Waiving a check sets the requirement aside, so it takes more authority and a reason.
 export const COMPLIANCE_WAIVE_ROLES = ["admin", "manager"] as const;

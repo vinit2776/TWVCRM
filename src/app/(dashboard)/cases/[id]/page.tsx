@@ -25,8 +25,7 @@ import { Skeleton } from "@/components/shared/loading-skeleton";
 import { CaseStatusPipeline } from "@/components/cases/case-status-pipeline";
 import { CasePendingItems } from "@/components/cases/case-pending-items";
 import { CaseDetailsStatus } from "@/components/cases/case-details-status";
-import { CaseDocumentsTab } from "@/components/cases/case-documents-tab";
-import { CaseComplianceTab } from "@/components/cases/case-compliance-tab";
+import { CaseKycTab } from "@/components/cases/case-kyc-tab";
 import { CaseAgreementTab } from "@/components/cases/case-agreement-tab";
 import { SpecialClauseCard, SpecialClauseBadge } from "@/components/contracts/special-clause-card";
 import { specialClauseGate } from "@/lib/special-clause/gate";
@@ -74,12 +73,15 @@ export default function CaseDetailPage({
   // The Renewals desk links straight to the Renewal tab, and can open Start renewal.
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab") ?? "";
-  const initialTab = ["renewal", "agreement", "proposal"].includes(tabParam) ? tabParam : "overview";
+  // Old links to the separate document and compliance tabs land on the merged one.
+  const kycTab = (tab: string) => (tab === "documents" || tab === "compliance" ? "kyc" : tab);
+  const initialTab = ["renewal", "agreement", "proposal", "kyc"].includes(kycTab(tabParam)) ? kycTab(tabParam) : "overview";
+  const [kycVersion, setKycVersion] = useState(0);
   const [activeTab, setActiveTab] = useState(initialTab);
   const tabsRef = useRef<HTMLDivElement>(null);
   // The tabs sit below the fold, so switching alone looks like nothing happened.
   const goToTab = (tab: string) => {
-    setActiveTab(tab);
+    setActiveTab(kycTab(tab));
     requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
   const { data: caseData, loading, refetch } = useCase(id);
@@ -109,7 +111,8 @@ export default function CaseDetailPage({
     setDeleteOpen(false);
   };
 
-  if (loading) {
+  // Only the first read shows the skeleton: a reread must not remount the tabs.
+  if (loading && !caseData) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-8 w-64" />
@@ -217,7 +220,7 @@ export default function CaseDetailPage({
 
       <CasePendingItems
         caseId={id}
-        version={String(caseData.updated_at ?? "")}
+        version={`${caseData.updated_at ?? ""}-${kycVersion}`}
         onOpenTab={goToTab}
         onChangeStatus={() => setStatusDialogOpen(true)}
       />
@@ -306,8 +309,7 @@ export default function CaseDetailPage({
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
           <TabsTrigger value="renewal">Renewal</TabsTrigger>
-          <TabsTrigger value="documents">Documents</TabsTrigger>
-          <TabsTrigger value="compliance">Compliance</TabsTrigger>
+          <TabsTrigger value="kyc">KYC &amp; Compliance</TabsTrigger>
           <TabsTrigger value="proposal" className="flex items-center gap-1">Proposal <InfoTooltip text="Commercial offer with pricing and terms for this case" side="bottom" /></TabsTrigger>
           <TabsTrigger value="agreement" className="flex items-center gap-1">Agreement <InfoTooltip text="Formal Leave & License agreement with legal clauses and e-stamping" side="bottom" /></TabsTrigger>
           <TabsTrigger value="billing">Billing</TabsTrigger>
@@ -512,26 +514,8 @@ export default function CaseDetailPage({
           />
         </TabsContent>
 
-        <TabsContent value="documents" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Document Checklist</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <CaseDocumentsTab caseId={id} />
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="compliance" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Compliance Checks</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <CaseComplianceTab caseId={id} />
-            </CardContent>
-          </Card>
+        <TabsContent value="kyc" className="mt-4">
+          <CaseKycTab caseId={id} onCaseChanged={() => { refetch(); setKycVersion((v) => v + 1); }} />
         </TabsContent>
 
         <TabsContent value="proposal" className="mt-4">
