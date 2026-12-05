@@ -177,7 +177,7 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
                       <StatusBadge type="compliance_status" value={check.status} />
                       <Button size="sm" variant="ghost" onClick={() => setViewingCheck(check.id)}>
                         <Eye className="mr-1.5 h-4 w-4" />
-                        View documents
+                        Documents
                       </Button>
                       {check.status === "pending" && (
                         <Button
@@ -207,7 +207,13 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
           <DialogHeader>
             <DialogTitle>{checks.find((c) => c.id === viewingCheck)?.check_name ?? "Documents"}</DialogTitle>
           </DialogHeader>
-          {viewingCheck && <ComplianceEvidence caseId={caseId} />}
+          {viewingCheck && (
+            <ComplianceEvidence
+              caseId={caseId}
+              needs={(checks.find((c) => c.id === viewingCheck) as { requirement?: CheckRequirement } | undefined)?.requirement?.needs}
+              onChanged={refetch}
+            />
+          )}
         </DialogContent>
       </Dialog>
 
@@ -220,7 +226,7 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            {updateOpen && <ComplianceEvidence caseId={caseId} />}
+            {updateOpen && <ComplianceEvidence caseId={caseId} needs={reviewing?.requirement?.needs} onChanged={refetch} />}
             <div className="space-y-2">
               <label className="text-sm font-medium">Result</label>
               <Select value={newStatus} onValueChange={setNewStatus}>

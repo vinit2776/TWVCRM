@@ -1,16 +1,26 @@
 "use client";
 
-/** The case's documents, viewable beside a compliance check so it can be judged against them. */
+/**
+ * The case's documents beside a compliance check: upload what is missing, view
+ * it, and approve or reject it, without leaving the review.
+ */
 
-import { useEffect, useState } from "react";
-import { Eye, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle, Eye, Loader2, Upload, XCircle } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
+import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
 
 interface EvidenceDoc {
   id: string;
   label: string;
   status: string;
+  rejection_reason?: string | null;
   document?: { file_name?: string | null; file_path?: string | null } | null;
 }
 
@@ -21,67 +31,159 @@ interface Preview {
   mimeType: string;
 }
 
-export function ComplianceEvidence({ caseId }: { caseId: string }) {
+export function ComplianceEvidence({
+  caseId, needs = [], onChanged,
+}: {
+  caseId: string;
+  /** Labels this check is judged against; listed first. */
+  needs?: string[];
+  /** Called after an upload or a decision, so the check's requirement is re-read. */
+  onChanged: () => void;
+}) {
+  const { user } = useCurrentUser();
+  const canReview = !!user?.role && (CASE_DOCUMENT_REVIEW_ROLES as readonly string[]).includes(user.role);
   const [docs, setDocs] = useState<EvidenceDoc[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [opening, setOpening] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const uploadTarget = useRef<string | null>(null);
 
-  useEffect(() => {
-    let live = true;
-    fetch(`/api/cases/${caseId}/documents`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error();
-        const json = await res.json();
-        if (live) setDocs(json.data ?? []);
-      })
-      .catch(() => { if (live) setError("Could not load the case documents."); });
-    return () => { live = false; };
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/cases/${caseId}/documents`);
+      if (!res.ok) throw new Error();
+      setDocs((await res.json()).data ?? []);
+    } catch {
+      setError("Could not load the case documents.");
+    }
   }, [caseId]);
 
-  const open = async (docId: string) => {
-    setOpening(docId);
+  useEffect(() => { load(); }, [load]);
+
+  const run = async (docId: string, action: () => Promise<void>, fallback: string) => {
+    setBusy(docId);
     setError(null);
     try {
-      const res = await fetch(`/api/cases/${caseId}/documents/${docId}/view`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
-      setPreview({ id: docId, url: json.url, fileName: json.file_name ?? "document", mimeType: json.mime_type ?? "" });
+      await action();
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "Could not open the document.");
+      if (err instanceof UploadTooLargeError) setError(err.message);
+      else setError(err instanceof Error && err.message ? err.message : fallback);
     } finally {
-      setOpening(null);
+      setBusy(null);
     }
   };
+
+  const open = (docId: string) => run(docId, async () => {
+    const res = await fetch(`/api/cases/${caseId}/documents/${docId}/view`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error);
+    setPreview({ id: docId, url: json.url, fileName: json.file_name ?? "document", mimeType: json.mime_type ?? "" });
+  }, "Could not open the document.");
+
+  const changed = async () => {
+    await load();
+    onChanged();
+  };
+
+  const upload = (docId: string, raw: File) => run(docId, async () => {
+    const file = await prepareUpload(raw);
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    form.append("document_id", docId);
+    const res = await fetch(`/api/cases/${caseId}/documents`, { method: "POST", body: form });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error);
+    toast.success("Document uploaded. View it, then approve it.");
+    await changed();
+  }, "Upload failed.");
+
+  const decide = (docId: string, status: "approved" | "rejected", reason?: string) => run(docId, async () => {
+    const res = await fetch(`/api/cases/${caseId}/documents/${docId}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, rejection_reason: reason }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error);
+    toast.success(`Document ${status}`);
+    setRejecting(null);
+    await changed();
+  }, "Could not record the decision.");
+
+  const sorted = [...(docs ?? [])].sort((a, b) => Number(needs.includes(b.label)) - Number(needs.includes(a.label)));
 
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium">Documents on this case</p>
-      {error && <p className="text-sm text-red-500">{error}</p>}
+      {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {!docs && !error && <p className="text-sm text-muted-foreground">Loading documents...</p>}
-      {docs && !docs.some((d) => d.document?.file_path) && (
-        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Nothing has been uploaded yet, so there is no document to check this against.
-        </p>
-      )}
-      {docs && docs.length > 0 && (
-        <ul className="max-h-40 divide-y overflow-y-auto rounded-md border">
-          {docs.map((d) => (
-            <li key={d.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm">
-              <span className="min-w-0 truncate">{d.label}</span>
-              <span className="flex shrink-0 items-center gap-2">
-                <StatusBadge type="case_doc_status" value={d.status} />
-                {d.document?.file_path ? (
-                  <Button type="button" size="sm" variant={preview?.id === d.id ? "default" : "outline"} onClick={() => open(d.id)} disabled={opening === d.id}>
-                    {opening === d.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
-                    View
-                  </Button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">No file</span>
+      <input
+        ref={fileInput}
+        type="file"
+        className="hidden"
+        aria-label="Document file"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file && uploadTarget.current) upload(uploadTarget.current, file);
+          e.target.value = "";
+        }}
+      />
+      {sorted.length > 0 && (
+        <ul className="max-h-56 divide-y overflow-y-auto rounded-md border">
+          {sorted.map((d) => {
+            const hasFile = !!d.document?.file_path;
+            const working = busy === d.id;
+            return (
+              <li key={d.id} className="space-y-1.5 px-3 py-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-medium">{d.label}</span>
+                    {needs.includes(d.label) && <Badge variant="outline" className="text-xs">Needed for this check</Badge>}
+                    <StatusBadge type="case_doc_status" value={d.status} />
+                  </span>
+                  <span className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {working && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {hasFile && (
+                      <Button type="button" size="sm" variant={preview?.id === d.id ? "default" : "outline"} onClick={() => open(d.id)} disabled={working}>
+                        <Eye className="h-3.5 w-3.5" />
+                        View
+                      </Button>
+                    )}
+                    {(d.status === "pending" || d.status === "rejected") && (
+                      <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { uploadTarget.current = d.id; fileInput.current?.click(); }}>
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload
+                      </Button>
+                    )}
+                    {d.status === "uploaded" && canReview && (
+                      <>
+                        <Button type="button" size="sm" variant="outline" className="text-green-600" disabled={working} onClick={() => decide(d.id, "approved")}>
+                          <CheckCircle className="h-3.5 w-3.5" />
+                          Approve
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" className="text-red-600" disabled={working} onClick={() => setRejecting({ id: d.id, reason: "" })}>
+                          <XCircle className="h-3.5 w-3.5" />
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {d.status === "uploaded" && !canReview && (
+                  <p className="text-xs text-muted-foreground">Awaiting approval by admin, manager, sales or office admin.</p>
                 )}
-              </span>
-            </li>
-          ))}
+                {d.rejection_reason && <p className="text-xs text-red-500">Rejected: {d.rejection_reason}</p>}
+                {rejecting?.id === d.id && (
+                  <div className="flex flex-wrap gap-2">
+                    <Input value={rejecting.reason} onChange={(e) => setRejecting({ id: d.id, reason: e.target.value })} placeholder="Why is it rejected?" aria-label="Rejection reason" className="h-9 min-w-0 flex-1" />
+                    <Button type="button" size="sm" variant="destructive" disabled={!rejecting.reason.trim() || working} onClick={() => decide(d.id, "rejected", rejecting.reason.trim())}>Confirm reject</Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setRejecting(null)}>Cancel</Button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {preview && (
