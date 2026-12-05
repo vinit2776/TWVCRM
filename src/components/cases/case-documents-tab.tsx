@@ -347,6 +347,22 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
                         Remove waiver
                       </Button>
                     )}
+                    {/* A wrong approval has to be undoable; rejecting reopens its checks. */}
+                    {doc.status === "approved" && canReview && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-red-600"
+                        onClick={() => {
+                          setReviewDocId(doc.id);
+                          setReviewAction("rejected");
+                          setReviewOpen(true);
+                        }}
+                      >
+                        <XCircle className="mr-1 h-4 w-4" />
+                        Reject
+                      </Button>
+                    )}
                     {doc.status === "uploaded" && !canReview && (
                       <span className="text-xs text-amber-700">Approval: admin, manager, sales, coordinator or office admin</span>
                     )}
