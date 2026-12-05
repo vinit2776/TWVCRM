@@ -853,7 +853,7 @@ export const transitionCaseStatusSchema = z.object({
     "intake_received", "docs_requested", "docs_received", "under_review",
     "compliance_check", "internal_approved", "sent_for_client_approval",
     "client_approved", "signing_in_progress", "executed",
-    "invoiced", "active", "renewal_due", "grace_period", "renewed", "lapsed",
+    "invoiced", "paid", "active", "renewal_due", "grace_period", "renewed", "lapsed",
   ]),
   notes: z.string().optional(),
   payment_override_reason: z.string().trim().max(500).optional(),

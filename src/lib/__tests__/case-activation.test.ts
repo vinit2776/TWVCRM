@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildActivationView, type ActivationInput, type ActivationStatement } from "@/lib/case-activation";
+import { buildActivationView, shortcutFor, type ActivationInput, type ActivationStatement } from "@/lib/case-activation";
 import { CASE_COMPLIANCE_ROLES } from "@/lib/constants";
 
 const bill: ActivationStatement = {
@@ -90,5 +90,26 @@ describe("payment reminders", () => {
 describe("compliance roles", () => {
   it.each(["sales_rep", "coordinator"])("includes %s", (role) => {
     expect(CASE_COMPLIANCE_ROLES).toContain(role);
+  });
+});
+
+describe("shortcuts", () => {
+  const go = (v: ReturnType<typeof view>, key: string) => shortcutFor(v.requirements!, req(v, key)!);
+
+  it("takes a pending item to its own place and a waiting one to its blocker", () => {
+    const v = view();
+    expect(go(v, "compliance")).toBe("compliance");
+    expect(go(v, "payment")).toBe("documents");
+  });
+
+  it("sends a signature held for money to billing", () => {
+    const v = view({ aggregatorId: "a", billingMethod: "prepaid", agreementStatus: "draft", statements: [bill] });
+    expect(go(v, "signature")).toBe("billing");
+  });
+
+  it("offers the status change once only activation is left", () => {
+    const v = view({ documents: [], checks: [], agreementStatus: "executed", statements: [{ ...bill, payment_status: "paid" }], termPaid: true });
+    expect(go(v, "activation")).toBe("status");
+    expect(go(v, "documents")).toBeNull();
   });
 });

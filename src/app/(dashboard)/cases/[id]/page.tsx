@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -75,6 +75,12 @@ export default function CaseDetailPage({
   const tabParam = searchParams.get("tab") ?? "";
   const initialTab = ["renewal", "agreement", "proposal"].includes(tabParam) ? tabParam : "overview";
   const [activeTab, setActiveTab] = useState(initialTab);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  // The tabs sit below the fold, so switching alone looks like nothing happened.
+  const goToTab = (tab: string) => {
+    setActiveTab(tab);
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const { data: caseData, loading, refetch } = useCase(id);
   const { user } = useCurrentUser();
   // Special clause not yet approved: neither agreement may be sent, signed or stamped.
@@ -208,7 +214,12 @@ export default function CaseDetailPage({
         billingStatus={caseData.billing_statement}
       />
 
-      <CasePendingItems caseId={id} version={String(caseData.updated_at ?? "")} onOpenTab={setActiveTab} />
+      <CasePendingItems
+        caseId={id}
+        version={String(caseData.updated_at ?? "")}
+        onOpenTab={goToTab}
+        onChangeStatus={() => setStatusDialogOpen(true)}
+      />
 
       {/* Expiry band — only once the agreement is live. end_date was
           backfilled for every case from start_date + tenure_months, so a
@@ -288,7 +299,7 @@ export default function CaseDetailPage({
         onChanged={refetch}
       />
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
+      <Tabs ref={tabsRef} value={activeTab} onValueChange={setActiveTab} className="scroll-mt-4">
         <TabsList className="flex-wrap">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
