@@ -23,6 +23,7 @@ import { Separator } from "@/components/ui/separator";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { CaseStatusPipeline } from "@/components/cases/case-status-pipeline";
+import { CasePendingItems } from "@/components/cases/case-pending-items";
 import { CaseDocumentsTab } from "@/components/cases/case-documents-tab";
 import { CaseComplianceTab } from "@/components/cases/case-compliance-tab";
 import { CaseAgreementTab } from "@/components/cases/case-agreement-tab";
@@ -73,6 +74,7 @@ export default function CaseDetailPage({
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab") ?? "";
   const initialTab = ["renewal", "agreement", "proposal"].includes(tabParam) ? tabParam : "overview";
+  const [activeTab, setActiveTab] = useState(initialTab);
   const { data: caseData, loading, refetch } = useCase(id);
   const { user } = useCurrentUser();
   // Special clause not yet approved: neither agreement may be sent, signed or stamped.
@@ -206,6 +208,8 @@ export default function CaseDetailPage({
         billingStatus={caseData.billing_statement}
       />
 
+      <CasePendingItems caseId={id} version={String(caseData.updated_at ?? "")} onOpenTab={setActiveTab} />
+
       {/* Expiry band — only once the agreement is live. end_date was
           backfilled for every case from start_date + tenure_months, so a
           pre-active case carries a date for a term that never began and must
@@ -284,7 +288,7 @@ export default function CaseDetailPage({
         onChanged={refetch}
       />
 
-      <Tabs defaultValue={initialTab}>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex-wrap">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>

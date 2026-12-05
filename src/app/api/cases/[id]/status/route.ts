@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { transitionCaseStatusSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
-import { CASE_STATUS_TRANSITIONS } from "@/lib/constants";
+import {
+  CASE_STATUS_TRANSITIONS,
+  CASE_PAYMENT_GATED_STATUSES,
+  CASE_PAYMENT_OVERRIDE_ROLES,
+  CASE_PAYMENT_OVERRIDE_MIN_REASON,
+} from "@/lib/constants";
+import { caseAwaitingPayment } from "@/lib/vo-execution-gate";
 
 // Map of status → timestamp field to set
 const STATUS_TIMESTAMP_MAP: Record<string, string> = {
@@ -141,6 +147,25 @@ export async function POST(
     return NextResponse.json({ error: "Not authorized to move cases through review and approval" }, { status: 403 });
   }
 
+  // A prepaid or direct case can't be marked paid or live by hand without the
+  // money. An admin may override with a reason, which goes to the audit log.
+  let overrideReason: string | null = null;
+  if ((CASE_PAYMENT_GATED_STATUSES as readonly string[]).includes(newStatus) && (await caseAwaitingPayment(supabase, id))) {
+    const canOverride = !!dbUser && (CASE_PAYMENT_OVERRIDE_ROLES as readonly string[]).includes(dbUser.role);
+    const reason = result.data.payment_override_reason ?? "";
+    if (!canOverride || reason.length < CASE_PAYMENT_OVERRIDE_MIN_REASON) {
+      return NextResponse.json(
+        {
+          error: "No payment is recorded for this case. Raise the invoice and record the payment before marking it Paid or Active.",
+          code: "payment_required",
+          can_override: canOverride,
+        },
+        { status: 409 }
+      );
+    }
+    overrideReason = reason;
+  }
+
   // Set internal_approved_by when internally approving
   if (newStatus === "internal_approved" && dbUser?.id) {
     updateData.internal_approved_by = dbUser.id;
@@ -186,6 +211,9 @@ export async function POST(
         status: { old: currentStatus, new: newStatus },
         ...(result.data.notes
           ? { transition_notes: { old: null, new: result.data.notes } }
+          : {}),
+        ...(overrideReason
+          ? { payment_override_reason: { old: null, new: overrideReason } }
           : {}),
       },
     });

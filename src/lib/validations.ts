@@ -862,5 +862,6 @@ export const transitionCaseStatusSchema = z.object({
     "invoiced", "active", "renewal_due", "grace_period", "renewed", "lapsed",
   ]),
   notes: z.string().optional(),
+  payment_override_reason: z.string().trim().max(500).optional(),
 });
 export type TransitionCaseStatusInput = z.infer<typeof transitionCaseStatusSchema>;

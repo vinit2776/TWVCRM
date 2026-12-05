@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { updateComplianceCheckSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { CASE_COMPLIANCE_ROLES } from "@/lib/constants";
 
 /**
  * GET: List all compliance checks for a case
@@ -107,8 +108,7 @@ export async function PATCH(
     .eq("auth_id", user.id)
     .single();
 
-  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
-  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+  if (!dbUser || !(CASE_COMPLIANCE_ROLES as readonly string[]).includes(dbUser.role)) {
     return NextResponse.json({ error: "Not authorized to update compliance checks" }, { status: 403 });
   }
 

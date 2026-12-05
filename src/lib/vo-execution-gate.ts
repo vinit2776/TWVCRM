@@ -17,22 +17,29 @@ export async function checkVoExecutionPaymentGate(
   supabase: SupabaseClient,
   caseId: string,
 ): Promise<string | null> {
+  if (await caseAwaitingPayment(supabase, caseId)) {
+    return "An invoice must be generated and paid before this agreement can be executed. Use \"Generate Invoice\" on the case, then have accounts issue the Tally GST invoice and the customer pay it.";
+  }
+  return null;
+}
+
+/** Direct clients and prepaid aggregators pay before the case goes live. */
+export function casePaysUpfront(aggregatorId: string | null | undefined, billingMethod: string | null | undefined): boolean {
+  return !aggregatorId || billingMethod === "prepaid";
+}
+
+/** True when this case has to be paid for first and has not been. */
+export async function caseAwaitingPayment(supabase: SupabaseClient, caseId: string): Promise<boolean> {
   const { data: caseRow } = await supabase
     .from("cases")
     .select("aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
     .eq("id", caseId)
     .single();
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const aggregator = caseRow?.aggregator as any as { billing_method?: string } | null;
-  const requiresPaidInvoice = !caseRow?.aggregator_id || aggregator?.billing_method === "prepaid";
+  const aggregator = caseRow?.aggregator as unknown as { billing_method?: string } | null;
+  if (!casePaysUpfront(caseRow?.aggregator_id, aggregator?.billing_method)) return false;
 
-  if (!requiresPaidInvoice) return null;
-
-  if (!(await caseTermIsPaid(supabase, caseId))) {
-    return "An invoice must be generated and paid before this agreement can be executed. Use \"Generate Invoice\" on the case, then have accounts issue the Tally GST invoice and the customer pay it.";
-  }
-  return null;
+  return !(await caseTermIsPaid(supabase, caseId));
 }
 
 /**
@@ -40,7 +47,7 @@ export async function checkVoExecutionPaymentGate(
  * its VO case invoice; a renewed term by the renewal bill that created it,
  * which completion moves onto the new case.
  */
-async function caseTermIsPaid(supabase: SupabaseClient, caseId: string): Promise<boolean> {
+export async function caseTermIsPaid(supabase: SupabaseClient, caseId: string): Promise<boolean> {
   const { data: statement } = await supabase
     .from("billing_statements")
     .select("payment_status")
