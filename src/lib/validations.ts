@@ -753,7 +753,7 @@ const caseFieldsSchema = z.object({
   is_renewal: z.boolean(),
   parent_case_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
   client_name: z.string().min(1, "Client name is required"),
-  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"]),
+  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"], { message: "Select the entity type" }),
   client_company_name: z.string().optional(),
   client_gst_number: z.string().max(20).optional(),
   client_pan_number: z.string().max(15).optional(),

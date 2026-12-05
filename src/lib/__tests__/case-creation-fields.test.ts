@@ -30,6 +30,16 @@ describe("direct case invoice type", () => {
   });
 });
 
+describe("case entity type", () => {
+  it.each([undefined, ""])("must be chosen, not %s", (value) => {
+    const r = createCaseSchema.safeParse({ ...direct, billing_mode: "gst_direct", client_entity_type: value });
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      expect(r.error.issues.find((i) => i.path[0] === "client_entity_type")?.message).toBe("Select the entity type");
+    }
+  });
+});
+
 describe("intakeEndDate", () => {
   it("derives the term end from a parsed start date", () => {
     expect(intakeEndDate("2027-01-01", 12)).toBe("2027-12-31");

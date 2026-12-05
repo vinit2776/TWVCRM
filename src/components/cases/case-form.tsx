@@ -66,7 +66,8 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       aggregator_id: caseData?.aggregator_id || "",
       purpose: caseData?.purpose || "gst_registration",
       client_name: caseData?.client_name || "",
-      client_entity_type: caseData?.client_entity_type || "individual",
+      // Never preselected: it decides which KYC list applies, so the user picks it.
+      client_entity_type: caseData?.client_entity_type,
       client_company_name: caseData?.client_company_name || "",
       client_gst_number: caseData?.client_gst_number || "",
       client_pan_number: caseData?.client_pan_number || "",
@@ -264,12 +265,14 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               />
             </div>
             <div className="space-y-2">
-              <Label>Entity Type *</Label>
+              <Label htmlFor="client_entity_type">Entity Type *</Label>
               <Select
-                value={watch("client_entity_type")}
-                onValueChange={(val) => setValue("client_entity_type", val as CreateCaseInput["client_entity_type"])}
+                value={entityType ?? ""}
+                onValueChange={(val) =>
+                  setValue("client_entity_type", val as CreateCaseInput["client_entity_type"], { shouldValidate: true })
+                }
               >
-                <SelectTrigger>
+                <SelectTrigger id="client_entity_type" aria-invalid={!!errors.client_entity_type}>
                   <SelectValue placeholder="Select entity type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -280,6 +283,13 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                   ))}
                 </SelectContent>
               </Select>
+              {errors.client_entity_type ? (
+                <p className="text-sm text-red-500">{errors.client_entity_type.message}</p>
+              ) : (
+                !entityType && (
+                  <p className="text-xs text-muted-foreground">Required. Decides which KYC documents apply.</p>
+                )
+              )}
             </div>
           </div>
         </CardContent>
