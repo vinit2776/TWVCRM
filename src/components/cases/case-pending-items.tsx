@@ -8,8 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
-import type { ActivationView, ReminderState, RequirementState } from "@/lib/case-activation";
+import { shortcutFor, type ActivationView, type ReminderState, type RequirementState, type RequirementTab } from "@/lib/case-activation";
 
+const TAB_LABEL: Record<RequirementTab, string> = {
+  documents: "documents",
+  compliance: "compliance checks",
+  billing: "billing",
+  agreement: "agreement",
+};
 const STATE_ICON = { done: Check, pending: Clock, waiting: Lock } as const;
 const STATE_LABEL: Record<RequirementState, string> = { done: "Done", pending: "Pending", waiting: "Waiting" };
 const STATE_CLASS: Record<RequirementState, string> = {
@@ -25,12 +31,13 @@ const REMINDER_LABEL: Record<ReminderState, string> = {
 };
 
 export function CasePendingItems({
-  caseId, version, onOpenTab,
+  caseId, version, onOpenTab, onChangeStatus,
 }: {
   caseId: string;
   /** Changes when the case does, so the list reloads. */
   version: string;
   onOpenTab: (tab: string) => void;
+  onChangeStatus: () => void;
 }) {
   const [view, setView] = useState<ActivationView | null>(null);
   const [failed, setFailed] = useState(false);
@@ -76,6 +83,7 @@ export function CasePendingItems({
           <ul className="divide-y">
             {view.requirements.map((r) => {
               const Icon = STATE_ICON[r.state];
+              const shortcut = shortcutFor(view.requirements!, r);
               return (
                 <li key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                   <span className={cn("inline-flex w-24 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium", STATE_CLASS[r.state])}>
@@ -87,8 +95,15 @@ export function CasePendingItems({
                     <p className="text-xs text-muted-foreground">{r.detail}</p>
                   </div>
                   <span className="text-xs text-muted-foreground">{r.who}</span>
-                  {r.tab && r.state === "pending" && (
-                    <Button variant="outline" size="sm" onClick={() => onOpenTab(r.tab!)}>Open</Button>
+                  {shortcut && (
+                    <Button
+                      variant={r.state === "pending" ? "outline" : "ghost"}
+                      size="sm"
+                      onClick={() => (shortcut === "status" ? onChangeStatus() : onOpenTab(shortcut))}
+                    >
+                      {shortcut === "status" ? "Change status"
+                        : `${r.state === "waiting" ? "First: " : "Go to "}${TAB_LABEL[shortcut]}`}
+                    </Button>
                   )}
                 </li>
               );

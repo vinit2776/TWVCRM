@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { useCaseCompliance } from "@/hooks/use-cases";
+import { ComplianceEvidence } from "@/components/cases/compliance-evidence";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -176,11 +177,14 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
 
       {/* Update Dialog */}
       <Dialog open={updateOpen} onOpenChange={setUpdateOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Update Compliance Check</DialogTitle>
+            <DialogTitle>
+              {checks.find((c) => c.id === selectedCheck)?.check_name ?? "Update Compliance Check"}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
+            {updateOpen && <ComplianceEvidence caseId={caseId} />}
             <div className="space-y-2">
               <label className="text-sm font-medium">Result</label>
               <Select value={newStatus} onValueChange={setNewStatus}>

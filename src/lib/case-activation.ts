@@ -8,6 +8,7 @@ import { STAGES, hasReachedCustomer, type DeliveryMarkers } from "@/lib/payment-
 import { casePaysUpfront } from "@/lib/vo-execution-gate";
 
 export type RequirementState = "done" | "pending" | "waiting";
+export type RequirementTab = "documents" | "compliance" | "billing" | "agreement";
 
 export interface ActivationRequirement {
   key: "documents" | "compliance" | "invoice" | "delivery" | "payment" | "agreement" | "signature" | "activation";
@@ -15,7 +16,7 @@ export interface ActivationRequirement {
   state: RequirementState;
   detail: string;
   who: string;
-  tab: "documents" | "compliance" | "billing" | "agreement" | null;
+  tab: RequirementTab | null;
 }
 
 export type ReminderState = "scheduled" | "due" | "on_hold" | "not_covered";
@@ -127,6 +128,21 @@ export function invoiceReminder(s: ActivationStatement, today: string): InvoiceR
   return on <= today
     ? { ...base, state: "due", message: "A reminder is due at the next daily run." }
     : { ...base, state: "scheduled", message: `Next automatic reminder on ${readable(on)}.` };
+}
+
+/**
+ * Where to go to move an item on: its own place when it can be done now, the
+ * first thing holding it up when it is waiting, and the status change when only
+ * marking the case active is left.
+ */
+export function shortcutFor(all: ActivationRequirement[], item: ActivationRequirement): RequirementTab | "status" | null {
+  if (item.state === "done") return null;
+  if (item.state === "pending") return item.tab ?? (item.key === "activation" ? "status" : null);
+  // A signature held for money is unblocked in billing, not wherever is first in the list.
+  if (item.key === "signature" && all.some((r) => r.key === "agreement" && r.state === "done") && all.some((r) => r.key === "payment" && r.state !== "done")) {
+    return "billing";
+  }
+  return all.slice(0, all.indexOf(item)).find((r) => r.state === "pending" && r.tab)?.tab ?? null;
 }
 
 export function buildActivationView(input: ActivationInput): ActivationView {
