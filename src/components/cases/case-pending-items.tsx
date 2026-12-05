@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
-import { shortcutFor, type ActivationView, type ReminderState, type RequirementState, type RequirementTab } from "@/lib/case-activation";
+import type { ActivationView, ReminderState, RequirementState, RequirementTab } from "@/lib/case-activation";
+import { shortcutFor } from "@/lib/case-activation-shortcut";
 
 const TAB_LABEL: Record<RequirementTab, string> = {
   documents: "documents",
