@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ACCOUNTING_HEADS } from "@/lib/constants";
+import { ACCOUNTING_HEADS, CASE_PEOPLE_MAX } from "@/lib/constants";
 import { looksMaskedAadhaar } from "@/lib/case-pii";
 import { PROPOSAL_MAX_NOTICE_MONTHS, PROPOSAL_MAX_TENURE_MONTHS, validateCommitmentTerms } from "@/lib/proposal-terms";
 
@@ -865,3 +865,19 @@ export const transitionCaseStatusSchema = z.object({
   payment_override_reason: z.string().trim().max(500).optional(),
 });
 export type TransitionCaseStatusInput = z.infer<typeof transitionCaseStatusSchema>;
+
+// ==========================================
+// Case people (partners, directors, trustees)
+// ==========================================
+export const casePeopleSchema = z.object({
+  people: z.array(z.object({
+    id: z.string().uuid().optional(),
+    full_name: z.string().trim().min(1, "Each person needs a name").max(200),
+    // Deliberately lenient: a wrongly formed PAN warns on screen and still saves.
+    pan: z.string().trim().max(20).optional().transform((v) => v?.toUpperCase() || null),
+    // Hard rule, not a warning: a full Aadhaar number must never be stored.
+    aadhaar_last4: z.string().trim().regex(/^(\d{4})?$/, "Enter only the last 4 digits of the Aadhaar number").optional().transform((v) => v || null),
+    is_signatory: z.boolean().default(false),
+  })).max(CASE_PEOPLE_MAX),
+});
+export type CasePersonInput = z.input<typeof casePeopleSchema>["people"][number];

@@ -24,6 +24,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { CaseStatusPipeline } from "@/components/cases/case-status-pipeline";
 import { CasePendingItems } from "@/components/cases/case-pending-items";
+import { CaseDetailsStatus } from "@/components/cases/case-details-status";
 import { CaseDocumentsTab } from "@/components/cases/case-documents-tab";
 import { CaseComplianceTab } from "@/components/cases/case-compliance-tab";
 import { CaseAgreementTab } from "@/components/cases/case-agreement-tab";
@@ -220,6 +221,7 @@ export default function CaseDetailPage({
         onOpenTab={goToTab}
         onChangeStatus={() => setStatusDialogOpen(true)}
       />
+      <CaseDetailsStatus caseId={id} details={caseData} />
 
       {/* Expiry band — only once the agreement is live. end_date was
           backfilled for every case from start_date + tenure_months, so a
