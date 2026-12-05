@@ -241,7 +241,13 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {/* View button — visible for any doc with an uploaded file */}
+                    {/* Always shown, so it is plain why there is nothing to open yet */}
+                    {!doc.document_id && (
+                      <Button size="sm" variant="ghost" disabled>
+                        <Eye className="mr-2 h-4 w-4" />
+                        No file to view
+                      </Button>
+                    )}
                     {doc.document_id && (
                       <Button
                         size="sm"
