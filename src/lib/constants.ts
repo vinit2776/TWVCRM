@@ -1295,6 +1295,22 @@ export const CASE_STATUS_TRANSITIONS: Record<string, string[]> = {
   executed: ["active", "paid"],
 };
 
+// Who may pass, fail or waive a case's compliance checks.
+export const CASE_COMPLIANCE_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
+
+// Statuses before a case is live, where "what is still pending" applies.
+export const CASE_PRE_ACTIVATION_STATUSES = [
+  "intake_received", "docs_requested", "docs_received", "under_review",
+  "compliance_check", "internal_approved", "sent_for_client_approval",
+  "client_approved", "signing_in_progress", "executed", "invoiced", "paid",
+] as const;
+
+// Statuses that claim the money is in, so a prepaid or direct case needs it first.
+export const CASE_PAYMENT_GATED_STATUSES = ["paid", "active"] as const;
+
+export const CASE_PAYMENT_OVERRIDE_ROLES = ["admin"] as const;
+export const CASE_PAYMENT_OVERRIDE_MIN_REASON = 10;
+
 // Statuses where the agreement is actually live, so its end_date means
 // something. The 00525 backfill derived end_date for every case from
 // start_date + tenure_months regardless of whether the agreement was ever
