@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { buildActivationView, shortcutFor, type ActivationInput, type ActivationStatement } from "@/lib/case-activation";
+import { shortcutFor } from "@/lib/case-activation-shortcut";
+import { buildActivationView, type ActivationInput, type ActivationStatement } from "@/lib/case-activation";
 import { CASE_COMPLIANCE_ROLES } from "@/lib/constants";
 
 const bill: ActivationStatement = {
