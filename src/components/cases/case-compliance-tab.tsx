@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import {
   CheckCircle2,
+  Eye,
   XCircle,
   AlertTriangle,
   Clock,
@@ -47,6 +48,8 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
   const { data: checks, summary, loading, refetch } = useCaseCompliance(caseId);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
+  // Any check, decided or not, can be opened to see what it was judged against.
+  const [viewingCheck, setViewingCheck] = useState<string | null>(null);
   const [newStatus, setNewStatus] = useState<string>("passed");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -152,6 +155,10 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusBadge type="compliance_status" value={check.status} />
+                      <Button size="sm" variant="ghost" onClick={() => setViewingCheck(check.id)}>
+                        <Eye className="mr-1.5 h-4 w-4" />
+                        View documents
+                      </Button>
                       {check.status === "pending" && (
                         <Button
                           size="sm"
@@ -174,6 +181,15 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
           </div>
         ))
       )}
+
+      <Dialog open={!!viewingCheck} onOpenChange={(open) => { if (!open) setViewingCheck(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{checks.find((c) => c.id === viewingCheck)?.check_name ?? "Documents"}</DialogTitle>
+          </DialogHeader>
+          {viewingCheck && <ComplianceEvidence caseId={caseId} />}
+        </DialogContent>
+      </Dialog>
 
       {/* Update Dialog */}
       <Dialog open={updateOpen} onOpenChange={setUpdateOpen}>
