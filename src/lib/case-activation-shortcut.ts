@@ -6,7 +6,7 @@ import type { ActivationRequirement, RequirementTab } from "@/lib/case-activatio
 
 /**
  * Where to go to move an item on: its own place when it can be done now, the
- * first thing holding it up when it is waiting, and the status change when only
+ * item holding it up when it is waiting, and the status change when only
  * marking the case active is left.
  */
 export function shortcutFor(all: ActivationRequirement[], item: ActivationRequirement): RequirementTab | "status" | null {
@@ -16,5 +16,6 @@ export function shortcutFor(all: ActivationRequirement[], item: ActivationRequir
   if (item.key === "signature" && all.some((r) => r.key === "agreement" && r.state === "done") && all.some((r) => r.key === "payment" && r.state !== "done")) {
     return "billing";
   }
-  return all.slice(0, all.indexOf(item)).find((r) => r.state === "pending" && r.tab)?.tab ?? null;
+  // The nearest open item above is what this one is waiting on.
+  return all.slice(0, all.indexOf(item)).reverse().find((r) => r.state === "pending" && r.tab)?.tab ?? null;
 }
