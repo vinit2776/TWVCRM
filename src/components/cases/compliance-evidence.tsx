@@ -15,13 +15,14 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
+import { DocumentVersionsDialog } from "@/components/cases/document-versions-dialog";
 
 interface EvidenceDoc {
   id: string;
   label: string;
   status: string;
   rejection_reason?: string | null;
-  document?: { file_name?: string | null; file_path?: string | null } | null;
+  document?: { file_name?: string | null; file_path?: string | null; version?: number | null } | null;
 }
 
 interface Preview {
@@ -46,6 +47,7 @@ export function ComplianceEvidence({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [history, setHistory] = useState<{ id: string; label: string } | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadTarget = useRef<string | null>(null);
@@ -116,6 +118,7 @@ export function ComplianceEvidence({
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium">Documents on this case</p>
+      <DocumentVersionsDialog caseId={caseId} slot={history} onClose={() => setHistory(null)} />
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {!docs && !error && <p className="text-sm text-muted-foreground">Loading documents...</p>}
       <input
@@ -150,10 +153,21 @@ export function ComplianceEvidence({
                         View
                       </Button>
                     )}
-                    {(d.status === "pending" || d.status === "rejected") && (
+                    {(d.status === "pending" || d.status === "rejected" || d.status === "uploaded" || (d.status === "approved" && canReview)) && (
                       <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { uploadTarget.current = d.id; fileInput.current?.click(); }}>
                         <Upload className="h-3.5 w-3.5" />
-                        Upload
+                        {hasFile ? "Replace" : "Upload"}
+                      </Button>
+                    )}
+                    {d.status === "approved" && canReview && (
+                      <Button type="button" size="sm" variant="ghost" className="text-red-600" disabled={working} onClick={() => setRejecting({ id: d.id, reason: "" })}>
+                        <XCircle className="h-3.5 w-3.5" />
+                        Reject
+                      </Button>
+                    )}
+                    {(d.document?.version ?? 1) > 1 && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setHistory({ id: d.id, label: d.label })}>
+                        History ({d.document!.version})
                       </Button>
                     )}
                     {d.status === "uploaded" && canReview && (
