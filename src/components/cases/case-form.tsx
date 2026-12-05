@@ -15,7 +15,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { createCaseSchema, type CreateCaseInput } from "@/lib/validations";
+import { createCaseSchema, type CreateCaseInput, type CasePersonInput } from "@/lib/validations";
+import { CaseDetailWarnings, CasePeopleFields } from "@/components/cases/case-people-fields";
+import { caseDetailWarnings } from "@/lib/case-details-rules";
 import { toast } from "sonner";
 import {
   VO_PURPOSES,
@@ -26,6 +28,7 @@ import {
   CASE_INVOICE_TYPES,
   CASE_INVOICE_TYPE_LABELS,
   CASE_INVOICE_TYPE_DESCRIPTIONS,
+  CASE_PEOPLE_RULES,
 } from "@/lib/constants";
 import type { Aggregator, VoCase } from "@/types";
 import { Loader2 } from "lucide-react";
@@ -34,12 +37,29 @@ import { preventEnterSubmit } from "@/lib/utils";
 
 interface CaseFormProps {
   caseData?: VoCase;
-  onSubmit: (data: CreateCaseInput) => Promise<void>;
+  /** `people` is undefined when the list could not be read, so it is left alone. */
+  onSubmit: (data: CreateCaseInput, people?: CasePersonInput[]) => Promise<void>;
   onCancel: () => void;
 }
 
 export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   const [submitting, setSubmitting] = useState(false);
+  // Null until known to be editable: saving must never wipe a list it couldn't read.
+  const [people, setPeople] = useState<CasePersonInput[] | null>(caseData ? null : []);
+  const existingId = caseData?.id;
+  useEffect(() => {
+    if (!existingId) return;
+    let live = true;
+    fetch(`/api/cases/${existingId}/people`)
+      .then(async (res) => {
+        const json = res.ok ? await res.json() : null;
+        if (live && json?.available) {
+          setPeople(json.data.map((p: CasePersonInput) => ({ ...p, pan: p.pan ?? "", aadhaar_last4: p.aadhaar_last4 ?? "" })));
+        }
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [existingId]);
   const [aggregators, setAggregators] = useState<{ id: string; name: string; company_name?: string; code: string }[]>([]);
   const [customDesignation, setCustomDesignation] = useState(
     () => !!caseData?.represented_by_designation &&
@@ -128,6 +148,9 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
     );
   };
 
+  // Warnings only: a case with gaps still saves.
+  const detailWarnings = caseDetailWarnings(watch(), people);
+
   const onFormSubmit = async (data: CreateCaseInput) => {
     setSubmitting(true);
     try {
@@ -144,7 +167,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
         delete payload.represented_by_id_number;
         delete payload.represented_by_id_type;
       }
-      await onSubmit(payload);
+      await onSubmit(payload, people ?? undefined);
     } catch {
       // error handled by parent
     } finally {
@@ -509,6 +532,19 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
           </p>
         </CardContent>
       </Card>
+
+      {people && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{CASE_PEOPLE_RULES[entityType ?? ""]?.title ?? "People"}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CasePeopleFields entityType={entityType} people={people} onChange={setPeople} />
+          </CardContent>
+        </Card>
+      )}
+
+      <CaseDetailWarnings warnings={detailWarnings} />
 
       {/* Actions */}
       <div className="flex justify-end gap-3">

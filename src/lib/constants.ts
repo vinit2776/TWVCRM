@@ -1308,6 +1308,25 @@ export const CASE_STATUS_TRANSITIONS: Record<string, string[]> = {
   executed: ["active", "paid"],
 };
 
+// The people behind a case, by ownership type. The minimums are what we expect to
+// see and only ever raise a warning.
+export const CASE_PEOPLE_RULES: Record<string, { role: string; title: string; min: number }> = {
+  individual: { role: "Person", title: "Person", min: 1 },
+  proprietorship: { role: "Proprietor", title: "Proprietor", min: 1 },
+  partnership: { role: "Partner", title: "Partners", min: 2 },
+  llp: { role: "Designated partner", title: "Designated partners", min: 2 },
+  pvt_ltd: { role: "Director", title: "Directors", min: 2 },
+  public_ltd: { role: "Director", title: "Directors", min: 3 },
+  trust: { role: "Trustee", title: "Trustees", min: 2 },
+  society: { role: "Office bearer", title: "Office bearers", min: 2 },
+  huf: { role: "Karta", title: "Karta", min: 1 },
+  other: { role: "Authorised person", title: "Authorised persons", min: 1 },
+};
+
+// Who may see and edit the people list, which holds PAN numbers.
+export const CASE_PEOPLE_ROLES = ["admin", "manager", "sales_rep", "coordinator", "office_admin"] as const;
+export const CASE_PEOPLE_MAX = 30;
+
 // Statuses where the agreement is actually live, so its end_date means
 // something. The 00525 backfill derived end_date for every case from
 // start_date + tenure_months regardless of whether the agreement was ever

@@ -23,6 +23,7 @@ import { Separator } from "@/components/ui/separator";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { CaseStatusPipeline } from "@/components/cases/case-status-pipeline";
+import { CaseDetailsStatus } from "@/components/cases/case-details-status";
 import { CaseDocumentsTab } from "@/components/cases/case-documents-tab";
 import { CaseComplianceTab } from "@/components/cases/case-compliance-tab";
 import { CaseAgreementTab } from "@/components/cases/case-agreement-tab";
@@ -205,6 +206,8 @@ export default function CaseDetailPage({
         agreementStatus={caseData.ll_agreement?.status}
         billingStatus={caseData.billing_statement}
       />
+
+      <CaseDetailsStatus caseId={id} details={caseData} />
 
       {/* Expiry band — only once the agreement is live. end_date was
           backfilled for every case from start_date + tenure_months, so a
