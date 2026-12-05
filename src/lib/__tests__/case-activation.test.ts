@@ -100,7 +100,8 @@ describe("shortcuts", () => {
   it("takes a pending item to its own place and a waiting one to its blocker", () => {
     const v = view();
     expect(go(v, "compliance")).toBe("compliance");
-    expect(go(v, "payment")).toBe("documents");
+    expect(go(v, "payment")).toBe("billing");
+    expect(go(v, "delivery")).toBe("billing");
   });
 
   it("sends a signature held for money to billing", () => {
