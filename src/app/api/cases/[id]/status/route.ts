@@ -9,6 +9,7 @@ import {
   CASE_PAYMENT_OVERRIDE_MIN_REASON,
 } from "@/lib/constants";
 import { caseAwaitingPayment } from "@/lib/vo-execution-gate";
+import { requiredDocumentsSettled, type EvidenceDocument } from "@/lib/compliance-evidence-rules";
 
 // Map of status → timestamp field to set
 const STATUS_TIMESTAMP_MAP: Record<string, string> = {
@@ -99,6 +100,20 @@ export async function POST(
   }
 
   if (newStatus === "internal_approved") {
+    const { data: documents, error: documentsError } = await supabase
+      .from("case_documents")
+      .select("document_type, label, is_required, status")
+      .eq("case_id", id);
+    if (documentsError) {
+      return NextResponse.json({ error: documentsError.message }, { status: 500 });
+    }
+    if (!requiredDocumentsSettled((documents ?? []) as EvidenceDocument[])) {
+      return NextResponse.json(
+        { error: "Cannot approve internally. Every required document must be approved or waived first." },
+        { status: 400 }
+      );
+    }
+
     // All compliance checks must be passed or waived
     const { data: checks } = await supabase
       .from("case_compliance_checks")

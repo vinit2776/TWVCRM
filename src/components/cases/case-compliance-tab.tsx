@@ -30,6 +30,9 @@ import {
 import { StatusBadge } from "@/components/shared/status-badge";
 import { useCaseCompliance } from "@/hooks/use-cases";
 import { ComplianceEvidence } from "@/components/cases/compliance-evidence";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { complianceUpdateError, type CheckRequirement } from "@/lib/compliance-evidence-rules";
+import { COMPLIANCE_WAIVE_ROLES } from "@/lib/constants";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -53,6 +56,23 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
   const [newStatus, setNewStatus] = useState<string>("passed");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { user } = useCurrentUser();
+  const canWaive = !!user?.role && (COMPLIANCE_WAIVE_ROLES as readonly string[]).includes(user.role);
+  const reviewing = checks.find((c) => c.id === selectedCheck) as ((typeof checks)[number] & { requirement?: CheckRequirement }) | undefined;
+  // The server works out what is missing; this only words it the way the server would.
+  const blocked = reviewing
+    ? complianceUpdateError({
+        status: newStatus,
+        checkName: reviewing.check_name,
+        documents: (reviewing.requirement?.missing ?? []).map((label) => ({ document_type: "", label, is_required: true, status: "pending" })),
+        note: notes,
+        role: user?.role,
+      })
+    : null;
+  const missing = newStatus === "passed" ? reviewing?.requirement?.missing ?? [] : [];
+  const reason = missing.length ? `Upload and approve before passing: ${missing.join(", ")}.`
+    : newStatus === "passed" && !reviewing?.requirement?.needsNote ? null
+    : blocked;
 
   const handleUpdate = async () => {
     if (!selectedCheck) return;
@@ -210,12 +230,14 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
                 <SelectContent>
                   <SelectItem value="passed">Passed</SelectItem>
                   <SelectItem value="failed">Failed</SelectItem>
-                  <SelectItem value="waived">Waived</SelectItem>
+                  {canWaive && <SelectItem value="waived">Waived</SelectItem>}
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">Notes</label>
+              <label className="text-sm font-medium">
+                Notes{newStatus === "waived" || (newStatus === "passed" && reviewing?.requirement?.needsNote) ? " (required)" : ""}
+              </label>
               <Textarea
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -223,12 +245,17 @@ export function CaseComplianceTab({ caseId }: CaseComplianceTabProps) {
                 rows={3}
               />
             </div>
+            {reason && (
+              <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                {reason}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setUpdateOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleUpdate} disabled={submitting}>
+            <Button onClick={handleUpdate} disabled={submitting || !!reason}>
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Update
             </Button>
