@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
 
 /**
  * GET: List all document slots for a case
@@ -192,6 +193,9 @@ export async function POST(
       },
     });
   }
+
+  // A replaced file is no longer the approved one, so its checks reopen.
+  if (dbUser?.id) await syncComplianceWithDocuments(adminSupabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updatedSlot }, { status: 201 });
 }

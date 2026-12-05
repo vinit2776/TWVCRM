@@ -1,4 +1,4 @@
-import { approveCaseIfComplete } from "@/lib/case-compliance-approval";
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
 import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
@@ -108,7 +108,7 @@ export async function POST(
     });
   }
 
-  await approveCaseIfComplete(supabase, caseId);
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updatedDoc });
 }

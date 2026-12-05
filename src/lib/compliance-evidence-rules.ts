@@ -13,7 +13,7 @@ const AUTHORITY = ["board_resolution", "partner_authorization", "trustee_authori
 
 type Rule =
   /** Every one of these slots the case has must be approved (or waived). */
-  | { kind: "documents"; types: string[] }
+  | { kind: "documents"; types: string[]; confirm?: true }
   | { kind: "all_required" }
   /** Nothing to upload, but what was checked has to be written down. */
   | { kind: "note" }
@@ -21,7 +21,8 @@ type Rule =
 
 const RULES: Record<string, Rule> = {
   "PAN number format verified": { kind: "documents", types: [...ENTITY_PAN, ...PERSON_PAN] },
-  "Aadhaar linked to mobile (OTP capable)": { kind: "documents", types: AADHAAR },
+  // A document cannot show this, so a person still confirms it.
+  "Aadhaar linked to mobile (OTP capable)": { kind: "documents", types: AADHAAR, confirm: true },
   "Entity name matches PAN records": { kind: "documents", types: [...ENTITY_PAN, ...CONSTITUTION] },
   "Address proof matches state of registration": { kind: "documents", types: ["address_proof"] },
   "No blacklist match on entity or directors": { kind: "note" },
@@ -29,7 +30,7 @@ const RULES: Record<string, Rule> = {
   "Address unit available at requested location": { kind: "free" },
   "All required documents approved": { kind: "all_required" },
   "CIN format verified (if existing company)": { kind: "documents", types: ["coi"] },
-  "Director DIN status is active": { kind: "documents", types: ["director_din", "partner_dpin"] },
+  "Director DIN status is active": { kind: "documents", types: ["director_din", "partner_dpin"], confirm: true },
   "Entity name matches MCA records": { kind: "documents", types: CONSTITUTION },
   "MOA/AOA consistent with registration purpose": { kind: "documents", types: ["moa", "aoa"] },
   "Board resolution authorizes address change": { kind: "documents", types: AUTHORITY },
@@ -53,6 +54,18 @@ export interface CheckRequirement {
   /** Labels the check is judged against. */
   needs: string[];
   needsNote: boolean;
+  /**
+   * auto: passes when its documents are approved. confirm: a person confirms
+   * after that. note and free: no document. derived: restates the document list.
+   */
+  mode: "auto" | "confirm" | "note" | "free" | "derived";
+}
+
+export interface CaseCheckWithRequirement {
+  id: string;
+  check_name: string;
+  status: string;
+  requirement?: CheckRequirement;
 }
 
 const settled = (d: EvidenceDocument) => d.status === "approved" || d.status === "waived";
@@ -63,15 +76,16 @@ export function requiredDocumentsSettled(documents: EvidenceDocument[]): boolean
 
 export function checkRequirement(checkName: string, documents: EvidenceDocument[]): CheckRequirement {
   const rule = RULES[checkName] ?? { kind: "note" as const };
-  if (rule.kind === "free") return { missing: [], needs: [], needsNote: false };
-  if (rule.kind === "note") return { missing: [], needs: [], needsNote: true };
+  if (rule.kind === "free") return { missing: [], needs: [], needsNote: false, mode: "free" };
+  if (rule.kind === "note") return { missing: [], needs: [], needsNote: true, mode: "note" };
   const slots = rule.kind === "all_required"
     ? documents.filter((d) => d.is_required)
     : documents.filter((d) => rule.types.includes(d.document_type));
   // A case whose list has no such slot (an older case, or an entity type
   // without one) can't be blocked on it, but has to say what was relied on.
-  if (!slots.length) return { missing: [], needs: [], needsNote: true };
-  return { missing: slots.filter((d) => !settled(d)).map((d) => d.label), needs: slots.map((d) => d.label), needsNote: false };
+  if (!slots.length) return { missing: [], needs: [], needsNote: true, mode: "note" };
+  const mode = rule.kind === "all_required" ? "derived" : rule.confirm ? "confirm" : "auto";
+  return { missing: slots.filter((d) => !settled(d)).map((d) => d.label), needs: slots.map((d) => d.label), needsNote: false, mode };
 }
 
 /** Why this result can't be recorded, or null when it can. Failing is always allowed. */

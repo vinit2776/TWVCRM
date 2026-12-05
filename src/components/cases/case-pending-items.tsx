@@ -12,7 +12,7 @@ import type { ActivationView, ReminderState, RequirementState, RequirementTab } 
 import { shortcutFor } from "@/lib/case-activation-shortcut";
 
 const TAB_LABEL: Record<RequirementTab, string> = {
-  documents: "documents",
+  documents: "KYC documents",
   compliance: "compliance checks",
   billing: "billing",
   agreement: "agreement",
