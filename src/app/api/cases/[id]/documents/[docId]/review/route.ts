@@ -1,4 +1,5 @@
 import { approveCaseIfComplete } from "@/lib/case-compliance-approval";
+import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { reviewCaseDocumentSchema } from "@/lib/validations";
@@ -60,8 +61,7 @@ export async function POST(
     .eq("auth_id", user.id)
     .single();
 
-  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
-  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+  if (!dbUser || !(CASE_DOCUMENT_REVIEW_ROLES as readonly string[]).includes(dbUser.role)) {
     return NextResponse.json({ error: "Not authorized to review documents" }, { status: 403 });
   }
 

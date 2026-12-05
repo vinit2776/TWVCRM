@@ -103,6 +103,7 @@ export function CasePendingItems({
                       onClick={() => (shortcut === "status" ? onChangeStatus() : onOpenTab(shortcut))}
                     >
                       {shortcut === "status" ? "Change status"
+                        : r.state === "pending" && r.key === "documents" ? "Upload documents"
                         : `${r.state === "waiting" ? "First: " : "Go to "}${TAB_LABEL[shortcut]}`}
                     </Button>
                   )}
