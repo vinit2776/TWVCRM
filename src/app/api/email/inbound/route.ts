@@ -4,6 +4,7 @@ import { getNewMessages, getGmailMessage } from "@/lib/gmail";
 import { verifyPubSubPush } from "@/lib/gmail-push-auth";
 import { parseAggregatorEmail, isHighConfidence } from "@/lib/email-parser";
 import { DOCUMENT_CHECKLISTS, COMPLIANCE_CHECKLISTS } from "@/lib/constants";
+import { intakeEndDate } from "@/lib/case-workflow";
 
 type AdminClient = Awaited<ReturnType<typeof createAdminClient>>;
 
@@ -319,6 +320,8 @@ async function createCaseFromEmail(
     rate: parsed.rate,
     tenure_months: parsed.tenure_months || 12,
     start_date: parsed.start_date,
+    // Without this the case has no expiry, and every renewal stage skips it.
+    end_date: intakeEndDate(parsed.start_date, parsed.tenure_months || 12),
     notes: parsed.notes,
     source_email_id: gmailMsg.id,
     email_thread_id: gmailMsg.threadId,
