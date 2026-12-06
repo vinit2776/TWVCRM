@@ -2199,6 +2199,11 @@ export interface VoCase {
   // Prepaid-aggregator cases only: who the per-case invoice bills. Set
   // explicitly per case (varies case to case), no default.
   bill_to?: 'aggregator' | 'client' | null;
+  // Frozen from the aggregator's billing profile when the case was created.
+  billing_profile_id?: string | null;
+  payment_timing?: "prepaid" | "postpaid" | null;
+  customer_price?: number | null;
+  price_basis?: Record<string, unknown> | null;
   aggregator_contact_id?: string;
   aggregator_contact?: AggregatorContact;
   location_id?: string;
