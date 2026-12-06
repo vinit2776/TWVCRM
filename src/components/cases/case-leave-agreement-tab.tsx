@@ -40,6 +40,12 @@ import {
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import type { CaseAgreement } from "@/types";
+import {
+  SIGNATURE_STATE_LABELS,
+  canCancelCompanyStamp,
+  isLegacyStampOnlyExecuted,
+  signatureState,
+} from "@/lib/agreement-signature-state";
 import { ADDRESS_STALE_REASON, agreementAddressGate, agreementAddressIsStale } from "@/lib/agreement-address-gate";
 
 interface LeegalityHealth {
@@ -635,10 +641,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
   const vars = (agreement.variables || {}) as Record<string, unknown>;
 
   // Mirrors allowedStatuses in the manual-sign route — keep the two in step.
-  const canUploadManualSign = agreement &&
+  // An agreement an earlier version executed on our stamp alone can still take
+  // the customer's copy.
+  const canUploadManualSign = !!agreement && (
     ["draft", "internally_approved", "sent_to_client", "client_approved", "signing"]
-      .includes(agreement.status) &&
-    agreement.status !== "executed";
+      .includes(agreement.status) ||
+    isLegacyStampOnlyExecuted(agreement)
+  );
 
   return (
     <div className="space-y-4">
@@ -701,7 +710,15 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               <FileText className="h-5 w-5" />
               Leave & License Agreement
             </CardTitle>
-            <StatusBadge type="agreement_status" value={agreement.status} />
+            <div className="flex items-center gap-2">
+              <StatusBadge type="agreement_status" value={agreement.status} />
+              {(agreement.stamp_reference || agreement.customer_signed_at) && (
+                <span className="text-xs text-muted-foreground" data-testid="signature-state">
+                  {SIGNATURE_STATE_LABELS[signatureState(agreement)]}
+                  {isLegacyStampOnlyExecuted(agreement) && " — customer's signed copy missing"}
+                </span>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -946,7 +963,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               />
             )}
 
-            {agreement.signed_document_id && agreement.stamp_reference && userRole === "admin" && (
+            {agreement.signed_document_id && canCancelCompanyStamp(agreement) && userRole === "admin" && (
               <Button size="sm" variant="outline" onClick={() => { setStampError(null); setCancelStampOpen(true); }}>
                 <XCircle className="mr-2 h-4 w-4" />
                 Cancel sign & seal
@@ -1269,7 +1286,8 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             <DialogDescription>
               This is exactly what will be saved as the signed Leave &amp; License Agreement —
               TWV&apos;s signature and seal applied in the Lessor field, ref {stampPreviewRef}.
-              Review it before confirming. This marks the agreement executed and does not go
+              Review it before confirming. This records our stamp only: the agreement is
+              executed once the customer&apos;s signed copy is uploaded. It does not go
               through Leegality. You can cancel it afterward from &quot;Cancel sign &amp;
               seal&quot; if needed.
             </DialogDescription>

@@ -5,7 +5,6 @@ import { logAudit } from "@/lib/audit";
 import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
 import { generateStampReference } from "@/lib/company-stamp";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
 
 const PRE_EXECUTED_STATUSES = [
   "draft",
@@ -20,8 +19,11 @@ const PRE_EXECUTED_STATUSES = [
  *
  * Admin-only manual/offline alternative to Leegality: regenerates the
  * Leave & License agreement PDF from its stored variables with TWV's
- * signature and seal embedded in the Lessor signature cell, then marks the
- * agreement executed. Does not touch the Leegality e-sign flow.
+ * signature and seal embedded in the Lessor signature cell. Records that the
+ * company has stamped; it does NOT execute the agreement or advance the case,
+ * because the customer has not signed yet. The agreement executes when the
+ * customer's signed copy is uploaded (manual-sign). Does not touch the
+ * Leegality e-sign flow.
  */
 export async function POST(
   request: NextRequest,
@@ -142,10 +144,10 @@ export async function POST(
     .from("case_agreements")
     .update({
       signed_document_id: docRecord.id,
-      status: "executed",
-      signed_at: new Date().toISOString(),
       stamp_reference: stampRef,
       pre_stamp_status: agreement.status,
+      company_stamped_at: new Date().toISOString(),
+      company_stamped_by: dbUser.id,
     })
     .eq("id", agreementId)
     .eq("case_id", caseId)
@@ -156,15 +158,6 @@ export async function POST(
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
   }
 
-  if (updated) {
-    await supabase
-      .from("cases")
-      .update({ ll_agreement_status: "executed" })
-      .eq("id", caseId);
-
-    await advanceCaseOnAgreementExecuted(supabase, caseId);
-  }
-
   logAudit(supabase, {
     entityType: "case_agreement",
     entityId: agreementId,
@@ -172,7 +165,6 @@ export async function POST(
     performedBy: dbUser.id,
     changes: {
       action: { old: null, new: "sign_seal_stamp" },
-      status: { old: agreement.status, new: "executed" },
       stamp_reference: { old: null, new: stampRef },
       signed_document_id: { old: null, new: docRecord.id },
     },

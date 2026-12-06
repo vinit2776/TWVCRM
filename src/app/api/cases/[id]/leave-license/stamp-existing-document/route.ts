@@ -156,7 +156,12 @@ export async function POST(
 
   const { data: updated, error: updateErr } = await supabase
     .from("case_agreements")
-    .update({ signed_document_id: docRecord.id, stamp_reference: stampRef })
+    .update({
+      signed_document_id: docRecord.id,
+      stamp_reference: stampRef,
+      company_stamped_at: new Date().toISOString(),
+      company_stamped_by: dbUser.id,
+    })
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .select("*")

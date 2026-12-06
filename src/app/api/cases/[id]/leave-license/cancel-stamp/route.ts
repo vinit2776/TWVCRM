@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { STAMPED_EXISTING_PREFIX } from "@/lib/company-stamp";
+import { canCancelCompanyStamp } from "@/lib/agreement-signature-state";
 
 /**
  * POST /api/cases/[id]/leave-license/cancel-stamp
@@ -53,7 +54,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, stamp_reference, pre_stamp_status")
+    .select("id, status, signed_document_id, stamp_reference, pre_stamp_status, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -70,6 +71,15 @@ export async function POST(
     );
   }
 
+  // Once the customer's signed copy is on file the stamp is part of a
+  // two-party document; undoing it would leave the customer copy unmatched.
+  if (!canCancelCompanyStamp(agreement)) {
+    return NextResponse.json(
+      { error: "The customer's signed copy is already on file, so the company stamp can no longer be cancelled." },
+      { status: 400 }
+    );
+  }
+
   if (agreement.signed_document_id) {
     const { data: stampedDoc } = await (await createAdminClient())
       .from("documents")
@@ -82,7 +92,7 @@ export async function POST(
     if (uploadedCopyId) {
       const { data: restored, error: restoreErr } = await supabase
         .from("case_agreements")
-        .update({ signed_document_id: uploadedCopyId, stamp_reference: null })
+        .update({ signed_document_id: uploadedCopyId, stamp_reference: null, company_stamped_at: null, company_stamped_by: null })
         .eq("id", agreementId)
         .eq("case_id", caseId)
         .select("*")
@@ -105,7 +115,12 @@ export async function POST(
     }
   }
 
-  const restoredStatus = agreement.pre_stamp_status || "draft";
+  // Stamping no longer changes the status, so an agreement stamped by this
+  // version keeps it. Only one an earlier version executed on the stamp alone
+  // goes back to the status it had before.
+  const restoredStatus = agreement.status === "executed"
+    ? agreement.pre_stamp_status || "draft"
+    : agreement.status;
 
   const { data: updated, error: updateErr } = await supabase
     .from("case_agreements")
@@ -115,6 +130,8 @@ export async function POST(
       signed_at: null,
       stamp_reference: null,
       pre_stamp_status: null,
+      company_stamped_at: null,
+      company_stamped_by: null,
     })
     .eq("id", agreementId)
     .eq("case_id", caseId)

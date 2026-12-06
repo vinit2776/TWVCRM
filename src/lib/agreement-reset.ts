@@ -30,7 +30,8 @@ export async function findSignedAgreements(admin: SupabaseClient, caseId: string
     .from("case_agreements")
     .select("id, type, template_key, status, variables, generated_document_id, signed_document_id, leegality_document_id")
     .eq("case_id", caseId)
-    .in("status", SIGNED_STATES);
+    // A stamped agreement is signed on our side even though it is not executed.
+    .or(`status.in.(${SIGNED_STATES.join(",")}),stamp_reference.not.is.null`);
   return (data ?? []) as SignedAgreementRow[];
 }
 
@@ -72,6 +73,13 @@ export async function resetAgreementsForNewAddress(
         leegality_status: null,
         leegality_document_id: null,
         leegality_sign_url: null,
+        stamp_reference: null,
+        pre_stamp_status: null,
+        company_stamped_at: null,
+        company_stamped_by: null,
+        customer_signed_at: null,
+        customer_signed_by_upload: null,
+        customer_signed_document_id: null,
       }).eq("id", a.id);
       if (error) throw new Error(error.message);
       await admin.from("cases").update(a.type === "leave_license" ? { ll_agreement_status: "draft" } : { agreement_status: "draft" }).eq("id", caseId);

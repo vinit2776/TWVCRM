@@ -4,9 +4,14 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
+import { isLegacyStampOnlyExecuted } from "@/lib/agreement-signature-state";
 
 /**
- * POST: Upload a manually signed stamp-paper PDF and mark the L&L agreement as executed.
+ * POST: Upload the customer's signed copy and mark the L&L agreement as executed.
+ * The signed copy becomes the document of record (signed_document_id); a
+ * company-stamped copy it replaces stays in the chain through parent_document_id.
+ * An agreement an earlier version executed on the company stamp alone only
+ * receives the copy: its status and the case are left as they are.
  *
  * Accepts multipart/form-data with:
  *   - file: the signed PDF
@@ -62,7 +67,7 @@ export async function POST(
   // Verify the agreement exists and belongs to this case
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, case_id")
+    .select("id, status, case_id, stamp_reference, company_stamped_at, customer_signed_at, leegality_status, signed_document_id, generated_document_id")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -82,6 +87,7 @@ export async function POST(
   // stamp-paper copy comes back signed. Leaving it out made uploading
   // impossible on the mainstream path — and since uploading is what clears the
   // DRAFT watermark, the agreement could never leave draft either.
+  const legacyStampOnly = isLegacyStampOnlyExecuted(agreement);
   const allowedStatuses = [
     "draft",
     "internally_approved",
@@ -89,16 +95,18 @@ export async function POST(
     "client_approved",
     "signing",
   ];
-  if (!allowedStatuses.includes(agreement.status)) {
+  if (!legacyStampOnly && !allowedStatuses.includes(agreement.status)) {
     return NextResponse.json(
       { error: `Cannot upload a signed document when agreement is in '${agreement.status}' status` },
       { status: 400 }
     );
   }
 
-  const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-  if (gateError) {
-    return NextResponse.json({ error: gateError }, { status: 400 });
+  if (!legacyStampOnly) {
+    const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
+    if (gateError) {
+      return NextResponse.json({ error: gateError }, { status: 400 });
+    }
   }
 
   const adminSupabase = await createAdminClient();
@@ -119,8 +127,12 @@ export async function POST(
     );
   }
 
+  // The copy being replaced (a company-stamped one, or the draft) stays in the
+  // chain so it can still be opened.
+  const previousDocId = agreement.signed_document_id ?? agreement.generated_document_id ?? null;
+
   // Create a document record for the signed PDF
-  const { data: docRecord } = await adminSupabase
+  const { data: docRecord, error: docError } = await adminSupabase
     .from("documents")
     .insert({
       title: `Leave & License Agreement — Manually Signed`,
@@ -130,18 +142,29 @@ export async function POST(
       size_bytes: fileBuffer.length,
       category: "case_document",
       uploaded_by: dbUser.id,
+      ...(previousDocId ? { parent_document_id: previousDocId } : {}),
     })
     .select("id")
     .single();
 
-  // Update the agreement: mark executed, store the signed document reference
+  // A signed copy that was uploaded but not recorded must not execute the agreement.
+  if (docError || !docRecord) {
+    return NextResponse.json(
+      { error: docError?.message || "Failed to record the signed document" },
+      { status: 500 },
+    );
+  }
+
+  // Update the agreement: the customer's copy is now the document of record.
+  const signedAt = new Date().toISOString();
   const { data: updated, error: updateErr } = await supabase
     .from("case_agreements")
     .update({
-      status: "executed",
-      signed_at: new Date().toISOString(),
-      // Store signed document as the new generated_document_id so it shows in the tab
-      generated_document_id: docRecord?.id,
+      signed_document_id: docRecord.id,
+      customer_signed_document_id: docRecord.id,
+      customer_signed_at: signedAt,
+      customer_signed_by_upload: dbUser.id,
+      ...(legacyStampOnly ? {} : { status: "executed", signed_at: signedAt }),
     })
     .eq("id", agreementId)
     .eq("case_id", caseId)
@@ -152,8 +175,8 @@ export async function POST(
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
   }
 
-  // Sync case status
-  if (updated) {
+  // Sync case status (not for an agreement an earlier version already executed)
+  if (updated && !legacyStampOnly) {
     await supabase
       .from("cases")
       .update({ ll_agreement_status: "executed" })
@@ -169,7 +192,7 @@ export async function POST(
     performedBy: dbUser.id,
     changes: {
       action: { old: null, new: "manual_sign_upload" },
-      status: { old: agreement.status, new: "executed" },
+      status: { old: agreement.status, new: legacyStampOnly ? agreement.status : "executed" },
       signed_document: { old: null, new: storagePath },
     },
   });
