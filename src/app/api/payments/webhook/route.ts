@@ -7,7 +7,7 @@ import { enqueueTallyReceiptVoucher } from "@/lib/tally/enqueue";
 import { isHandoffV2Enabled, handleStatementPaid } from "@/lib/tally-handoff-server";
 import { handleRenewalPayment } from "@/lib/vo-renewal";
 import { computeSettlement } from "@/lib/settlement";
-import { finalizeBillingPayment } from "@/lib/billing-payment-settlement";
+import { finalizeBillingPayment, advanceCaseForPaidStatement } from "@/lib/billing-payment-settlement";
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { sendPartEmail } from "@/lib/deposit-instalment-email-server";
@@ -471,6 +471,10 @@ export async function POST(request: NextRequest) {
           .select("case_id, statement_type")
           .eq("id", billingStatement.id)
           .single();
+
+        // A paid case invoice moves its case to Paid; the link payment used to
+        // settle the statement without telling the case.
+        await advanceCaseForPaidStatement(supabase, stmtFull);
 
         if (stmtFull?.case_id && stmtFull.statement_type === "vo_renewal") {
           // Awaited: a fire-and-forget promise can be cut off when the
