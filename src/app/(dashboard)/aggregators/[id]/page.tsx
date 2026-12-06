@@ -22,6 +22,7 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { useAggregator } from "@/hooks/use-aggregators";
 import { AggregatorContactsTab } from "@/components/aggregators/aggregator-contacts-tab";
 import { AggregatorRateCardsTab } from "@/components/aggregators/aggregator-rate-cards-tab";
+import { AggregatorBillingProfileTab } from "@/components/aggregators/aggregator-billing-profile-tab";
 import { AggregatorBillingTab } from "@/components/aggregators/aggregator-billing-tab";
 import { AggregatorForm } from "@/components/aggregators/aggregator-form";
 import { AggregatorCasesTab } from "@/components/aggregators/aggregator-cases-tab";
@@ -143,7 +144,8 @@ export default function AggregatorDetailPage({
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="cases">Cases</TabsTrigger>
           <TabsTrigger value="contacts">Contacts</TabsTrigger>
-          <TabsTrigger value="rate-cards">Rate Cards</TabsTrigger>
+          <TabsTrigger value="billing-profile">Billing Profile</TabsTrigger>
+          <TabsTrigger value="rate-cards">Rate Cards (old)</TabsTrigger>
           <TabsTrigger value="billing">Billing</TabsTrigger>
         </TabsList>
 
@@ -274,6 +276,17 @@ export default function AggregatorDetailPage({
                 contacts={aggregator.contacts}
                 onRefresh={refetch}
               />
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="billing-profile" className="mt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Billing Profile</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <AggregatorBillingProfileTab aggregatorId={id} />
             </CardContent>
           </Card>
         </TabsContent>
