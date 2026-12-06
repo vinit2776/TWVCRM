@@ -25,6 +25,8 @@ export interface VoInvoiceRow {
   /** YYYY-MM-DD the invoice was raised (created). */
   invoice_date: string;
   total_amount: number;
+  /** Accounts put this invoice on hold: it is not chased. */
+  on_hold: boolean;
   case_id: string | null;
   case_number: string | null;
   client_name: string | null;
@@ -45,7 +47,7 @@ export async function loadVoInvoices(supabase: SupabaseClient, today: string): P
       .from("billing_statements")
       .select(
         `id, statement_number, gst_invoice_number, statement_type, invoice_type, due_date, total_amount, created_at,
-         voided_at, cancellation_requested_at, pi_cancelled_at, written_off_at, written_off_amount,
+         voided_at, cancellation_requested_at, pi_cancelled_at, written_off_at, written_off_amount, held_at,
          proforma_sent_at, emailed_at, tally_delivered_at, buyer_gstin, case_id, aggregator_id,
          aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number),
          case:cases!billing_statements_case_id_fkey(
@@ -98,6 +100,7 @@ export async function loadVoInvoices(supabase: SupabaseClient, today: string): P
         due_date: (r.due_date as string | null) ?? null,
         invoice_date: String(r.created_at).slice(0, 10),
         total_amount: Number(r.total_amount ?? 0),
+        on_hold: !!r.held_at,
         case_id: (r.case_id as string | null) ?? null,
         case_number: c?.case_number ?? null,
         client_name: c ? c.client_company_name || c.client_name : null,
