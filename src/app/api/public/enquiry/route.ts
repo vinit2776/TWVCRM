@@ -331,10 +331,10 @@ async function handleEnquiry(request: NextRequest): Promise<NextResponse> {
     .map((u: { email: string }) => u.email)
     .filter(Boolean) as string[];
 
-  // Always include the shared inbox; deduplicate
-  const ALL_RECIPIENTS = Array.from(
-    new Set(["space@theworkvilla.com", ...staffEmails])
-  );
+  // The shared inbox is a real mailbox, so only production emails it: staging,
+  // preview and local runs must never reach it. Deduplicate with staff emails.
+  const sharedInbox = process.env.VERCEL_ENV === "production" ? ["space@theworkvilla.com"] : [];
+  const ALL_RECIPIENTS = Array.from(new Set([...sharedInbox, ...staffEmails]));
 
   // WhatsApp alert — only for Google Ads / Meta Ads / Website enquiries, to sales reps + managers
   const shouldSendWhatsApp = source === "google_ads" || source === "meta_ads" || source === "website";
