@@ -18,6 +18,8 @@ export interface VoInvoiceInput {
   cancellation_requested_at?: string | null;
   pi_cancelled_at?: string | null;
   written_off_at: string | null;
+  /** What was written off; it leaves the balance, like a credit. */
+  written_off_amount?: number | string | null;
   due_date: string | null; // YYYY-MM-DD
   /** Reached the customer (sent/emailed/Tally-delivered stamp). */
   delivered: boolean;
@@ -41,7 +43,8 @@ export function deriveVoInvoice(inv: VoInvoiceInput, today: string): VoInvoiceSt
   const billed = settlementAmount(inv.total_amount);
   const cash = inv.payments.reduce((s, p) => s + Number(p.amount || 0), 0);
   const tds = inv.payments.reduce((s, p) => s + Number(p.tds_amount || 0), 0);
-  const balance = balanceDue(inv.total_amount, totalPaid(inv.payments));
+  const writtenOff = inv.written_off_at ? Number(inv.written_off_amount || 0) : 0;
+  const balance = Math.max(0, balanceDue(inv.total_amount, totalPaid(inv.payments)) - writtenOff);
   const partial = balance > 0 && cash + tds > 0;
   const overdue = balance > 0 && !!inv.due_date && inv.due_date < today;
 
