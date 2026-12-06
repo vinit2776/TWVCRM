@@ -605,7 +605,8 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
     }
   };
 
-  const isEditable = agreement?.status === "draft" || agreement?.status === "internally_approved";
+  // A stamped agreement is locked: cancel the stamp first to edit or regenerate it.
+  const isEditable = (agreement?.status === "draft" || agreement?.status === "internally_approved") && !agreement?.stamp_reference;
   const canStampSignSeal =
     userRole === "admin" &&
     !!agreement &&

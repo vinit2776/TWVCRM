@@ -79,6 +79,22 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  // Regenerating would supersede an agreement the company has already stamped.
+  const { data: latestAgreement } = await supabase
+    .from("case_agreements")
+    .select("stamp_reference")
+    .eq("case_id", caseId)
+    .eq("type", "leave_license")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestAgreement?.stamp_reference) {
+    return NextResponse.json(
+      { error: "This agreement carries the company stamp. Cancel the stamp before regenerating it." },
+      { status: 409 }
+    );
+  }
+
   // Fetch the case with location data
   const { data: caseData, error: caseError } = await supabase
     .from("cases")
