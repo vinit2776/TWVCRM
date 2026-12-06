@@ -135,6 +135,42 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   // Calculate end date from start date + tenure
   const endDate = termEndDate(startDate, tenureMonths, tenureExtraDays) ?? "";
 
+  // Aggregator billing profile: when one is in force the server prices the case,
+  // so the form shows the price it will get instead of taking a typed fee.
+  const aggregatorId = watch("aggregator_id");
+  const locationId = watch("location_id");
+  const billTo = watch("bill_to");
+  const typedRate = watch("rate");
+  const [quote, setQuote] = useState<{
+    has_profile: boolean;
+    pricing_mode?: "fixed" | "variable" | "ratio";
+    bill_to_per_case?: boolean;
+    ready?: boolean;
+    fee?: number;
+    customer_price?: number | null;
+    message?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (caseData || caseSource !== "aggregator" || !aggregatorId) {
+      setQuote(null);
+      return;
+    }
+    const q = new URLSearchParams({ purpose, term_extra_days: String(tenureExtraDays ?? 0) });
+    if (tenureMonths) q.set("term_months", String(tenureMonths));
+    if (locationId) q.set("location_id", locationId);
+    if (billTo) q.set("bill_to", billTo);
+    if (typedRate) q.set("rate", String(typedRate));
+    let live = true;
+    fetch(`/api/aggregators/${aggregatorId}/billing-profile/price?${q}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => live && setQuote(j?.data ?? null))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [caseData, caseSource, aggregatorId, purpose, tenureMonths, tenureExtraDays, locationId, billTo, typedRate]);
+  const profilePriced = quote?.has_profile && quote.pricing_mode !== "variable";
+
   // Only some fields print their error inline, so a failure on any other
   // field would make Save do nothing with no message anywhere.
   const onInvalid = (formErrors: FieldErrors<CreateCaseInput>) => {
@@ -470,13 +506,32 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label>Licence fee, before tax (INR) {caseSource === "direct" && "*"}</Label>
+              {profilePriced ? (
+                <>
+                  <Input
+                    value={quote?.fee != null ? String(quote.fee) : ""}
+                    disabled
+                    className="bg-muted"
+                    placeholder="Choose the purpose and term"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {quote?.message ??
+                      (quote?.customer_price != null
+                        ? `Set by the aggregator's billing profile. The customer pays ${quote.customer_price}.`
+                        : "Set by the aggregator's billing profile.")}
+                  </p>
+                </>
+              ) : (
               <Input
                 type="number"
                 {...register("rate", { valueAsNumber: true })}
                 placeholder={caseSource === "direct" ? "Required — no rate card for direct clients" : "Auto-fills from rate card if blank"}
               />
-              {caseSource === "aggregator" ? (
-                <p className="text-xs text-muted-foreground">Leave blank to use aggregator rate card</p>
+              )}
+              {profilePriced ? null : caseSource === "aggregator" ? (
+                <p className="text-xs text-muted-foreground">
+                  {quote?.has_profile ? "Variable rate: enter the price for this case." : "Leave blank to use aggregator rate card"}
+                </p>
               ) : (
                 errors.rate && <p className="text-sm text-red-500">{errors.rate.message}</p>
               )}
@@ -514,6 +569,18 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               {errors.tenure_months && <p className="text-sm text-red-500">{errors.tenure_months.message}</p>}
               <p className="text-xs text-muted-foreground">One upfront fee for the whole term; it is not multiplied.</p>
             </div>
+            {quote?.has_profile && quote.bill_to_per_case && (
+              <div className="space-y-2">
+                <Label>Billed to *</Label>
+                <Select value={billTo ?? ""} onValueChange={(v) => setValue("bill_to", v as "aggregator" | "client")}>
+                  <SelectTrigger><SelectValue placeholder="Choose who is billed" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="aggregator">The aggregator</SelectItem>
+                    <SelectItem value="client">The end client</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Start Date</Label>
               <Input type="date" {...register("start_date")} />

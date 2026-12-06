@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createCaseSchema } from "@/lib/validations";
+import { loadAggregatorProfiles, priceCaseUnderProfile, todayIso } from "@/lib/case-profile-pricing";
 import { logAudit } from "@/lib/audit";
 import { DOCUMENT_CHECKLISTS, COMPLIANCE_CHECKLISTS } from "@/lib/constants";
 import { redactCaseSecrets } from "@/lib/case-pii";
@@ -157,9 +158,35 @@ export async function POST(request: NextRequest) {
     .eq("auth_id", user.id)
     .single();
 
+  // An aggregator with a billing profile prices the case itself: the server
+  // sets the fee and stamps how the case is billed, ignoring a client-sent fee.
+  // Aggregators without one keep the rate-card path below.
+  let profileFields: Record<string, unknown> = {};
+  let profilePriced = false;
+  if (result.data.aggregator_id) {
+    let pricing;
+    try {
+      pricing = priceCaseUnderProfile(await loadAggregatorProfiles(supabase, result.data.aggregator_id), todayIso(), {
+        purpose: result.data.purpose,
+        locationId: result.data.location_id ?? null,
+        termMonths: result.data.tenure_months,
+        termExtraDays: result.data.tenure_extra_days ?? 0,
+        typedRate: result.data.rate,
+        billTo: result.data.bill_to ?? null,
+      });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : "Could not read the billing profile" }, { status: 500 });
+    }
+    if (pricing.kind === "error") return NextResponse.json({ error: pricing.message }, { status: 400 });
+    if (pricing.kind === "priced") {
+      profileFields = pricing.fields;
+      profilePriced = true;
+    }
+  }
+
   // Auto-populate rate from aggregator rate card if not provided
   let rate = result.data.rate;
-  if (!rate && result.data.aggregator_id) {
+  if (!profilePriced && !rate && result.data.aggregator_id) {
     const rateQuery = supabase
       .from("aggregator_rate_cards")
       .select("rate")
@@ -183,6 +210,7 @@ export async function POST(request: NextRequest) {
     .insert({
       ...result.data,
       rate,
+      ...profileFields,
       // Without this the case has no expiry, and every renewal stage —
       // reminder, grace, lapse — silently skips it forever.
       end_date: caseEndDate(result.data.start_date, result.data.tenure_months, result.data.tenure_extra_days),
