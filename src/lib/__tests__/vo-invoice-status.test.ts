@@ -32,6 +32,9 @@ describe("deriveVoInvoice", () => {
     expect(matchesStatusFilter(s, "overdue")).toBe(true);
     expect(matchesStatusFilter(s, "paid")).toBe(false);
   });
+  it("a write-off leaves no balance", () => {
+    expect(d({ written_off_at: "2026-12-05T00:00:00Z", written_off_amount: 700, payments: [{ amount: 300 }] })).toMatchObject({ status: "written_off", balance: 0 });
+  });
   it("an unsent invoice with a payment is not unsent", () => {
     expect(d({ delivered: false, payments: [{ amount: 1000 }] }).status).toBe("paid");
   });

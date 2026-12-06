@@ -45,7 +45,7 @@ export async function loadVoInvoices(supabase: SupabaseClient, today: string): P
       .from("billing_statements")
       .select(
         `id, statement_number, gst_invoice_number, statement_type, invoice_type, due_date, total_amount, created_at,
-         voided_at, cancellation_requested_at, pi_cancelled_at, written_off_at,
+         voided_at, cancellation_requested_at, pi_cancelled_at, written_off_at, written_off_amount,
          proforma_sent_at, emailed_at, tally_delivered_at, buyer_gstin, case_id, aggregator_id,
          aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number),
          case:cases!billing_statements_case_id_fkey(
@@ -82,6 +82,7 @@ export async function loadVoInvoices(supabase: SupabaseClient, today: string): P
           cancellation_requested_at: (r.cancellation_requested_at as string | null) ?? null,
           pi_cancelled_at: (r.pi_cancelled_at as string | null) ?? null,
           written_off_at: (r.written_off_at as string | null) ?? null,
+          written_off_amount: (r.written_off_amount as number | string | null) ?? null,
           due_date: (r.due_date as string | null) ?? null,
           delivered,
           payments: rawPayments,
