@@ -2384,6 +2384,11 @@ export interface CaseAgreement {
   signed_document?: CrmDocument;
   stamp_reference?: string | null;
   pre_stamp_status?: AgreementStatus | null;
+  company_stamped_at?: string | null;
+  company_stamped_by?: string | null;
+  customer_signed_at?: string | null;
+  customer_signed_by_upload?: string | null;
+  customer_signed_document_id?: string | null;
   internal_approved_by?: string;
   internal_approved_at?: string;
   sent_to_client_at?: string;

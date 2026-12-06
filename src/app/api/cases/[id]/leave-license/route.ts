@@ -300,6 +300,13 @@ export async function PUT(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
+  if (existingAgreement.stamp_reference) {
+    return NextResponse.json(
+      { error: "This agreement carries the company stamp. Cancel the stamp before editing it." },
+      { status: 409 }
+    );
+  }
+
   if (!["draft", "internally_approved"].includes(existingAgreement.status)) {
     return NextResponse.json(
       { error: "Agreement can only be edited in draft or internally approved state" },
