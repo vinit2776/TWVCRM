@@ -50,7 +50,7 @@ describe("case detail warnings", () => {
 
 describe("warn, never stop", () => {
   it("saves a case with none of the details", () => {
-    expect(createCaseSchema.safeParse({ case_source: "direct", purpose: "gst_registration", client_name: "ZZ", client_entity_type: "llp", rate: 1, billing_mode: "gst_direct" }).success).toBe(true);
+    expect(createCaseSchema.safeParse({ case_source: "direct", purpose: "gst_registration", client_name: "ZZ", client_entity_type: "llp", rate: 1, tenure_months: 11, billing_mode: "gst_direct" }).success).toBe(true);
   });
 
   it("saves a person with a wrongly formed PAN", () => {

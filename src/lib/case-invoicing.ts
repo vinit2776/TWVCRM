@@ -18,6 +18,7 @@
  * VO renewals (src/lib/vo-renewal.ts), which bill recurring periods after
  * a case is already active.
  */
+import { termEndDate } from "@/lib/vo-term";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { handleStatementFinalized } from "@/lib/tally-handoff-server";
 import { dispatchProforma } from "@/lib/send-proforma";
@@ -30,6 +31,7 @@ interface CaseForInvoicing {
   rate: number | null;
   start_date: string | null;
   tenure_months: number | null;
+  tenure_extra_days?: number | null;
   case_source: "aggregator" | "direct";
   bill_to: "aggregator" | "client" | null;
   client_gst_number: string | null;
@@ -147,11 +149,14 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
   // renewal statements (src/lib/vo-renewal.ts) only bill again once this
   // whole term is ending, not month-to-month within it.
   const periodStart = caseData.start_date ?? new Date().toISOString().slice(0, 10);
-  const tenureMonths = caseData.tenure_months && caseData.tenure_months > 0 ? caseData.tenure_months : 12;
-  const periodEndDate = new Date(periodStart);
-  periodEndDate.setMonth(periodEndDate.getMonth() + tenureMonths);
-  periodEndDate.setDate(periodEndDate.getDate() - 1);
-  const periodEnd = periodEndDate.toISOString().slice(0, 10);
+  // No term, no invoice: a silent 12-month fallback would bill a term nobody chose.
+  const tenureMonths = caseData.tenure_months;
+  const periodEnd = tenureMonths && tenureMonths > 0
+    ? termEndDate(periodStart, tenureMonths, caseData.tenure_extra_days ?? 0)
+    : null;
+  if (!tenureMonths || !periodEnd) {
+    throw new CaseInvoicingError("The case has no term set — choose the term before generating an invoice.", 400);
+  }
 
   // The line item always names the end client, whoever is being billed. When
   // the aggregator is the buyer this is the only place its invoice says which

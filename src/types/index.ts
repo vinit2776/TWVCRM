@@ -2230,6 +2230,7 @@ export interface VoCase {
   // Financials
   rate?: number;
   tenure_months: number;
+  tenure_extra_days?: number;
   start_date?: string;
   end_date?: string;
   security_deposit: number;

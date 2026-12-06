@@ -1,5 +1,6 @@
 "use client";
 
+import { termLabel } from "@/lib/vo-term";
 import { use, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -298,7 +299,7 @@ export default function CaseDetailPage({
           "Customer": caseData.client_company_name || caseData.client_name || "",
           "Service": VO_PURPOSE_LABELS[caseData.purpose as keyof typeof VO_PURPOSE_LABELS] ?? String(caseData.purpose ?? ""),
           "Licence fee (before tax)": caseData.rate ? formatCurrency(caseData.rate) : "",
-          "Term (months)": String(caseData.tenure_months ?? ""),
+          "Term": termLabel(caseData.tenure_months, caseData.tenure_extra_days),
           "Security deposit": caseData.security_deposit ? formatCurrency(caseData.security_deposit) : "None",
         }}
         onChanged={refetch}
@@ -373,12 +374,12 @@ export default function CaseDetailPage({
                 <CardContent>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                     <div>
-                      <span className="text-muted-foreground block text-xs">Monthly Rate</span>
+                      <span className="text-muted-foreground block text-xs">Licence fee (before tax)</span>
                       <span className="font-semibold">{caseData.rate ? formatCurrency(caseData.rate) : "Not set"}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Tenure</span>
-                      <span>{caseData.tenure_months} months</span>
+                      <span>{termLabel(caseData.tenure_months, caseData.tenure_extra_days)}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Start Date</span>
