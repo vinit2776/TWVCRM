@@ -10,6 +10,7 @@ const baseCase = {
   client_name: "Test Client",
   client_entity_type: "pvt_ltd" as const,
   rate: 2500,
+  tenure_months: 11,
   billing_mode: "proforma_first" as const,
 };
 

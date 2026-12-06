@@ -1,4 +1,5 @@
 import { CASE_STATUS_TRANSITIONS, CASE_STATUS_LABELS, CASE_STATUS_GROUPS } from "@/lib/constants";
+import { termEndDate } from "@/lib/vo-term";
 import type { CaseStatus } from "@/types";
 
 /**
@@ -119,9 +120,9 @@ export function calculateEndDate(
 export function caseEndDate(
   startDate: string | null | undefined,
   tenureMonths: number | null | undefined,
+  tenureExtraDays: number | null | undefined = 0,
 ): string | null {
-  if (!startDate || !tenureMonths || tenureMonths <= 0) return null;
-  return calculateEndDate(startDate, tenureMonths).slice(0, 10);
+  return termEndDate(startDate, tenureMonths, tenureExtraDays);
 }
 
 /**

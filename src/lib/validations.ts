@@ -774,7 +774,9 @@ const caseFieldsSchema = z.object({
     .refine((v) => !looksMaskedAadhaar(v), "Enter the full number — a masked value cannot be saved")
     .optional(),
   rate: z.number().positive("Rate must be positive").optional(),
-  tenure_months: z.number().int().positive(),
+  tenure_months: z.number({ error: "Choose the term" }).int().positive("Choose the term"),
+  // Extra days on top of whole months (11 months 29 days).
+  tenure_extra_days: z.number().int().min(0).max(30).optional(),
   start_date: z.string().optional(),
   // Agreed increase applied to the license fee on renewal. Rendered into the
   // agreement's renewal clause and applied by renewalRate(); 0 renews flat.
@@ -795,7 +797,6 @@ export const createCaseSchema = caseFieldsSchema
   .extend({
     case_source: z.enum(["aggregator", "direct"]).default("aggregator"),
     is_renewal: z.boolean().default(false),
-    tenure_months: z.number().int().positive().default(12),
     security_deposit: z.number().min(0).default(0),
     tags: z.array(z.string()).default([]),
   })

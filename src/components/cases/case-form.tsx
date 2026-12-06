@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { VO_TERMS, VO_TERM_OTHER_KEY, termEndDate, termKeyFor } from "@/lib/vo-term";
 import { createCaseSchema, type CreateCaseInput } from "@/lib/validations";
 import { toast } from "sonner";
 import {
@@ -83,7 +84,9 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       represented_by_id_number:
         caseData?.represented_by_id_type === "aadhaar" ? "" : caseData?.represented_by_id_number || "",
       rate: caseData?.rate || undefined,
-      tenure_months: caseData?.tenure_months || 12,
+      // Unselected on a new case: the term decides what is billed, so the user chooses it.
+      tenure_months: caseData?.tenure_months || undefined,
+      tenure_extra_days: caseData?.tenure_extra_days ?? 0,
       renewal_escalation_percentage: caseData?.renewal_escalation_percentage ?? 0,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
@@ -105,16 +108,12 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   const purpose = watch("purpose");
   const startDate = watch("start_date");
   const tenureMonths = watch("tenure_months");
+  const tenureExtraDays = watch("tenure_extra_days");
+  const [termKey, setTermKey] = useState(termKeyFor(caseData?.tenure_months, caseData?.tenure_extra_days));
   const showCompanyFields = entityType && !["individual", "proprietorship"].includes(entityType);
 
   // Calculate end date from start date + tenure
-  const endDate = (() => {
-    if (!startDate || !tenureMonths) return "";
-    const d = new Date(startDate);
-    d.setMonth(d.getMonth() + tenureMonths);
-    d.setDate(d.getDate() - 1); // end date is last day of tenure
-    return d.toISOString().split("T")[0];
-  })();
+  const endDate = termEndDate(startDate, tenureMonths, tenureExtraDays) ?? "";
 
   // Only some fields print their error inline, so a failure on any other
   // field would make Save do nothing with no message anywhere.
@@ -460,8 +459,37 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               )}
             </div>
             <div className="space-y-2">
-              <Label>Tenure (months)</Label>
-              <Input type="number" {...register("tenure_months", { valueAsNumber: true })} />
+              <Label>Term *</Label>
+              <Select
+                value={termKey}
+                onValueChange={(key) => {
+                  setTermKey(key);
+                  const t = VO_TERMS.find((x) => x.key === key);
+                  if (t) {
+                    setValue("tenure_months", t.months, { shouldValidate: true });
+                    setValue("tenure_extra_days", t.extraDays);
+                  } else {
+                    // "Other": the user types the months; no extra days.
+                    setValue("tenure_months", undefined as unknown as number);
+                    setValue("tenure_extra_days", 0);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose the term" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VO_TERMS.map((t) => (
+                    <SelectItem key={t.key} value={t.key}>{t.label}</SelectItem>
+                  ))}
+                  <SelectItem value={VO_TERM_OTHER_KEY}>Other (months)</SelectItem>
+                </SelectContent>
+              </Select>
+              {termKey === VO_TERM_OTHER_KEY && (
+                <Input type="number" min={1} placeholder="Months" {...register("tenure_months", { valueAsNumber: true })} />
+              )}
+              {errors.tenure_months && <p className="text-sm text-red-500">{errors.tenure_months.message}</p>}
+              <p className="text-xs text-muted-foreground">One upfront fee for the whole term; it is not multiplied.</p>
             </div>
             <div className="space-y-2">
               <Label>Start Date</Label>

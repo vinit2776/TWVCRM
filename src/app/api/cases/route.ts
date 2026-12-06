@@ -185,7 +185,7 @@ export async function POST(request: NextRequest) {
       rate,
       // Without this the case has no expiry, and every renewal stage —
       // reminder, grace, lapse — silently skips it forever.
-      end_date: caseEndDate(result.data.start_date, result.data.tenure_months),
+      end_date: caseEndDate(result.data.start_date, result.data.tenure_months, result.data.tenure_extra_days),
       status: "intake_received",
       created_by: dbUser?.id,
       assigned_to: result.data.assigned_to || dbUser?.id,

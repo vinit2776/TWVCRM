@@ -4,8 +4,22 @@ import { intakeEndDate } from "@/lib/case-workflow";
 
 const direct = {
   case_source: "direct", purpose: "gst_registration", client_name: "Arjun Textiles",
-  client_entity_type: "llp", rate: 12000,
+  client_entity_type: "llp", rate: 12000, tenure_months: 11,
 } as const;
+
+describe("case term", () => {
+  it("must be chosen, not defaulted to 12 months", () => {
+    const { tenure_months: _omit, ...noTerm } = direct;
+    void _omit;
+    const r = createCaseSchema.safeParse({ ...noTerm, billing_mode: "proforma_first" });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error.issues.find((i) => i.path[0] === "tenure_months")).toBeTruthy();
+  });
+  it("takes extra days up to 30", () => {
+    expect(createCaseSchema.safeParse({ ...direct, billing_mode: "proforma_first", tenure_extra_days: 29 }).success).toBe(true);
+    expect(createCaseSchema.safeParse({ ...direct, billing_mode: "proforma_first", tenure_extra_days: 31 }).success).toBe(false);
+  });
+});
 
 describe("direct case invoice type", () => {
   it("must be chosen", () => {
