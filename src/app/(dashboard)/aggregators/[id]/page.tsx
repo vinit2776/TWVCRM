@@ -23,6 +23,7 @@ import { useAggregator } from "@/hooks/use-aggregators";
 import { AggregatorContactsTab } from "@/components/aggregators/aggregator-contacts-tab";
 import { AggregatorRateCardsTab } from "@/components/aggregators/aggregator-rate-cards-tab";
 import { AggregatorBillingProfileTab } from "@/components/aggregators/aggregator-billing-profile-tab";
+import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
 import { AggregatorBillingTab } from "@/components/aggregators/aggregator-billing-tab";
 import { AggregatorForm } from "@/components/aggregators/aggregator-form";
 import { AggregatorCasesTab } from "@/components/aggregators/aggregator-cases-tab";
@@ -128,6 +129,7 @@ export default function AggregatorDetailPage({
           </div>
         </div>
         <div className="flex gap-2">
+          <StatementOfAccountButton endpoint={`/api/aggregators/${id}/statement-of-account`} />
           <Button variant="outline" onClick={() => setEditOpen(true)}>
             <Pencil className="mr-2 h-4 w-4" />
             Edit
