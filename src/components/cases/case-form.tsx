@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { PRINT_FORMATS, PRINT_FORMAT_LABELS, type PrintFormat } from "@/lib/agreement-dates";
 import { DEFAULT_RENEWAL_ESCALATION_PERCENT } from "@/lib/constants";
 import {
   Select,
@@ -110,6 +111,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       tenure_months: caseData?.tenure_months || undefined,
       tenure_extra_days: caseData?.tenure_extra_days ?? 0,
       agreement_fee_display: caseData?.agreement_fee_display ?? "amount",
+      agreement_print_format: caseData?.agreement_print_format ?? undefined,
       renewal_escalation_percentage: caseData ? caseData.renewal_escalation_percentage ?? 0 : DEFAULT_RENEWAL_ESCALATION_PERCENT,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
@@ -194,8 +196,10 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   const onFormSubmit = async (data: CreateCaseInput) => {
     setSubmitting(true);
     try {
-      // Editing: an empty ID box means "keep the stored number". Drop the pair
-      // so neither the number nor a changed type reaches the server alone.
+      if (!caseData && !data.agreement_print_format) {
+        toast.error("Choose how the agreement is printed: A4, stamp paper or e-stamp.");
+        return;
+      }
       const payload = { ...data };
       // Neither is edited on this form: invoice type is changed on the Billing
       // tab, and the renewal flag is set only by renewal itself.
@@ -203,6 +207,8 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
         delete payload.billing_mode;
         delete payload.is_renewal;
       }
+      // Editing: an empty ID box means "keep the stored number". Drop the pair
+      // so neither the number nor a changed type reaches the server alone.
       if (caseData && !payload.represented_by_id_number) {
         delete payload.represented_by_id_number;
         delete payload.represented_by_id_type;
@@ -594,6 +600,23 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               <Label>End Date</Label>
               <Input type="date" value={endDate} disabled className="bg-muted" />
               <p className="text-xs text-muted-foreground">Auto-calculated from start date + tenure</p>
+            </div>
+            <div className="space-y-2">
+              <Label>Agreement printed on {!caseData && "*"}</Label>
+              <Select
+                value={watch("agreement_print_format") ?? ""}
+                onValueChange={(v) => setValue("agreement_print_format", v as PrintFormat, { shouldDirty: true })}
+              >
+                <SelectTrigger aria-label="Agreement printed on">
+                  <SelectValue placeholder="Choose" />
+                </SelectTrigger>
+                <SelectContent>
+                  {PRINT_FORMATS.map((f) => (
+                    <SelectItem key={f} value={f}>{PRINT_FORMAT_LABELS[f]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">As the customer prefers. Stamp dates are entered on the Agreement tab.</p>
             </div>
             <div className="space-y-2">
               <Label>Licence fee on the agreement</Label>

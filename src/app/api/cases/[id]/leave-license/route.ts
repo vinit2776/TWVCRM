@@ -1,3 +1,4 @@
+import { applyExecutionDate } from "@/lib/agreement-dates";
 import { executedInvoiceWarning } from "@/lib/agreement-signing-gate";
 import { loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { KYC_DOCUMENTS } from "@/lib/constants";
@@ -79,8 +80,15 @@ export async function GET(
       ? await executedInvoiceWarning(adminSupabase, caseId, agreement).catch(() => null)
       : null;
 
+  const { data: printCase } = await adminSupabase
+    .from("cases")
+    .select("agreement_print_format")
+    .eq("id", caseId)
+    .maybeSingle();
+
   return NextResponse.json({
     data: agreement,
+    print_format: printCase?.agreement_print_format ?? null,
     pdf_url: pdfUrl,
     unpaid_warning: unpaidWarning,
     invoice_warning: invoiceWarning,
@@ -210,6 +218,8 @@ export async function POST(
     previousAgreement?.variables as Record<string, unknown> | null,
   );
 
+  applyExecutionDate(variables as unknown as Record<string, unknown>);
+
   // Read after the carry-over so a previous agreement can't supply them.
   Object.assign(variables, await loadInvoiceFields(supabase, caseId));
 
@@ -332,9 +342,13 @@ export async function PUT(
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("id")
+    .select("id, role")
     .eq("auth_id", user.id)
     .single();
+
+  if (!dbUser || !["admin", "manager", "sales_rep", "office_admin"].includes(dbUser.role)) {
+    return NextResponse.json({ error: "Not authorized to edit the agreement" }, { status: 403 });
+  }
 
   const { data: existingAgreement, error: fetchErr } = await supabase
     .from("case_agreements")
@@ -365,7 +379,11 @@ export async function PUT(
   }
 
   const existingVars = (existingAgreement.variables || {}) as Record<string, unknown>;
-  const mergedVars = { ...existingVars, ...updatedVars };
+  const mergedVars: Record<string, unknown> = { ...existingVars, ...updatedVars };
+  // Set only through print-settings, which checks them.
+  mergedVars.stamp_issue_date = existingVars.stamp_issue_date ?? null;
+  mergedVars.execution_date = existingVars.execution_date ?? null;
+  applyExecutionDate(mergedVars);
 
   // Keep the stored copy in step with the case's approved clause, so saving an edit
   // also repairs an agreement whose PDF fell behind (see agreementClauseGate).

@@ -153,6 +153,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Never preselected: the choice decides which date rules apply.
+  if (!result.data.agreement_print_format) {
+    return NextResponse.json({ error: "Choose how the agreement is printed: A4, stamp paper or e-stamp." }, { status: 400 });
+  }
+
   const { data: dbUser } = await supabase
     .from("users")
     .select("id")
