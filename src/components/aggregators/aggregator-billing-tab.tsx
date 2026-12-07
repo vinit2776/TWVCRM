@@ -307,7 +307,7 @@ export function AggregatorBillingTab({ aggregatorId, creditLimit, billingMode, b
       ) : (
         <>
           <div className="rounded-md border p-4">
-            <p className="text-xs text-muted-foreground">Outstanding (unpaid invoices + pending referrals)</p>
+            <p className="text-xs text-muted-foreground">Exposure estimate: unpaid and not-yet-invoiced referrals, at case rates before GST</p>
             <p className="text-2xl font-semibold mt-1">{formatCurrency(outstanding)}</p>
             {overLimit && (
               <div className="flex items-center gap-1.5 text-xs text-amber-700 mt-2">
