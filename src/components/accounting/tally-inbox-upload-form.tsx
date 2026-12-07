@@ -487,7 +487,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 cross-check it against the Tally amount before uploading. It's
                 merged into the invoice PDF automatically at upload; nothing to
                 do here beyond looking. */}
-            {(row.line_items.statement_type as string) === "reimbursement" && row.supporting_documents_count > 0 && (
+            {["reimbursement", "vo_case"].includes(row.line_items.statement_type as string) && row.supporting_documents_count > 0 && (
               <ReimbursementSupportingDocuments
                 statementId={row.statement_id}
                 count={row.supporting_documents_count}

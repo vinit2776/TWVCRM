@@ -441,6 +441,21 @@ export async function GET(req: NextRequest) {
     supportingDocsCountByStatement.set(sid, (supportingDocsCountByStatement.get(sid) ?? 0) + 1);
   }
 
+  // A case invoice's reference documents belong to the case, not the statement.
+  const caseInvoices = filtered
+    .map((s) => ({ id: s.id, type: s.statement_type as string | null, caseId: (s.case as unknown as { id?: string } | null)?.id }))
+    .filter((s): s is { id: string; type: string; caseId: string } => s.type === "vo_case" && !!s.caseId);
+  if (caseInvoices.length > 0) {
+    const { data: caseDocs } = await supabase
+      .from("reimbursement_supporting_documents")
+      .select("case_id")
+      .in("case_id", caseInvoices.map((s) => s.caseId));
+    for (const s of caseInvoices) {
+      const count = (caseDocs ?? []).filter((d) => d.case_id === s.caseId).length;
+      if (count) supportingDocsCountByStatement.set(s.id, count);
+    }
+  }
+
   // Open query count per statement — one grouped-in-JS count from a single
   // batched query, same pattern as uploadByStatement below. Scoped by
   // entity_type since `queries` now spans every module (see

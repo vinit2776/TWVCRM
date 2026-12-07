@@ -5,7 +5,7 @@ import { annexureFromSections } from "@/lib/electricity-annexure";
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from "@/lib/billing-pdf-utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import QRCode from "qrcode";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
 
@@ -165,9 +165,7 @@ export async function buildProformaPdf(
     razorpayExpiry = expiryDate.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
   }
 
-  const supportingDocs = (statement.statement_type as string) === "reimbursement"
-    ? await fetchSupportingDocuments(admin, statement.id as string)
-    : [];
+  const { docs: supportingDocs, strict: strictDocs } = await invoiceAttachments(admin, statement as unknown as { id: string; statement_type: string | null; case_id: string | null });
 
   const proformaRef = statement.statement_number as string;
   const invoiceData: GstInvoiceData = {
@@ -208,7 +206,7 @@ export async function buildProformaPdf(
   const doc = generateGstInvoicePDF(invoiceData);
   let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
-    pdfBuffer = await mergeSupportingDocuments(admin, pdfBuffer, supportingDocs);
+    pdfBuffer = await mergeSupportingDocuments(admin, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
   const filename = `Proforma-${proformaRef.replace(/\//g, "-")}.pdf`;
 
