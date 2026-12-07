@@ -286,11 +286,12 @@ export function generateLeaveLicensePdf(
   // One or the other in the fee clauses, never both. When the fee is the amount,
   // the invoice number still identifies the agreement here at the top.
   const quotesInvoice = variables.agreement_fee_display === "invoice";
-  const headerInvoice = !quotesInvoice && variables.invoice_ref_number ? `   |   Invoice: ${variables.invoice_ref_number}` : "";
+  const headerInvoice = !quotesInvoice && variables.invoice_ref_number ? `Invoice: ${variables.invoice_ref_number}` : "";
   const invoiceCitation = `invoice no. ${variables.invoice_ref_number || INVOICE_NUMBER_PLACEHOLDER} dated ${
     variables.invoice_ref_date ? formatDate(variables.invoice_ref_date) : INVOICE_DATE_PLACEHOLDER
   }`;
-  doc.text(`Ref: ${variables.agreement_number}${headerInvoice}`, ctx.marginLeft, ctx.y);
+  const headerRef = [variables.agreement_number ? `Ref: ${variables.agreement_number}` : "", headerInvoice].filter(Boolean).join("   |   ");
+  doc.text(headerRef || "Ref:", ctx.marginLeft, ctx.y);
   doc.text(
     `Date: ${variables.agreement_date}`,
     ctx.pageWidth - ctx.marginRight,
