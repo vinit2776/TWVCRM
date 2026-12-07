@@ -1,3 +1,4 @@
+import { pendingBeforeStamp } from "@/lib/agreement-readiness";
 import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { agreementPrintGate } from "@/lib/agreement-print-gate";
 import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
@@ -81,6 +82,9 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  const pending = await pendingBeforeStamp(supabase, caseId);
+  if (pending) return NextResponse.json({ error: pending }, { status: 409 });
 
   const printBlock = await agreementPrintGate(supabase, caseId, agreement);
   if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });

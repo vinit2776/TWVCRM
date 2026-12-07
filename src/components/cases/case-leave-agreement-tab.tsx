@@ -602,7 +602,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
     }
   };
 
-  const handleStampSignSeal = async () => {
+  const handleStampSignSeal = async (andSend: boolean) => {
     if (!agreement || !stampPreviewRef) return;
     setStampingSignSeal(true);
     setStampError(null);
@@ -610,13 +610,15 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       const res = await fetch(`/api/cases/${caseId}/leave-license/stamp-sign-seal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agreement_id: agreement.id, stampRef: stampPreviewRef }),
+        body: JSON.stringify({ agreement_id: agreement.id, stampRef: stampPreviewRef, send: andSend }),
       });
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.error || "Failed to stamp agreement");
       }
-      const { data } = await res.json().catch(() => ({ data: null }));
+      const { data, send } = await res.json().catch(() => ({ data: null, send: null }));
+      if (send?.ok) toast.success(`Sent to ${send.to}`);
+      if (send && !send.ok) toast.error(`Stamped, but not sent: ${send.error} Use "Send to Customer" to try again.`);
       toast.success(
         data?.stamp_reference
           ? `Agreement stamped with company sign & seal (${data.stamp_reference})`
@@ -814,6 +816,14 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             </div>
           )}
           <SignatureStatusCard agreement={agreement} />
+          {agreement.status !== "executed" && companyStamped(agreement) && !agreement.sent_to_client_at && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              Stamped, not yet sent to the customer.
+            </p>
+          )}
+          {userRole && userRole !== "admin" && agreement.status !== "executed" && !companyStamped(agreement) && (
+            <p className="text-xs text-muted-foreground">An admin stamps and sends this agreement.</p>
+          )}
           <PrintSettingsCard
             // Remount when the saved values change, so the inputs show them.
             key={`${agreement.id}|${printFormat}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}|${String(vars.estamp_certificate_document_id)}`}
@@ -1443,15 +1453,12 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             <Button variant="outline" onClick={closeStampPreview}>
               Cancel
             </Button>
-            <Button onClick={handleStampSignSeal} disabled={stampingSignSeal}>
-              {stampingSignSeal ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Stamping...
-                </>
-              ) : (
-                "Confirm & save"
-              )}
+            <Button variant="outline" onClick={() => handleStampSignSeal(false)} disabled={stampingSignSeal}>
+              Stamp only
+            </Button>
+            <Button onClick={() => handleStampSignSeal(true)} disabled={stampingSignSeal}>
+              {stampingSignSeal && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Stamp and send
             </Button>
           </DialogFooter>
         </DialogContent>

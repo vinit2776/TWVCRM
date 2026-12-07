@@ -1,3 +1,5 @@
+import { sendAgreementToCustomer } from "@/lib/agreement-send";
+import { pendingBeforeStamp } from "@/lib/agreement-readiness";
 import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { agreementPrintGate } from "@/lib/agreement-print-gate";
 import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
@@ -100,6 +102,9 @@ export async function POST(
     );
   }
 
+  const pending = await pendingBeforeStamp(supabase, caseId);
+  if (pending) return NextResponse.json({ error: pending }, { status: 409 });
+
   const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
   if (gateError) {
     return NextResponse.json({ error: gateError }, { status: 400 });
@@ -186,5 +191,13 @@ export async function POST(
     },
   });
 
-  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef } });
+  // The stamp is saved either way; a failed email leaves it "stamped, not sent" to be retried.
+  let send: { ok: boolean; to?: string; error?: string } | null = null;
+  if (body?.send === true) {
+    const result = await sendAgreementToCustomer(supabase, { caseId, performedBy: dbUser.id, cc: [], requestedClean: true })
+      .catch((err: unknown) => ({ ok: false as const, status: 500, error: err instanceof Error ? err.message : "Send failed" }));
+    send = result.ok ? { ok: true, to: result.data.to } : { ok: false, error: result.error };
+  }
+
+  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef }, send });
 }
