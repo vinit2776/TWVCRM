@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { pickInvoiceRef, missingInvoiceRef } from "@/lib/case-invoice-ref";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { pickInvoiceRef, missingInvoiceRef, loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { generateLeaveLicensePdf, mergeLeaveLicenseVariables, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
 import { carryOverLeaveLicenseVariables } from "@/lib/leave-license-carry-over";
 
@@ -57,5 +58,50 @@ describe("the fee on the agreement", () => {
   it("does not carry the previous agreement's invoice into a regenerate", () => {
     const next = carryOverLeaveLicenseVariables({ ...base, invoice_ref_number: null }, { invoice_ref_number: "OLD", agreement_fee_display: "invoice" });
     expect(next.invoice_ref_number).toBeNull();
+  });
+});
+
+// The columns as the database has them. A query naming any other fails there,
+// which is how a wrong sort column reached a pull request unnoticed.
+const COLUMNS: Record<string, string[]> = {
+  cases: ["id", "case_source", "billing_mode", "agreement_fee_display", "metadata", "aggregator"],
+  billing_statements: ["id", "case_id", "statement_type", "statement_number", "finalized_at", "created_at", "voided_at"],
+  gst_invoice_uploads: ["id", "billing_statement_id", "uploaded_at", "tally_invoice_number", "invoice_date", "superseded_by"],
+};
+
+function strictDb(rows: Record<string, Record<string, unknown>[]>) {
+  return {
+    from: (table: string) => {
+      let error: { message: string } | null = null;
+      const check = (column: string) => {
+        if (!COLUMNS[table].includes(column)) error = { message: `column ${table}.${column} does not exist` };
+      };
+      const result = () => ({ data: error ? null : rows[table], error });
+      const query = {
+        select: (list: string) => {
+          list.split(",").map((c) => c.trim().split(":")[0]).filter((c) => !c.includes(")")).forEach(check);
+          return query;
+        },
+        eq: (c: string) => { check(c); return query; },
+        is: (c: string) => { check(c); return query; },
+        order: (c: string) => { check(c); return query; },
+        limit: async () => result(),
+        maybeSingle: async () => ({ data: error ? null : rows[table][0], error }),
+      };
+      return query;
+    },
+  } as unknown as SupabaseClient;
+}
+
+describe("loadInvoiceFields", () => {
+  it("reads a GST Direct case's uploaded invoice using columns that exist", async () => {
+    const db = strictDb({
+      cases: [{ case_source: "direct", billing_mode: "gst_direct", agreement_fee_display: "invoice", metadata: null }],
+      billing_statements: [{ id: "s1", ...statement }],
+      gst_invoice_uploads: [{ tally_invoice_number: "GST-77", invoice_date: "2026-12-09" }],
+    });
+    expect(await loadInvoiceFields(db, "c1")).toEqual({
+      agreement_fee_display: "invoice", invoice_ref_number: "GST-77", invoice_ref_date: "2026-12-09",
+    });
   });
 });
