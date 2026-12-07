@@ -32,6 +32,7 @@ import { SpecialClauseCard, SpecialClauseBadge } from "@/components/contracts/sp
 import { specialClauseGate } from "@/lib/special-clause/gate";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { CaseLeaveAgreementTab } from "@/components/cases/case-leave-agreement-tab";
+import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
 import { CaseBillingTab } from "@/components/cases/case-billing-tab";
 import { CaseCommentsTab } from "@/components/cases/case-comments-tab";
 import { CaseEmailsTab } from "@/components/cases/case-emails-tab";
@@ -531,6 +532,9 @@ export default function CaseDetailPage({
         </TabsContent>
 
         <TabsContent value="billing" className="mt-4">
+          <div className="mb-3 flex justify-end">
+            <StatementOfAccountButton endpoint={`/api/cases/${id}/statement-of-account`} />
+          </div>
           <CaseBillingTab caseId={id} />
         </TabsContent>
 
