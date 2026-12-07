@@ -9,7 +9,7 @@ import { stampSignatureOnPdf } from "@/lib/uploads/stamp-pdf-signature";
 import { isHandoffV2Enabled, setHandoffState } from "@/lib/tally-handoff-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import { appendElectricityAnnexure } from "@/lib/electricity-annexure-pdf";
 import { annexureFromSections } from "@/lib/electricity-annexure";
 import { isInvoiceDateOffPeriod } from "@/lib/invoice-date-period";
@@ -440,11 +440,17 @@ export async function POST(
     // bills) — append them here so the merged PDF, once stored below, is the
     // one file every downstream view/resend/email route reads from. Merging
     // per-route instead would risk double-appending pages on a resend.
-    if (statement.statement_type === "reimbursement") {
-      const supportingDocs = await fetchSupportingDocuments(adminClient, statement.id);
-      if (supportingDocs.length > 0) {
-        normalized.buffer = await mergeSupportingDocuments(adminClient, Buffer.from(normalized.buffer), supportingDocs);
+    try {
+      const { docs, strict } = await invoiceAttachments(adminClient, {
+        id: statement.id,
+        statement_type: statement.statement_type,
+        case_id: statement.case?.id ?? null,
+      });
+      if (docs.length > 0) {
+        normalized.buffer = await mergeSupportingDocuments(adminClient, Buffer.from(normalized.buffer), docs, { strict });
       }
+    } catch (err) {
+      return badRequest(err instanceof Error ? err.message : "Could not add the attachments to the invoice");
     }
 
     // Electricity re-bills: the customer receives this Tally PDF, not a CRM
