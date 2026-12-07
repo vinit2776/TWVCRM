@@ -42,9 +42,15 @@ export async function POST(
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("id")
+    .select("id, role")
     .eq("auth_id", user.id)
     .single();
+
+  // The same roles that may upload a signed copy.
+  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
+  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+    return NextResponse.json({ error: "Not authorized to manage e-signing" }, { status: 403 });
+  }
 
   const adminSupabase = await createAdminClient();
 
