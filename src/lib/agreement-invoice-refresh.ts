@@ -26,7 +26,8 @@ export async function refreshAgreementInvoiceRef(admin: SupabaseClient, caseId: 
       const old = a.variables ?? {};
       const same = (old.agreement_fee_display ?? "amount") === fields.agreement_fee_display
         && (old.invoice_ref_number ?? null) === fields.invoice_ref_number
-        && (old.invoice_ref_date ?? null) === fields.invoice_ref_date;
+        && (old.invoice_ref_date ?? null) === fields.invoice_ref_date
+        && (old.print_format ?? null) === fields.print_format;
       if (same) continue;
       const variables = { ...old, ...fields };
       const documentId = await writeAgreementPdf(admin, caseId, a, variables);

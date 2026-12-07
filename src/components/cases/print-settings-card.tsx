@@ -10,6 +10,9 @@ import { toast } from "sonner";
 import {
   PRINT_FORMATS, PRINT_FORMAT_LABELS, checkAgreementDates, needsStampDate, todayInIndia, type PrintFormat,
 } from "@/lib/agreement-dates";
+import {
+  DEFAULT_STAMP_START_MM, MAX_STAMP_START_MM, MIN_STAMP_START_MM, STAMP_PAPER_SIZES, STAMP_PAPER_SIZE_LABELS,
+} from "@/lib/stamp-paper";
 
 interface Props {
   caseId: string;
@@ -18,6 +21,8 @@ interface Props {
   savedStampIssueDate?: string | null;
   savedExecutionDate?: string | null;
   startDate?: string | null;
+  savedPaperSize?: string | null;
+  savedStartMm?: number | null;
   /** Signed or out for e-signing: shown, not editable. */
   locked: boolean;
   onSaved: () => void;
@@ -28,7 +33,10 @@ export function PrintSettingsCard(props: Props) {
   const [format, setFormat] = useState<string>(props.savedFormat ?? "");
   const [issued, setIssued] = useState(props.savedStampIssueDate ?? "");
   const [executed, setExecuted] = useState(props.savedExecutionDate ?? "");
+  const [paper, setPaper] = useState<string>(props.savedPaperSize ?? "a4");
+  const [startMm, setStartMm] = useState(String(props.savedStartMm ?? DEFAULT_STAMP_START_MM));
   const [saving, setSaving] = useState(false);
+  const startValid = Number(startMm) >= MIN_STAMP_START_MM && Number(startMm) <= MAX_STAMP_START_MM;
 
   const executionShown = executed || (format === "a4" ? todayInIndia() : "");
   const check = checkAgreementDates({ format, stampIssueDate: issued, executionDate: executionShown, startDate: props.startDate });
@@ -41,7 +49,10 @@ export function PrintSettingsCard(props: Props) {
       const res = await fetch(`/api/cases/${caseId}/leave-license/print-settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agreement_id: agreementId, print_format: format, stamp_issue_date: issued, execution_date: executionShown }),
+        body: JSON.stringify({
+          agreement_id: agreementId, print_format: format, stamp_issue_date: issued, execution_date: executionShown,
+          ...(format === "stamp" ? { stamp_paper_size: paper, stamp_start_mm: Number(startMm) } : {}),
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error || "Could not save");
@@ -80,13 +91,42 @@ export function PrintSettingsCard(props: Props) {
           </div>
         )}
       </div>
+      {format === "stamp" && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div className="space-y-1">
+            <Label>Stamp paper size</Label>
+            <Select value={paper} onValueChange={setPaper} disabled={locked}>
+              <SelectTrigger aria-label="Stamp paper size"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {STAMP_PAPER_SIZES.map((p) => <SelectItem key={p} value={p}>{STAMP_PAPER_SIZE_LABELS[p]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="stamp-start">Start printing at (mm from top)</Label>
+            <Input id="stamp-start" type="number" min={MIN_STAMP_START_MM} max={MAX_STAMP_START_MM} value={startMm}
+              onChange={(e) => setStartMm(e.target.value)} disabled={locked} />
+          </div>
+          <div className="flex items-end">
+            {startValid && (
+              <a className="text-sm underline" target="_blank" rel="noopener noreferrer"
+                href={`/api/cases/${caseId}/leave-license/stamp-test-sheet?paper=${paper}&start=${Number(startMm)}`}>
+                Print a test sheet
+              </a>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground sm:col-span-3">
+            Page 1 goes on the stamp paper, in black with no letterhead. The other pages print on plain A4.
+          </p>
+        </div>
+      )}
       {wrongOrder && <p className="mt-2 text-xs text-red-600">{check.error}</p>}
       {check.warning && <p className="mt-2 rounded bg-amber-50 p-2 text-xs text-amber-900">{check.warning}</p>}
       {!props.savedFormat && !locked && (
         <p className="mt-2 text-xs text-muted-foreground">Needed before this agreement can be stamped or e-signed.</p>
       )}
       {!locked && (
-        <Button size="sm" variant="outline" className="mt-3" onClick={save} disabled={saving || !format || !!check.error}>
+        <Button size="sm" variant="outline" className="mt-3" onClick={save} disabled={saving || !format || !!check.error || (format === "stamp" && !startValid)}>
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           Save printing and dates
         </Button>

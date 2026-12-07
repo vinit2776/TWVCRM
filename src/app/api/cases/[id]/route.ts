@@ -245,7 +245,7 @@ export async function PATCH(
     }
   }
 
-  if (result.data.agreement_fee_display !== undefined) {
+  if (result.data.agreement_fee_display !== undefined || result.data.agreement_print_format !== undefined) {
     await refreshAgreementInvoiceRef(await createAdminClient(), id);
   }
 

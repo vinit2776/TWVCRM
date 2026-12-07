@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { PRINT_FORMATS, applyExecutionDate, checkAgreementDates, needsStampDate, todayInIndia } from "@/lib/agreement-dates";
 import { companyStamped, customerSigned } from "@/lib/agreement-signature-state";
 import { writeAgreementPdf } from "@/lib/special-clause/case-regenerate";
+import { DEFAULT_STAMP_START_MM, MAX_STAMP_START_MM, MIN_STAMP_START_MM, STAMP_PAPER_SIZES } from "@/lib/stamp-paper";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a valid date");
 const bodySchema = z.object({
@@ -12,6 +13,8 @@ const bodySchema = z.object({
   print_format: z.enum(PRINT_FORMATS),
   stamp_issue_date: isoDate.optional().or(z.literal("")),
   execution_date: isoDate.optional().or(z.literal("")),
+  stamp_paper_size: z.enum(STAMP_PAPER_SIZES).optional(),
+  stamp_start_mm: z.number().min(MIN_STAMP_START_MM, "Start position is too high").max(MAX_STAMP_START_MM, "Start position is too low").optional(),
 });
 
 const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"];
@@ -70,6 +73,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     ...(agreement.variables as Record<string, unknown>),
     stamp_issue_date: stampIssueDate,
     execution_date: executionDate,
+    print_format: format,
+    ...(format === "stamp"
+      ? {
+          stamp_paper_size: parsed.data.stamp_paper_size ?? "a4",
+          stamp_start_mm: parsed.data.stamp_start_mm ?? DEFAULT_STAMP_START_MM,
+        }
+      : {}),
   };
   applyExecutionDate(variables);
 
