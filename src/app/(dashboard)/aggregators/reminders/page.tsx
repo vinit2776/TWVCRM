@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,7 @@ interface Preview { mode: Mode; goLiveAt: string | null; today: string; parties:
 
 const MODE_LABELS: Record<Mode, string> = { off: "Off", dry_run: "Dry run (digest only)", live: "Live" };
 
-export default function VoRemindersPage() {
+function VoRemindersInner() {
   const searchParams = useSearchParams();
   const focusParty = searchParams.get("party");
   const [role, setRole] = useState<string | null>(null);
@@ -231,5 +231,14 @@ export default function VoRemindersPage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+// useSearchParams needs a Suspense boundary or the production build fails to prerender.
+export default function VoRemindersPage() {
+  return (
+    <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">Loading…</p>}>
+      <VoRemindersInner />
+    </Suspense>
   );
 }
