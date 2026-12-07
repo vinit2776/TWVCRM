@@ -92,7 +92,7 @@ export async function GET(
       client_name: caseRow.client_name,
       client_company_name: caseRow.client_company_name,
       aggregator: aggregator
-        ? { name: aggregator.name, gst_number: aggregator.gst_number, same_state_as_twv: aggregator.same_state_as_twv, billing_mode: aggregator.billing_mode }
+        ? { name: aggregator.name, gst_number: aggregator.gst_number, same_state_as_twv: aggregator.same_state_as_twv, billing_mode: aggregator.billing_mode, billing_method: aggregator.billing_method }
         : null,
     });
 
@@ -206,7 +206,7 @@ export async function POST(
       client_gst_number: caseRow.client_gst_number,
       client_name: caseRow.client_name,
       client_company_name: caseRow.client_company_name,
-      aggregator: aggregator ? { name: aggregator.name, gst_number: aggregator.gst_number, same_state_as_twv: aggregator.same_state_as_twv, billing_mode: aggregator.billing_mode } : null,
+      aggregator: aggregator ? { name: aggregator.name, gst_number: aggregator.gst_number, same_state_as_twv: aggregator.same_state_as_twv, billing_mode: aggregator.billing_mode, billing_method: aggregator.billing_method } : null,
     }, { dispatch: !previewOnly });
 
     logAudit(supabase, {
