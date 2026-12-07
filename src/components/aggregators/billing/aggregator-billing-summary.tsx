@@ -1,5 +1,8 @@
 "use client";
 
+import { PartyReceiptPanel } from "@/components/billing/party-receipt-panel";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canRecordPayments } from "@/lib/constants";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Download } from "lucide-react";
@@ -33,6 +36,8 @@ function Tile({ label, value, hint }: { label: string; value: number; hint?: str
 
 /** Read-only money position of one aggregator: what it has been billed and what it still owes. */
 export function AggregatorBillingSummary({ aggregatorId }: { aggregatorId: string }) {
+  const { user } = useCurrentUser();
+  const [reload, setReload] = useState(0);
   const [data, setData] = useState<Summary | null>(null);
   const [denied, setDenied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +56,7 @@ export function AggregatorBillingSummary({ aggregatorId }: { aggregatorId: strin
       }
     })();
     return () => { live = false; };
-  }, [aggregatorId]);
+  }, [aggregatorId, reload]);
 
   if (denied) return <p className="rounded-md border p-4 text-sm text-muted-foreground">Billing figures are visible to Admin, Manager, Accounts and Sales.</p>;
   if (error) return <p className="rounded-md border p-4 text-sm text-red-600">{error}</p>;
@@ -63,6 +68,13 @@ export function AggregatorBillingSummary({ aggregatorId }: { aggregatorId: strin
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap justify-end gap-2">
+        {canRecordPayments(user?.role) && (
+          <PartyReceiptPanel
+            party={{ aggregator_id: aggregatorId }}
+            partyName="this partner"
+            onRecorded={() => setReload((n) => n + 1)}
+          />
+        )}
         <Button asChild variant="outline" size="sm">
           <a href={`/api/aggregators/${aggregatorId}/statement-of-account`}><Download className="mr-2 h-4 w-4" />Statement of account</a>
         </Button>
