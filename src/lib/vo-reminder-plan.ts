@@ -36,8 +36,6 @@ export interface VoReminderRow {
   last_reminder_sent_at: string | null;
   /** Set when an admin signed off this backlog invoice. */
   reminder_enrolled_at: string | null;
-  /** A case ad-hoc invoice the old cron already chases: never backlog. */
-  backlog_exempt?: boolean;
   case_number: string | null;
   client_name: string | null;
   party: { key: string | null; name: string; heldReason: string | null };
@@ -151,7 +149,7 @@ export function planVoReminders(
       plans.push({ ...base, decision: "held", reason: "The reminder go-live date is not set" });
       continue;
     }
-    const backlog = eligible.filter((r) => !r.backlog_exempt && r.created_at < (settings.goLiveAt as string));
+    const backlog = eligible.filter((r) => r.created_at < (settings.goLiveAt as string));
     const unsigned = backlog.filter((r) => !r.reminder_enrolled_at);
     if (unsigned.length > 0) {
       plans.push({

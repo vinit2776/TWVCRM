@@ -120,7 +120,6 @@ export function toReminderRow(r: VoReceivableRow, s: StatementState | undefined)
     delivered: hasReachedCustomer(r), on_hold: !!r.held_at,
     reminder_count: s?.reminder_count ?? 0, last_reminder_sent_at: s?.last_reminder_sent_at ?? null,
     reminder_enrolled_at: s?.reminder_enrolled_at ?? null,
-    backlog_exempt: r.folded_adhoc,
     case_number: r.case_number, client_name: r.client_name,
     party: { key: r.party.key, name: r.party.name, heldReason: r.party.heldReason },
   };
