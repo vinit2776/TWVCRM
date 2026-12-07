@@ -95,6 +95,10 @@
       "schedule": "0 4 * * *"
     },
     {
+      "path": "/api/cron/vo-payment-reminder",
+      "schedule": "20 4 * * *"
+    },
+    {
       "path": "/api/cron/auto-renew",
       "schedule": "30 0 * * *"
     },
