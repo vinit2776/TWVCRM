@@ -1,3 +1,4 @@
+import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { companyStamped, customerSigned, type SignatureFacts } from "@/lib/agreement-signature-state";
@@ -34,12 +35,11 @@ export function invoiceGateDecision(input: {
 async function isPostpaidCase(db: SupabaseClient, caseId: string): Promise<boolean> {
   const { data, error } = await db
     .from("cases")
-    .select("aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+    .select(CASE_BILLING_SELECT)
     .eq("id", caseId)
     .maybeSingle();
   if (error) throw new Error(`Could not read the case: ${error.message}`);
-  const aggregator = data?.aggregator as unknown as { billing_method?: string } | null;
-  return !!data?.aggregator_id && aggregator?.billing_method === "postpaid";
+  return !!data && caseBillingOf(data as unknown as CaseBillingRow).postpaid;
 }
 
 type GatedAgreement = SignatureFacts & { variables?: unknown };

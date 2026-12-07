@@ -1,3 +1,4 @@
+import { caseBillingOf } from "@/lib/case-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /**
@@ -54,6 +55,10 @@ export function pickInvoiceRef(input: {
 
 interface CaseRow {
   case_source: string | null;
+  aggregator_id: string | null;
+  billing_profile_id: string | null;
+  payment_timing: string | null;
+  bill_to: string | null;
   billing_mode: string | null;
   agreement_fee_display: string | null;
   agreement_print_format: string | null;
@@ -65,17 +70,14 @@ interface CaseRow {
 export async function loadInvoiceFields(db: SupabaseClient, caseId: string): Promise<InvoiceFields> {
   const { data, error } = await db
     .from("cases")
-    .select("case_source, billing_mode, agreement_fee_display, agreement_print_format, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)")
+    .select("case_source, aggregator_id, billing_profile_id, payment_timing, billing_mode, bill_to, agreement_fee_display, agreement_print_format, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)")
     .eq("id", caseId)
     .maybeSingle();
   // Falling back to "amount" would print the fee on an agreement that must not carry it.
   if (error || !data) throw new Error(`Could not read the case for its invoice details: ${error?.message ?? "not found"}`);
   const kase = data as unknown as CaseRow;
 
-  // Same rule as computeCaseInvoice.
-  const billingMode: "proforma_first" | "gst_direct" = kase.case_source === "aggregator"
-    ? (kase.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct")
-    : (kase.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first");
+  const billingMode = caseBillingOf(kase).invoiceType;
 
   // A renewed term is billed by the renewal statement, not by a case invoice.
   const renewalId = kase.metadata?.renewal_billing_statement_id;

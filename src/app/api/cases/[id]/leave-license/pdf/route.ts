@@ -83,7 +83,7 @@ export async function GET(
 
   const { data: caseRow } = await adminSupabase
     .from("cases")
-    .select("id, aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+    .select("id, aggregator_id, billing_profile_id, payment_timing, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
     .eq("id", caseId)
     .maybeSingle();
 

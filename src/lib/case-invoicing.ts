@@ -18,6 +18,7 @@
  * VO renewals (src/lib/vo-renewal.ts), which bill recurring periods after
  * a case is already active.
  */
+import { caseBillingOf } from "@/lib/case-billing";
 import { termEndDate } from "@/lib/vo-term";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { handleStatementFinalized } from "@/lib/tally-handoff-server";
@@ -35,6 +36,9 @@ interface CaseForInvoicing {
   tenure_extra_days?: number | null;
   case_source: "aggregator" | "direct";
   bill_to: "aggregator" | "client" | null;
+  aggregator_id?: string | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   client_gst_number: string | null;
   client_name: string;
   client_company_name: string | null;
@@ -167,12 +171,12 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
   // each bundled case (src/lib/aggregator-invoicing.ts).
   const endClientName = caseDisplayName(caseData);
 
-  // Aggregator-sourced cases honor the aggregator's choice; direct-client
-  // cases carry their own billing_mode (no aggregator to hold one), which
-  // defaults to proforma_first at creation.
-  const billingMode: "proforma_first" | "gst_direct" = caseData.case_source === "aggregator"
-    ? (caseData.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct")
-    : (caseData.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first");
+  // A profile case keeps the type it was sold with; otherwise partner cases follow
+  // the partner and direct cases their own.
+  const billingMode = caseBillingOf({
+    ...caseData,
+    aggregator_id: caseData.case_source === "aggregator" ? caseData.aggregator_id ?? "aggregator" : null,
+  }).invoiceType;
 
   return {
     billTo: billToAggregator ? "aggregator" : "client",

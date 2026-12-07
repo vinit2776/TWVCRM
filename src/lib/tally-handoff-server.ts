@@ -279,7 +279,7 @@ export async function handleStatementPaid(
       booking_id,
       created_via,
       contract:contracts!billing_statements_contract_id_fkey(billing_mode),
-      case:cases!billing_statements_case_id_fkey(billing_mode, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)),
+      case:cases!billing_statements_case_id_fkey(billing_mode, billing_profile_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(billing_mode)
     `)
     .eq("id", statementId)
@@ -313,10 +313,12 @@ export async function handleStatementPaid(
   // have no aggregator to hold a mode, so they carry their own instead.
   if (caseId || aggregatorId) {
     const voAggregator = (statement as unknown as {
-      case: { billing_mode: "proforma_first" | "gst_direct" | null; aggregator: { billing_mode: "proforma_first" | "gst_direct" | null } | null } | null;
+      case: { billing_mode: "proforma_first" | "gst_direct" | null; billing_profile_id: string | null; aggregator: { billing_mode: "proforma_first" | "gst_direct" | null } | null } | null;
       aggregator: { billing_mode: "proforma_first" | "gst_direct" | null } | null;
     });
-    const voBillingMode = voAggregator.case?.aggregator?.billing_mode ?? voAggregator.case?.billing_mode ?? voAggregator.aggregator?.billing_mode;
+    // A case sold under a billing profile keeps its own invoice type.
+    const voBillingMode = (voAggregator.case?.billing_profile_id ? voAggregator.case.billing_mode : null)
+      ?? voAggregator.case?.aggregator?.billing_mode ?? voAggregator.case?.billing_mode ?? voAggregator.aggregator?.billing_mode;
 
     if (voBillingMode === "proforma_first") {
       if (currentState === "gst_sent_awaiting_payment") {
