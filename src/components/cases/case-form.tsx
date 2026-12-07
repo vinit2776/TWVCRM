@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { VO_TERMS, VO_TERM_OTHER_KEY, termEndDate, termKeyFor } from "@/lib/vo-term";
 import { createCaseSchema, type CreateCaseInput } from "@/lib/validations";
 import { toast } from "sonner";
 import {
@@ -23,6 +24,9 @@ import {
   ENTITY_TYPES,
   ENTITY_TYPE_LABELS,
   CASE_DESIGNATION_OPTIONS,
+  CASE_INVOICE_TYPES,
+  CASE_INVOICE_TYPE_LABELS,
+  CASE_INVOICE_TYPE_DESCRIPTIONS,
 } from "@/lib/constants";
 import type { Aggregator, VoCase } from "@/types";
 import { Loader2 } from "lucide-react";
@@ -63,7 +67,8 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       aggregator_id: caseData?.aggregator_id || "",
       purpose: caseData?.purpose || "gst_registration",
       client_name: caseData?.client_name || "",
-      client_entity_type: caseData?.client_entity_type || "individual",
+      // Never preselected: it decides which KYC list applies, so the user picks it.
+      client_entity_type: caseData?.client_entity_type,
       client_company_name: caseData?.client_company_name || "",
       client_gst_number: caseData?.client_gst_number || "",
       client_pan_number: caseData?.client_pan_number || "",
@@ -79,33 +84,36 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       represented_by_id_number:
         caseData?.represented_by_id_type === "aadhaar" ? "" : caseData?.represented_by_id_number || "",
       rate: caseData?.rate || undefined,
-      tenure_months: caseData?.tenure_months || 12,
+      // Unselected on a new case: the term decides what is billed, so the user chooses it.
+      tenure_months: caseData?.tenure_months || undefined,
+      tenure_extra_days: caseData?.tenure_extra_days ?? 0,
       renewal_escalation_percentage: caseData?.renewal_escalation_percentage ?? 0,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
       location_id: caseData?.location_id || "",
+      // Loaded so editing never swaps in a schema default. For a new case the
+      // invoice type is deliberately undefined: the user must pick it.
+      billing_mode: caseData?.billing_mode,
+      is_renewal: caseData?.is_renewal ?? false,
       notes: caseData?.notes || "",
       tags: caseData?.tags || [],
     },
   });
 
   const caseSource = watch("case_source");
+  const billingMode = watch("billing_mode");
   const entityType = watch("client_entity_type");
   const representedByDesignation = watch("represented_by_designation");
   const representedByIdType = watch("represented_by_id_type");
   const purpose = watch("purpose");
   const startDate = watch("start_date");
   const tenureMonths = watch("tenure_months");
+  const tenureExtraDays = watch("tenure_extra_days");
+  const [termKey, setTermKey] = useState(termKeyFor(caseData?.tenure_months, caseData?.tenure_extra_days));
   const showCompanyFields = entityType && !["individual", "proprietorship"].includes(entityType);
 
   // Calculate end date from start date + tenure
-  const endDate = (() => {
-    if (!startDate || !tenureMonths) return "";
-    const d = new Date(startDate);
-    d.setMonth(d.getMonth() + tenureMonths);
-    d.setDate(d.getDate() - 1); // end date is last day of tenure
-    return d.toISOString().split("T")[0];
-  })();
+  const endDate = termEndDate(startDate, tenureMonths, tenureExtraDays) ?? "";
 
   // Only some fields print their error inline, so a failure on any other
   // field would make Save do nothing with no message anywhere.
@@ -125,6 +133,12 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       // Editing: an empty ID box means "keep the stored number". Drop the pair
       // so neither the number nor a changed type reaches the server alone.
       const payload = { ...data };
+      // Neither is edited on this form: invoice type is changed on the Billing
+      // tab, and the renewal flag is set only by renewal itself.
+      if (caseData) {
+        delete payload.billing_mode;
+        delete payload.is_renewal;
+      }
       if (caseData && !payload.represented_by_id_number) {
         delete payload.represented_by_id_number;
         delete payload.represented_by_id_type;
@@ -191,6 +205,37 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                 )}
               </div>
             )}
+            {caseSource === "direct" && !caseData && (
+              <div className="space-y-2">
+                <Label htmlFor="billing_mode">Invoice Type *</Label>
+                <Select
+                  value={billingMode ?? ""}
+                  onValueChange={(val) =>
+                    setValue("billing_mode", val as CreateCaseInput["billing_mode"], { shouldValidate: true })
+                  }
+                >
+                  <SelectTrigger id="billing_mode" aria-invalid={!!errors.billing_mode}>
+                    <SelectValue placeholder="Select invoice type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CASE_INVOICE_TYPES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {CASE_INVOICE_TYPE_LABELS[mode]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {errors.billing_mode ? (
+                  <p className="text-sm text-red-500">{errors.billing_mode.message}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {billingMode
+                      ? CASE_INVOICE_TYPE_DESCRIPTIONS[billingMode]
+                      : "Required. Decides whether this client is sent a proforma first or a GST invoice directly."}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Purpose *</Label>
               <Select
@@ -219,12 +264,14 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               />
             </div>
             <div className="space-y-2">
-              <Label>Entity Type *</Label>
+              <Label htmlFor="client_entity_type">Entity Type *</Label>
               <Select
-                value={watch("client_entity_type")}
-                onValueChange={(val) => setValue("client_entity_type", val as CreateCaseInput["client_entity_type"])}
+                value={entityType ?? ""}
+                onValueChange={(val) =>
+                  setValue("client_entity_type", val as CreateCaseInput["client_entity_type"], { shouldValidate: true })
+                }
               >
-                <SelectTrigger>
+                <SelectTrigger id="client_entity_type" aria-invalid={!!errors.client_entity_type}>
                   <SelectValue placeholder="Select entity type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -235,6 +282,13 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                   ))}
                 </SelectContent>
               </Select>
+              {errors.client_entity_type ? (
+                <p className="text-sm text-red-500">{errors.client_entity_type.message}</p>
+              ) : (
+                !entityType && (
+                  <p className="text-xs text-muted-foreground">Required. Decides which KYC documents apply.</p>
+                )
+              )}
             </div>
           </div>
         </CardContent>
@@ -392,7 +446,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
         <CardContent>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Monthly Rate (INR) {caseSource === "direct" && "*"}</Label>
+              <Label>Licence fee, before tax (INR) {caseSource === "direct" && "*"}</Label>
               <Input
                 type="number"
                 {...register("rate", { valueAsNumber: true })}
@@ -405,8 +459,37 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               )}
             </div>
             <div className="space-y-2">
-              <Label>Tenure (months)</Label>
-              <Input type="number" {...register("tenure_months", { valueAsNumber: true })} />
+              <Label>Term *</Label>
+              <Select
+                value={termKey}
+                onValueChange={(key) => {
+                  setTermKey(key);
+                  const t = VO_TERMS.find((x) => x.key === key);
+                  if (t) {
+                    setValue("tenure_months", t.months, { shouldValidate: true });
+                    setValue("tenure_extra_days", t.extraDays);
+                  } else {
+                    // "Other": the user types the months; no extra days.
+                    setValue("tenure_months", undefined as unknown as number);
+                    setValue("tenure_extra_days", 0);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose the term" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VO_TERMS.map((t) => (
+                    <SelectItem key={t.key} value={t.key}>{t.label}</SelectItem>
+                  ))}
+                  <SelectItem value={VO_TERM_OTHER_KEY}>Other (months)</SelectItem>
+                </SelectContent>
+              </Select>
+              {termKey === VO_TERM_OTHER_KEY && (
+                <Input type="number" min={1} placeholder="Months" {...register("tenure_months", { valueAsNumber: true })} />
+              )}
+              {errors.tenure_months && <p className="text-sm text-red-500">{errors.tenure_months.message}</p>}
+              <p className="text-xs text-muted-foreground">One upfront fee for the whole term; it is not multiplied.</p>
             </div>
             <div className="space-y-2">
               <Label>Start Date</Label>

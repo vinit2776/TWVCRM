@@ -134,11 +134,12 @@ export async function PATCH(
   // Keep the expiry honest when either of its inputs moves. A stale end_date
   // would leave the renewal cron chasing the wrong date rather than none.
   const patch: Record<string, unknown> = { ...result.data };
-  const touchesTerm = "start_date" in patch || "tenure_months" in patch;
+  const touchesTerm = "start_date" in patch || "tenure_months" in patch || "tenure_extra_days" in patch;
   if (touchesTerm) {
     const startDate = (patch.start_date as string | undefined) ?? oldCase?.start_date;
     const tenure = (patch.tenure_months as number | undefined) ?? oldCase?.tenure_months;
-    const derived = caseEndDate(startDate, tenure);
+    const extraDays = (patch.tenure_extra_days as number | undefined) ?? (oldCase?.tenure_extra_days as number | undefined) ?? 0;
+    const derived = caseEndDate(startDate, tenure, extraDays);
     // Renewal advances end_date beyond the original term, so only ever move
     // it forward — never pull a renewed case back to its first term's end.
     if (derived && (!oldCase?.end_date || derived > oldCase.end_date)) {

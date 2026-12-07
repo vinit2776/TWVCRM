@@ -2206,6 +2206,8 @@ export interface VoCase {
   status: CaseStatus;
   purpose: VoPurpose;
   is_renewal: boolean;
+  // Direct-client cases only; aggregator cases follow aggregators.billing_mode.
+  billing_mode?: "proforma_first" | "gst_direct";
   parent_case_id?: string;
   // End-client
   client_name: string;
@@ -2228,6 +2230,7 @@ export interface VoCase {
   // Financials
   rate?: number;
   tenure_months: number;
+  tenure_extra_days?: number;
   start_date?: string;
   end_date?: string;
   security_deposit: number;

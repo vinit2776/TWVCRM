@@ -753,7 +753,7 @@ const caseFieldsSchema = z.object({
   is_renewal: z.boolean(),
   parent_case_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
   client_name: z.string().min(1, "Client name is required"),
-  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"]),
+  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"], { message: "Select the entity type" }),
   client_company_name: z.string().optional(),
   client_gst_number: z.string().max(20).optional(),
   client_pan_number: z.string().max(15).optional(),
@@ -774,7 +774,9 @@ const caseFieldsSchema = z.object({
     .refine((v) => !looksMaskedAadhaar(v), "Enter the full number — a masked value cannot be saved")
     .optional(),
   rate: z.number().positive("Rate must be positive").optional(),
-  tenure_months: z.number().int().positive(),
+  tenure_months: z.number({ error: "Choose the term" }).int().positive("Choose the term"),
+  // Extra days on top of whole months (11 months 29 days).
+  tenure_extra_days: z.number().int().min(0).max(30).optional(),
   start_date: z.string().optional(),
   // Agreed increase applied to the license fee on renewal. Rendered into the
   // agreement's renewal clause and applied by renewalRate(); 0 renews flat.
@@ -795,10 +797,8 @@ export const createCaseSchema = caseFieldsSchema
   .extend({
     case_source: z.enum(["aggregator", "direct"]).default("aggregator"),
     is_renewal: z.boolean().default(false),
-    tenure_months: z.number().int().positive().default(12),
     security_deposit: z.number().min(0).default(0),
     tags: z.array(z.string()).default([]),
-    billing_mode: z.enum(["proforma_first", "gst_direct"]).default("proforma_first"),
   })
   .refine((data) => data.case_source !== "aggregator" || !!data.aggregator_id, {
     message: "aggregator_id is required for aggregator-referred cases",
@@ -807,6 +807,13 @@ export const createCaseSchema = caseFieldsSchema
   .refine((data) => data.case_source !== "direct" || !!data.aggregator_id === false, {
     message: "Direct-client cases must not have an aggregator_id",
     path: ["aggregator_id"],
+  })
+  // No default: the invoice type decides whether a direct client is sent a
+  // proforma or a GST invoice, so it must be chosen on purpose. Aggregator
+  // cases follow their aggregator's setting and may omit it.
+  .refine((data) => data.case_source !== "direct" || !!data.billing_mode, {
+    message: "Choose an invoice type",
+    path: ["billing_mode"],
   })
   .refine((data) => data.case_source !== "direct" || data.rate !== undefined, {
     message: "Rate must be entered manually for direct-client cases (no rate card to pull from)",

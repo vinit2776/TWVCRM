@@ -10,7 +10,7 @@ const INELIGIBLE_MESSAGE =
   "Only prepaid-aggregator and direct-client cases can be invoiced individually. Postpaid aggregators are billed via the consolidated monthly invoice.";
 
 const CASE_INVOICE_SELECT =
-  "id, rate, start_date, tenure_months, case_source, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
+  "id, rate, start_date, tenure_months, tenure_extra_days, case_source, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
 
 interface CaseAggregator {
   name: string | null;
@@ -88,6 +88,7 @@ export async function GET(
       rate: caseRow.rate,
       start_date: caseRow.start_date,
       tenure_months: caseRow.tenure_months,
+      tenure_extra_days: caseRow.tenure_extra_days,
       case_source: caseRow.case_source,
       bill_to: caseRow.bill_to,
       billing_mode: caseRow.billing_mode,
@@ -207,6 +208,7 @@ export async function POST(
       rate: caseRow.rate,
       start_date: caseRow.start_date,
       tenure_months: caseRow.tenure_months,
+      tenure_extra_days: caseRow.tenure_extra_days,
       case_source: caseRow.case_source,
       bill_to: caseRow.bill_to,
       billing_mode: caseRow.billing_mode,
