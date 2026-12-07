@@ -50,6 +50,14 @@ export function isLegacyStampOnlyExecuted(a: SignatureFacts): boolean {
   return a.status === "executed" && companyStamped(a) && !customerSigned(a);
 }
 
+export const LL_MARK_EXECUTED_REFUSAL =
+  "A Leave & License agreement can't be marked executed by hand. Upload the customer's signed copy, or complete e-signing.";
+
+/** Stamped by us and still waiting: replacing the file would drop the stamp. */
+export function isAwaitingCustomerCopy(a: SignatureFacts): boolean {
+  return a.status !== "executed" && companyStamped(a);
+}
+
 /** The company stamp can be cancelled until the customer's copy is on file. */
 export function canCancelCompanyStamp(a: SignatureFacts): boolean {
   return companyStamped(a) && !customerSigned(a);
