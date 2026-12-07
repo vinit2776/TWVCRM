@@ -17,7 +17,7 @@ export async function GET() {
 
   const parties = ctx.plans.map((p) => {
     const rows = p.rows.map((r) => {
-      const backlog = !!ctx.goLiveAt && !r.backlog_exempt && r.created_at < ctx.goLiveAt;
+      const backlog = !!ctx.goLiveAt && r.created_at < ctx.goLiveAt;
       return {
         id: r.id, statement_number: r.statement_number, case_number: r.case_number, client_name: r.client_name,
         due_date: r.due_date, balance_due: r.balance_due, backlog, signed_off: !!r.reminder_enrolled_at,

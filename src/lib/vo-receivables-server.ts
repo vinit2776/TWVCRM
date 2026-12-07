@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { balanceDue, totalPaid } from "@/lib/settlement";
-import { VO_STATEMENT_OR, adhocFollowupOff, isFoldedAdhoc } from "@/lib/vo-adhoc-statements";
+import { VO_STATEMENT_OR, adhocFollowupOff } from "@/lib/vo-adhoc-statements";
 import { billedPartyForStatement, type BilledParty, type BilledPartyCase } from "@/lib/vo-billed-party";
 
 const PAGE = 1000;
@@ -18,8 +18,6 @@ export interface VoReceivableRow {
   emailed_at: string | null;
   tally_delivered_at: string | null;
   created_at: string;
-  /** A case ad-hoc invoice already chased today: exempt from backlog sign-off. */
-  folded_adhoc: boolean;
   case_id: string | null;
   case_number: string | null;
   client_name: string | null;
@@ -80,7 +78,6 @@ export async function loadVoReceivableRows(supabase: SupabaseClient): Promise<Vo
         emailed_at: (r.emailed_at as string | null) ?? null,
         tally_delivered_at: (r.tally_delivered_at as string | null) ?? null,
         created_at: r.created_at as string,
-        folded_adhoc: isFoldedAdhoc(probe),
         case_id: (r.case_id as string | null) ?? null,
         case_number: c?.case_number ?? null,
         client_name: c ? c.client_company_name || c.client_name : null,

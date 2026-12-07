@@ -3,10 +3,11 @@
  *
  * Besides the three VO statement types, a case's ad-hoc invoice (extra charges
  * raised on a case) is mirrored as a "usage" statement with created_via
- * "adhoc_invoice" and the case id. The old daily reminder cron chases those one
- * invoice at a time. Once VO reminders are live they are folded into the
- * party's combined email instead, and the old cron must stop chasing them or
- * the customer gets two emails. Pure module.
+ * "adhoc_invoice" and the case id. They are folded into the party's combined
+ * email. The old daily cron finds a customer only through a lead, which a case
+ * invoice normally lacks, so it rarely chases them; any it can chase it must
+ * leave alone once VO reminders are live, or the customer gets two emails.
+ * Pure module.
  */
 import type { VoReminderMode } from "@/lib/vo-reminder-plan";
 
