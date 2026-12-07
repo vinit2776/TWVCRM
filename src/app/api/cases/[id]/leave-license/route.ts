@@ -100,7 +100,9 @@ export async function POST(
     .maybeSingle();
   if (latestAgreement && (latestAgreement.stamp_reference || isHalfSigned(latestAgreement))) {
     return NextResponse.json(
-      { error: "This agreement has already been signed by one side. Cancel our stamp, or upload the other signature, before regenerating it." },
+      { error: latestAgreement.status === "executed"
+        ? "This agreement is executed and carries the company stamp, so it can't be regenerated."
+        : "This agreement has already been signed by one side. Cancel our stamp, or add the other signature, before regenerating it." },
       { status: 409 }
     );
   }
@@ -328,7 +330,9 @@ export async function PUT(
 
   if (existingAgreement.stamp_reference || isHalfSigned(existingAgreement)) {
     return NextResponse.json(
-      { error: "This agreement has already been signed by one side, so it can't be edited." },
+      { error: existingAgreement.status === "executed"
+        ? "This agreement is executed and carries the company stamp, so it can't be edited."
+        : "This agreement has already been signed by one side, so it can't be edited." },
       { status: 409 }
     );
   }
