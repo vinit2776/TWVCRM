@@ -679,16 +679,17 @@ export function generateLeaveLicensePdf(
 
   const annexureData = [
     [
-      "Brief about Company Operations",
-      variables.nature_of_business,
+      "Customer name",
+      variables.client_company_name || variables.client_name,
     ],
     [
-      "Client's Address (\"Office Address\")",
+      // "Office Address" is the defined term the clauses above use.
+      "Virtual office address provided (\"Office Address\")",
       `${variables.location_name}, ${variables.property_address}`,
     ],
     [
-      "Lessee/Client Name",
-      variables.client_company_name || variables.client_name,
+      "Brief about Company Operations",
+      variables.nature_of_business,
     ],
     ["Contact Person", variables.lessee_signatory_name],
     ["Email", variables.client_email || "—"],

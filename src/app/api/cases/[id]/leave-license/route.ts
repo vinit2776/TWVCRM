@@ -1,3 +1,4 @@
+import { KYC_DOCUMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { LL_MARK_EXECUTED_REFUSAL, isHalfSigned } from "@/lib/agreement-signature-state";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
@@ -10,6 +11,8 @@ import {
 } from "@/lib/leave-license-generator";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { carryOverLeaveLicenseVariables } from "@/lib/leave-license-carry-over";
+
+const ENTITY_TYPE_NEEDED = "Set the entity type on the case before preparing the agreement.";
 
 /**
  * GET: Get Leave & License agreement details with signed PDF URL
@@ -151,6 +154,11 @@ export async function POST(
   ]
     .filter(Boolean)
     .join(", ");
+
+  // The agreement lists the papers for this kind of entity, so it must be known.
+  if (!KYC_DOCUMENTS[caseData.client_entity_type as string]) {
+    return NextResponse.json({ error: ENTITY_TYPE_NEEDED }, { status: 400 });
+  }
 
   // A regenerate keeps everything typed into the previous agreement; the case has no columns
   // for some of it (nature of business, witnesses, e-stamp value).
@@ -349,10 +357,16 @@ export async function PUT(
 
   // Keep the stored copy in step with the case's approved clause, so saving an edit
   // also repairs an agreement whose PDF fell behind (see agreementClauseGate).
+  // The escalation figure comes from the case too: renewal billing reads it there.
   {
-    const { data: kase } = await supabase.from("cases").select("special_clause_status, special_clause_text").eq("id", caseId).single();
+    const { data: kase } = await supabase.from("cases").select("special_clause_status, special_clause_text, renewal_escalation_percentage").eq("id", caseId).single();
+    if (kase) (mergedVars as Record<string, unknown>).renewal_escalation_percentage = Number(kase.renewal_escalation_percentage ?? 0);
     (mergedVars as Record<string, unknown>).special_clause_text =
       kase?.special_clause_status === "approved" ? kase.special_clause_text : null;
+  }
+
+  if (!KYC_DOCUMENTS[String((mergedVars as Record<string, unknown>).client_entity_type)]) {
+    return NextResponse.json({ error: ENTITY_TYPE_NEEDED }, { status: 400 });
   }
 
   // Regenerate PDF

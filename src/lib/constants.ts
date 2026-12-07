@@ -1139,6 +1139,9 @@ export const CASE_DESIGNATION_OPTIONS = [
 // ==========================================
 // KYC Documents Required per Entity Type
 // ==========================================
+/** A Virtual Office renewal is priced at the current fee plus this, unless the case says otherwise. */
+export const DEFAULT_RENEWAL_ESCALATION_PERCENT = 5;
+
 export const KYC_DOCUMENTS: Record<string, string[]> = {
   individual: [
     "Aadhaar Card",

@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
+import { DEFAULT_RENEWAL_ESCALATION_PERCENT } from "@/lib/constants";
 import {
   Select,
   SelectContent,
@@ -87,7 +89,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       // Unselected on a new case: the term decides what is billed, so the user chooses it.
       tenure_months: caseData?.tenure_months || undefined,
       tenure_extra_days: caseData?.tenure_extra_days ?? 0,
-      renewal_escalation_percentage: caseData?.renewal_escalation_percentage ?? 0,
+      renewal_escalation_percentage: caseData ? caseData.renewal_escalation_percentage ?? 0 : DEFAULT_RENEWAL_ESCALATION_PERCENT,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
       location_id: caseData?.location_id || "",
@@ -100,6 +102,8 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
     },
   });
 
+  // Held apart from the number so that clearing the box while typing doesn't hide it.
+  const [escalationOn, setEscalationOn] = useState(caseData ? (caseData.renewal_escalation_percentage ?? 0) > 0 : true);
   const caseSource = watch("case_source");
   const billingMode = watch("billing_mode");
   const entityType = watch("client_entity_type");
@@ -501,17 +505,31 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               <p className="text-xs text-muted-foreground">Auto-calculated from start date + tenure</p>
             </div>
             <div className="space-y-2">
-              <Label>Renewal escalation (%)</Label>
-              <Input
-                type="number"
-                step="0.5"
-                min="0"
-                max="100"
-                {...register("renewal_escalation_percentage", { valueAsNumber: true })}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="escalation-on">Raise the fee on renewal</Label>
+                <Switch
+                  id="escalation-on"
+                  checked={escalationOn}
+                  onCheckedChange={(on: boolean) => {
+                    setEscalationOn(on);
+                    setValue("renewal_escalation_percentage", on ? DEFAULT_RENEWAL_ESCALATION_PERCENT : 0, { shouldDirty: true });
+                  }}
+                />
+              </div>
+              {escalationOn && (
+                <Input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="100"
+                  aria-label="Renewal escalation percentage"
+                  {...register("renewal_escalation_percentage", { valueAsNumber: true })}
+                />
+              )}
               <p className="text-xs text-muted-foreground">
-                Applied to the fee on renewal and written into the agreement&apos;s renewal
-                clause. Leave at 0 to renew at the same rate.
+                {escalationOn
+                  ? "Percentage added to the current fee at each renewal, and written into the agreement."
+                  : "Renews at the same fee. The agreement says nothing about an increase."}
               </p>
               {errors.renewal_escalation_percentage && (
                 <p className="text-sm text-red-500">{errors.renewal_escalation_percentage.message}</p>
