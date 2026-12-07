@@ -162,12 +162,14 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   // Null = not checked yet (no PO number expected, or PDF text couldn't be
   // read at all). Only meaningful once autofillSource is set.
   const [poNumberFound, setPoNumberFound] = useState<boolean | null>(null);
+  const [caseNumberFound, setCaseNumberFound] = useState<boolean | null>(null);
 
   async function runAutofill(file: File) {
     setExtracting(true);
     setAutofillSource(null);
     setBridgeMatched(false);
     setPoNumberFound(null);
+    setCaseNumberFound(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -183,6 +185,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
       }
       const data = (await res.json()) as ExtractResponse;
       setPoNumberFound(data.po_number_found);
+      setCaseNumberFound(data.case_number_found ?? null);
       setInvoicePeriodMonths(data.invoice_period_months ?? []);
       setPeriodOverride(false);
       setNameFoundOnPdf(data.party_name_found ?? null);
@@ -503,6 +506,20 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 <span className="font-mono"> · {row.case.case_number}</span>
               </div>
             )}
+            {row.case && (
+              <button
+                type="button"
+                className="text-xs underline text-muted-foreground"
+                onClick={() => {
+                  navigator.clipboard.writeText(row.case!.case_number).then(
+                    () => toast.success("Case number copied"),
+                    () => toast.error("Could not copy"),
+                  );
+                }}
+              >
+                Copy case number {row.case.case_number} for the Tally invoice
+              </button>
+            )}
           </div>
           <table className="w-full">
             <tbody>
@@ -635,6 +652,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
 
       {/* PO number verification — only meaningful once a PDF was read (autofillSource
           set) and the statement actually has a PO number to check for. */}
+      {row.case && caseNumberFound === false && (
+        <div className="text-xs rounded border p-2 flex items-start gap-1.5 bg-amber-50 border-amber-200 text-amber-900">
+          <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" aria-hidden />
+          <span>
+            Case number <span className="font-mono">{row.case.case_number}</span> was not found on this invoice.
+            Add it to the Tally invoice if you can. You can still upload this one.
+          </span>
+        </div>
+      )}
+
       {row.po_number && autofillSource && autofillSource !== "manual" && poNumberFound !== null && (
         <div
           className={`text-xs rounded border p-2 flex items-start gap-1.5 ${

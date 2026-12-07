@@ -7,7 +7,7 @@ import { computeCaseInvoice, createCaseInvoiceStatement, CaseInvoicingError } fr
 const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
 
 const CASE_INVOICE_SELECT =
-  "id, rate, start_date, tenure_months, tenure_extra_days, case_source, aggregator_id, billing_profile_id, payment_timing, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
+  "id, case_number, rate, start_date, tenure_months, tenure_extra_days, case_source, aggregator_id, billing_profile_id, payment_timing, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
 
 interface CaseAggregator {
   name: string | null;
@@ -78,6 +78,7 @@ export async function GET(
   try {
     const preview = computeCaseInvoice({
       id: caseRow.id,
+      case_number: caseRow.case_number,
       rate: caseRow.rate,
       start_date: caseRow.start_date,
       tenure_months: caseRow.tenure_months,
@@ -193,6 +194,7 @@ export async function POST(
   try {
     const result = await createCaseInvoiceStatement(adminSupabase, {
       id: caseRow.id,
+      case_number: caseRow.case_number,
       rate: caseRow.rate,
       start_date: caseRow.start_date,
       tenure_months: caseRow.tenure_months,

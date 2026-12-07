@@ -32,6 +32,7 @@ import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 
 interface CaseForInvoicing {
   id: string;
+  case_number?: string | null;
   rate: number | null;
   start_date: string | null;
   tenure_months: number | null;
@@ -194,7 +195,12 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
       : endClientName,
     buyerGstin,
     endClientName,
-    description: `Virtual Office License Fee — ${endClientName}`,
+    description: [
+      caseData.case_number,
+      "Virtual Office License Fee",
+      endClientName,
+      `${tenureMonths} months${caseData.tenure_extra_days ? ` ${caseData.tenure_extra_days} days` : ""}`,
+    ].filter(Boolean).join(" - "),
     periodStart,
     periodEnd,
     tenureMonths,

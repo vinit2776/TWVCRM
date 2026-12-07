@@ -1,3 +1,4 @@
+import { BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { NextRequest, NextResponse } from "next/server";
 import { holdReason, isTaskUnissued } from "@/lib/booking-extras";
 import { createClient } from "@/lib/supabase/server";
@@ -128,7 +129,7 @@ export async function GET(req: NextRequest) {
       ),
       case:cases!billing_statements_case_id_fkey(
         id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number,
-        client_address, client_city, client_state, client_pincode,
+        client_address, client_city, client_state, client_pincode, ${BILLING_PROFILE_EMBED},
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
