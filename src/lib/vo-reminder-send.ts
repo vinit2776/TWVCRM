@@ -149,24 +149,45 @@ export interface RunOptions {
   deadlineMs?: number;
 }
 
-export async function runVoReminders(admin: SupabaseClient, opts: RunOptions): Promise<RunReport> {
-  const now = opts.now ?? new Date();
+export interface VoReminderContext {
+  mode: VoReminderMode;
+  goLiveAt: string | null;
+  today: string;
+  now: Date;
+  plans: VoReminderPartyPlan[];
+  rows: VoReminderRow[];
+  contact: Map<string, { email: string | null; caseId: string | null }>;
+  state: Map<string, StatementState>;
+}
+
+/** Reads settings, receivables and counters and plans every party. Writes nothing. */
+export async function loadVoReminderContext(admin: SupabaseClient, now: Date, opts: { planAs?: VoReminderMode } = {}): Promise<VoReminderContext> {
   const today = new Date(now.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10);
   const { data: setRows } = await admin.from("app_settings").select("key, value")
     .in("key", [VO_REMINDERS_MODE_SETTING, VO_REMINDERS_GO_LIVE_SETTING]);
   const setting = (k: string) => ((setRows ?? []) as { key: string; value: string | null }[]).find((r) => r.key === k)?.value ?? null;
-  let mode = parseVoReminderMode(setting(VO_REMINDERS_MODE_SETTING));
-  if (opts.forceDry && mode === "live") mode = "dry_run";
-  if (mode === "off") return { mode, today, parties: [], deferred: 0, digestSent: false };
-
+  const mode = parseVoReminderMode(setting(VO_REMINDERS_MODE_SETTING));
+  const goLiveAt = parseGoLive(setting(VO_REMINDERS_GO_LIVE_SETTING));
   const receivables = await loadVoReceivableRows(admin);
   const state = await loadStatementState(admin, receivables.map((r) => r.id));
   const rows = receivables.map((r) => toReminderRow(r, state.get(r.id)));
-  const plans = planVoReminders(rows, { mode, goLiveAt: parseGoLive(setting(VO_REMINDERS_GO_LIVE_SETTING)) }, now);
-
+  const plans = planVoReminders(rows, { mode: opts.planAs ?? mode, goLiveAt }, now);
   const contact = new Map<string, { email: string | null; caseId: string | null }>();
   for (const r of receivables) if (r.party.key && !contact.has(r.party.key)) contact.set(r.party.key, { email: r.party.email, caseId: r.case_id });
-  const byId = new Map(receivables.map((r) => [r.id, r]));
+  return { mode, goLiveAt, today, now, plans, rows, contact, state };
+}
+
+export async function runVoReminders(admin: SupabaseClient, opts: RunOptions): Promise<RunReport> {
+  const now = opts.now ?? new Date();
+  const today = new Date(now.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  // Read the mode alone first: off must not touch receivables at all.
+  const { data: modeRow } = await admin.from("app_settings").select("key, value").in("key", [VO_REMINDERS_MODE_SETTING]);
+  let mode = parseVoReminderMode(((modeRow ?? []) as { value: string | null }[])[0]?.value ?? null);
+  if (opts.forceDry && mode === "live") mode = "dry_run";
+  if (mode === "off") return { mode, today, parties: [], deferred: 0, digestSent: false };
+
+  const ctx = await loadVoReminderContext(admin, now, { planAs: mode });
+  const { plans, contact, state } = ctx;
 
   const isProduction = isProductionDatabase();
   const sink = process.env.VO_REMINDER_TEST_SINK;
@@ -182,7 +203,7 @@ export async function runVoReminders(admin: SupabaseClient, opts: RunOptions): P
     if (started >= MAX_PARTIES_PER_RUN || (opts.deadlineMs !== undefined && Date.now() > opts.deadlineMs)) { deferred++; out.result = "skipped"; out.detail = "Deferred to the next run"; continue; }
     started++;
     try {
-      const r = await sendParty(admin, p, { today, now, pools, isProduction, sink, contact: contact.get(p.partyKey) ?? null, state, byId });
+      const r = await sendParty(admin, p, { today, now, pools, isProduction, sink, contact: contact.get(p.partyKey) ?? null, state, trigger: { by: "cron" } });
       out.result = r.result; out.detail = r.detail;
     } catch (e) {
       out.result = "failed"; out.detail = e instanceof Error ? e.message : String(e);
@@ -193,11 +214,28 @@ export async function runVoReminders(admin: SupabaseClient, opts: RunOptions): P
   return { mode, today, parties, deferred, digestSent };
 }
 
-async function sendParty(
-  admin: SupabaseClient, p: VoReminderPartyPlan,
-  ctx: { today: string; now: Date; pools: CcPools; isProduction: boolean; sink: string | undefined;
-    contact: { email: string | null; caseId: string | null } | null; state: Map<string, StatementState>; byId: Map<string, VoReceivableRow> }
-): Promise<{ result: "sent" | "failed" | "blocked" | "skipped"; detail?: string }> {
+/**
+ * A person pressing Send: ignores the day ladder, the 48h gap and the mode,
+ * but never a held party (unsigned backlog, missing go-live, unresolved party).
+ */
+export function manualPlanFor(ctx: VoReminderContext, partyKey: string): { plan: VoReminderPartyPlan } | { error: string; status: 404 | 409 } {
+  const found = planVoReminders(ctx.rows, { mode: "live", goLiveAt: ctx.goLiveAt }, ctx.now).find((p) => p.partyKey === partyKey);
+  if (!found) return { error: "No unpaid invoices for this party", status: 404 };
+  if (found.decision === "held") return { error: found.reason ?? "This party is on hold", status: 409 };
+  if (found.rows.length === 0) return { error: found.reason ?? "Nothing to remind about", status: 409 };
+  const days = found.rows.map((r) => (r.due_date ? daysOverdueFromDueDate(r.due_date) : -1));
+  const stageIndex = found.decision === "send" ? found.stageIndex : Math.max(0, pickStageIndex(Math.max(...days)));
+  const stampIds = found.decision === "send" ? found.stampIds : found.rows.filter((r) => r.due_date && daysOverdueFromDueDate(r.due_date) >= 0).map((r) => r.id);
+  return { plan: { ...found, decision: "send", reason: null, stageIndex, stampIds, willSend: true } };
+}
+
+export interface SendContext {
+  today: string; now: Date; pools: CcPools; isProduction: boolean; sink: string | undefined;
+  contact: { email: string | null; caseId: string | null } | null; state: Map<string, StatementState>;
+  trigger: { by: "cron" | "manual"; userId?: string };
+}
+
+export async function sendParty(admin: SupabaseClient, p: VoReminderPartyPlan, ctx: SendContext): Promise<{ result: "sent" | "failed" | "blocked" | "skipped"; detail?: string }> {
   const to = ctx.contact?.email?.trim() || null;
   if (!to) return { result: "skipped", detail: "No email address for this party" };
 
@@ -218,7 +256,7 @@ async function sendParty(
   const sunk = applySink({ to: [to], cc, subject: mail.subject, html: mail.html }, { isProduction: ctx.isProduction, sink: ctx.sink });
   const history = (status: "sent" | "failed", error: string | null) => p.rows.map((r) => ({
     billing_statement_id: r.id, stage_index: p.stageIndex, stage_label: mail.toneLabel, channel: "email",
-    recipient: to, status, error, triggered_by: "cron",
+    recipient: to, status, error, triggered_by: ctx.trigger.by, triggered_by_user_id: ctx.trigger.userId ?? null,
   }));
   if (sunk.blocked) {
     const { error } = await admin.from("billing_reminder_sends").insert(history("failed", sunk.reason));

@@ -71,3 +71,46 @@ describe("runVoReminders mode gate", () => {
     expect(r.digestSent).toBe(false);
   });
 });
+
+import { manualPlanFor, type VoReminderContext } from "@/lib/vo-reminder-send";
+import type { VoReminderRow } from "@/lib/vo-reminder-plan";
+
+const NOW = new Date("2026-12-10T06:00:00Z");
+const row = (o: Partial<VoReminderRow> = {}): VoReminderRow => ({
+  id: "s1", statement_number: "PI-1", statement_type: "vo_case", due_date: "2026-12-05", balance_due: 1000,
+  created_at: "2026-12-20T00:00:00Z", delivered: true, on_hold: false, reminder_count: 0, last_reminder_sent_at: null,
+  reminder_enrolled_at: null, case_number: "C-1", client_name: "Acme",
+  party: { key: "agg:a1", name: "Partner", heldReason: null }, ...o,
+});
+const ctx = (rows: VoReminderRow[], goLiveAt: string | null = "2026-12-01T00:00:00Z"): VoReminderContext => ({
+  mode: "off", goLiveAt, today: "2026-12-10", now: NOW, plans: [], rows, contact: new Map(), state: new Map(),
+});
+
+describe("manualPlanFor", () => {
+  it("sends in any mode and ignores the 48h gap", () => {
+    const r = manualPlanFor(ctx([row({ last_reminder_sent_at: "2026-12-10T01:00:00Z", reminder_count: 1 })]), "agg:a1");
+    expect("plan" in r && r.plan.decision).toBe("send");
+  });
+  it("sends a party with only a not-yet-due invoice", () => {
+    const r = manualPlanFor(ctx([row({ due_date: "2026-12-20" })]), "agg:a1");
+    expect("plan" in r).toBe(true);
+    if ("plan" in r) expect(r.plan.stampIds).toEqual([]);
+  });
+  it("never sends a party with unsigned backlog", () => {
+    const r = manualPlanFor(ctx([row({ created_at: "2026-11-01T00:00:00Z" })]), "agg:a1");
+    expect("error" in r && r.status).toBe(409);
+  });
+  it("is held without a go-live date", () => {
+    const r = manualPlanFor(ctx([row()], null), "agg:a1");
+    expect("error" in r && r.status).toBe(409);
+  });
+  it("sends after the backlog invoice is signed off", () => {
+    const r = manualPlanFor(ctx([row({ created_at: "2026-11-01T00:00:00Z", reminder_enrolled_at: "2026-12-02T00:00:00Z" })]), "agg:a1");
+    expect("plan" in r).toBe(true);
+  });
+  it("404 for an unknown party and 409 when nothing is delivered", () => {
+    expect("error" in manualPlanFor(ctx([row()]), "agg:zzz")).toBe(true);
+    const r = manualPlanFor(ctx([row({ delivered: false })]), "agg:a1");
+    expect("error" in r && r.status).toBe(409);
+  });
+});
