@@ -1,5 +1,6 @@
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { updateComplianceCheckSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
 import { advanceCaseStage } from "@/lib/case-status-events";
@@ -168,6 +169,8 @@ export async function PATCH(
       },
     });
   }
+
+  await activateCaseIfReady(await createAdminClient(), caseId, "compliance_check");
 
   return NextResponse.json({ data: updatedCheck });
 }

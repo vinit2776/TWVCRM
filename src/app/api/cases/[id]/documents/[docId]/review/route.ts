@@ -1,5 +1,6 @@
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { reviewCaseDocumentSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
 
@@ -106,6 +107,8 @@ export async function POST(
       },
     });
   }
+
+  await activateCaseIfReady(await createAdminClient(), caseId, "document_reviewed");
 
   return NextResponse.json({ data: updatedDoc });
 }

@@ -267,7 +267,7 @@ export function buildActivationView(input: ActivationInput): ActivationView {
     key: "activation",
     title: "Case marked active",
     state: pendingCount ? "waiting" : "pending",
-    detail: pendingCount ? "Follows once everything above is done." : "Everything is done. Use Change Status to mark it active.",
+    detail: pendingCount ? "Follows once everything above is done." : "Everything is done. The case goes live on its own; if it has not, use Change Status.",
     who: "System or staff",
     tab: null,
   });
