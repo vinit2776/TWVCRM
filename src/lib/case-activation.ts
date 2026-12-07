@@ -46,6 +46,14 @@ export interface ActivationStatement extends DeliveryMarkers {
   reminder_count: number | null;
   last_reminder_sent_at: string | null;
   cancellation_requested_at: string | null;
+  created_at?: string | null;
+  reminder_enrolled_at?: string | null;
+}
+
+/** How Virtual Office reminders are set, for invoices that hang off the case alone. */
+export interface VoReminderSwitch {
+  mode: "off" | "dry_run" | "live";
+  goLiveAt: string | null;
 }
 
 export interface ActivationInput {
@@ -60,6 +68,7 @@ export interface ActivationInput {
   termPaid: boolean;
   /** Today in IST, YYYY-MM-DD. */
   today: string;
+  voReminders?: VoReminderSwitch;
 }
 
 export interface ActivationView {
@@ -92,7 +101,7 @@ function listNames(names: string[]): string {
  * customer through a contract, proposal or proforma, so an invoice linked only
  * to the case reaches neither.
  */
-export function invoiceReminder(s: ActivationStatement, today: string): InvoiceReminder {
+export function invoiceReminder(s: ActivationStatement, today: string, vo?: VoReminderSwitch): InvoiceReminder {
   const daysOverdue = s.due_date ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${s.due_date}T00:00:00Z`)) / DAY_MS) : null;
   const sentCount = s.reminder_count ?? 0;
   const base = {
@@ -106,7 +115,9 @@ export function invoiceReminder(s: ActivationStatement, today: string): InvoiceR
     lastSentAt: s.last_reminder_sent_at,
   };
 
-  if (!s.contract_id && !s.proposal_id && !s.invoice_id) {
+  const caseOnly = !s.contract_id && !s.proposal_id && !s.invoice_id;
+  if (caseOnly && vo) return { ...base, ...voReminderState(s, today, vo, sentCount) };
+  if (caseOnly) {
     return {
       ...base,
       state: "not_covered",
@@ -129,6 +140,32 @@ export function invoiceReminder(s: ActivationStatement, today: string): InvoiceR
     : { ...base, state: "scheduled", message: `Next automatic reminder on ${readable(on)}.` };
 }
 
+/**
+ * A case's own invoices are chased by the Virtual Office reminders, which send
+ * one email per billed party covering all their unpaid invoices.
+ */
+function voReminderState(
+  s: ActivationStatement,
+  today: string,
+  vo: VoReminderSwitch,
+  sentCount: number,
+): { state: InvoiceReminder["state"]; message: string } {
+  const hold = (message: string) => ({ state: "on_hold" as const, message });
+  if (vo.mode === "off") return hold("Virtual Office reminders are switched off, so follow up directly.");
+  if (vo.mode === "dry_run") return hold("Virtual Office reminders are on trial and send nothing to customers yet.");
+  if (!hasReachedCustomer(s)) return hold("On hold until the invoice has been sent to the customer.");
+  if (!s.due_date) return hold("No due date, so no reminders are scheduled.");
+  if (vo.goLiveAt && s.created_at && s.created_at < vo.goLiveAt && !s.reminder_enrolled_at) {
+    return hold("Raised before reminders started. An admin has to sign it off on the Payment reminders page.");
+  }
+
+  const stage = STAGES[Math.min(sentCount, STAGES.length - 1)];
+  const on = addDays(s.due_date, stage.day);
+  return on <= today
+    ? { state: "due", message: "Due to go in the next combined reminder." }
+    : { state: "scheduled", message: `Joins the combined reminder from ${readable(on)}.` };
+}
+
 export function buildActivationView(input: ActivationInput): ActivationView {
   const paysUpfront = casePaysUpfront(input.aggregatorId, input.billingMethod);
   const reminders = input.status === "lapsed" ? [] : input.statements
@@ -136,10 +173,14 @@ export function buildActivationView(input: ActivationInput): ActivationView {
       (s.status === "finalized" || s.status === "exported") &&
       (s.payment_status === "unpaid" || s.payment_status === "partially_paid") &&
       !s.cancellation_requested_at)
-    .map((s) => invoiceReminder(s, input.today));
+    .map((s) => invoiceReminder(s, input.today, input.voReminders));
   const billingNote = paysUpfront
     ? null
-    : "Billed to the aggregator after the fact, so payment does not hold activation. Automatic reminders do not cover the aggregator's invoice yet.";
+    : `Billed to the aggregator after the fact, so payment does not hold activation. ${
+        input.voReminders?.mode === "live"
+          ? "Its invoice is chased with the aggregator's other unpaid invoices."
+          : "Automatic reminders are not sending for the aggregator's invoice, so follow up directly."
+      }`;
 
   if (!(CASE_PRE_ACTIVATION_STATUSES as readonly string[]).includes(input.status)) {
     return { requirements: null, pendingCount: 0, paysUpfront, billingNote, reminders };

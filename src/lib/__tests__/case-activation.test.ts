@@ -92,3 +92,24 @@ describe("compliance roles", () => {
     expect(CASE_COMPLIANCE_ROLES).toContain(role);
   });
 });
+
+describe("a case invoice under Virtual Office reminders", () => {
+  const own = { ...bill, contract_id: null, proposal_id: null, invoice_id: null, due_date: "2027-01-10", created_at: "2027-01-02T00:00:00Z" };
+  const state = (voReminders: { mode: "off" | "dry_run" | "live"; goLiveAt: string | null }, s: ActivationStatement = own, today = "2027-01-05") =>
+    view({ statements: [{ ...s, proforma_sent_at: "2027-01-02" }], today, voReminders }).reminders[0];
+
+  it("says plainly when nothing is being sent", () => {
+    expect(state({ mode: "off", goLiveAt: null })).toMatchObject({ state: "on_hold" });
+    expect(state({ mode: "dry_run", goLiveAt: null }).message).toContain("send nothing");
+  });
+  it("shows when it joins the combined reminder once live", () => {
+    const live = { mode: "live" as const, goLiveAt: "2027-01-01" };
+    expect(state(live).message).toBe("Joins the combined reminder from 10 Jan 2027.");
+    expect(state(live, own, "2027-01-11").state).toBe("due");
+  });
+  it("waits for sign-off on invoices raised before reminders started", () => {
+    const live = { mode: "live" as const, goLiveAt: "2027-01-03" };
+    expect(state(live).message).toContain("sign it off");
+    expect(state(live, { ...own, reminder_enrolled_at: "2027-01-04" }).state).toBe("scheduled");
+  });
+});

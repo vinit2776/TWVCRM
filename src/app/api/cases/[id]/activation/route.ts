@@ -1,6 +1,7 @@
 import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { parseVoReminderMode } from "@/lib/vo-reminder-plan";
 import { buildActivationView, type ActivationStatement } from "@/lib/case-activation";
 import { caseTermIsPaid } from "@/lib/vo-execution-gate";
 
@@ -33,7 +34,7 @@ export async function GET(
       .limit(1),
     supabase
       .from("billing_statements")
-      .select("id, statement_number, status, payment_status, total_amount, due_date, contract_id, proposal_id, invoice_id, reminder_count, last_reminder_sent_at, cancellation_requested_at, proforma_sent_at, emailed_at, tally_delivered_at")
+      .select("id, statement_number, status, payment_status, total_amount, due_date, contract_id, proposal_id, invoice_id, reminder_count, last_reminder_sent_at, cancellation_requested_at, proforma_sent_at, emailed_at, tally_delivered_at, created_at, reminder_enrolled_at")
       .eq("case_id", id)
       .in("statement_type", ["vo_case", "vo_renewal"])
       .is("voided_at", null)
@@ -51,6 +52,13 @@ export async function GET(
     return NextResponse.json({ error: failed.message }, { status: 500 });
   }
 
+  // Service client: the switch is in app settings, which not every role can read.
+  const { data: settings } = await createAdminClient()
+    .from("app_settings")
+    .select("key, value")
+    .in("key", ["vo_reminders_mode", "vo_reminders_go_live_at"]);
+  const setting = (key: string) => settings?.find((s) => s.key === key)?.value ?? null;
+
   const billing = caseBillingOf(caseRes.data as unknown as CaseBillingRow);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
@@ -65,6 +73,10 @@ export async function GET(
       statements: (statementsRes.data ?? []) as ActivationStatement[],
       termPaid,
       today,
+      voReminders: {
+        mode: parseVoReminderMode(setting("vo_reminders_mode")),
+        goLiveAt: setting("vo_reminders_go_live_at") || null,
+      },
     }),
   });
 }
