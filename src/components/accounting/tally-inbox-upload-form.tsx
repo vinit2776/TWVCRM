@@ -609,6 +609,9 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                       {p.payment_reference && <span className="text-muted-foreground"> · {p.payment_reference}</span>}
                       {p.razorpay_payment_id && <span className="text-muted-foreground"> · {p.razorpay_payment_id}</span>}
                       <span className="text-muted-foreground"> · {p.payment_date}</span>
+                      {p.receipt_amount ? (
+                        <span className="block text-muted-foreground">Part of one receipt of {formatCurrency(p.receipt_amount)}</span>
+                      ) : null}
                     </td>
                     <td className="text-right tabular-nums">{formatCurrency(p.amount)}</td>
                   </tr>

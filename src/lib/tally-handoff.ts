@@ -313,6 +313,8 @@ export interface InboxPayment {
   settled: boolean | null;
   settled_at: string | null;
   settlement_utr: string | null;
+  /** Set when this payment is a share of one larger receipt, to book as one bank entry. */
+  receipt_amount?: number | null;
 }
 
 export interface InboxTaxBreakup {
