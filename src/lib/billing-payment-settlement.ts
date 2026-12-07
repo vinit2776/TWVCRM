@@ -5,6 +5,21 @@ import { advanceCaseStage } from "@/lib/case-status-events";
 import { completeVoRenewal } from "@/lib/vo-renewal-completion";
 
 /**
+ * A paid one-off case invoice (`vo_case`) is what moves its case to Paid.
+ * Shared by the manual/recorded settlement path and the Razorpay webhook,
+ * which keeps its own settlement code and used to skip this step. Safe to
+ * call twice: advanceCaseStage never moves a case backwards.
+ */
+export async function advanceCaseForPaidStatement(
+  supabase: SupabaseClient,
+  statement: { case_id?: string | null; statement_type?: string | null } | null | undefined,
+): Promise<void> {
+  if (statement?.case_id && statement.statement_type === "vo_case") {
+    await advanceCaseStage(supabase, statement.case_id, "paid");
+  }
+}
+
+/**
  * Shared tail of "a payment landed on a statement": recompute settlement
  * status from every billing_payments row, persist it, and — only on the
  * transition into "paid" — fire the same downstream chain the manual
@@ -56,9 +71,7 @@ export async function finalizeBillingPayment(
       .select("case_id, statement_type")
       .eq("id", statementId)
       .maybeSingle();
-    if (stmt?.case_id && stmt.statement_type === "vo_case") {
-      await advanceCaseStage(supabase, stmt.case_id as string, "paid");
-    }
+    await advanceCaseForPaidStatement(supabase, stmt);
     if (stmt?.case_id && stmt.statement_type === "vo_renewal") {
       // A renewal paid any way other than its Razorpay link (bank transfer
       // recorded by accounts, or a verified Report paid) renews the case
