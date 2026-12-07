@@ -1,5 +1,6 @@
 "use client";
 
+import { AggregatorBillingSummary } from "@/components/aggregators/billing/aggregator-billing-summary";
 import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
@@ -296,6 +297,8 @@ export function AggregatorBillingTab({ aggregatorId, creditLimit, billingMode, b
         )}
         <InvoiceTypeHistory entityType="aggregator" entityId={aggregatorId} refreshKey={currentMode} />
       </div>
+
+      <AggregatorBillingSummary aggregatorId={aggregatorId} />
 
       {isPostpaid && (
       <>

@@ -58,7 +58,8 @@ export async function loadVoInvoices(supabase: SupabaseClient, today: string): P
          payments:billing_payments(amount, tds_amount, tds_section, payment_date, payment_mode, payment_reference,
            recorder:users!billing_payments_recorded_by_fkey(full_name))`
       )
-      .in("statement_type", VO_TYPES)
+      // A case's ad-hoc invoice is a "usage" statement; reminders and the statement of account count it too.
+      .or(`statement_type.in.(${VO_TYPES.join(",")}),and(created_via.eq.adhoc_invoice,case_id.not.is.null)`)
       .neq("status", "draft")
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
