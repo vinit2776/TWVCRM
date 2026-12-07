@@ -29,7 +29,7 @@ export async function regenerateCaseAgreementPdfs(admin: SupabaseClient, caseId:
 
   const { data: agreements } = await admin
     .from("case_agreements").select("id, type, template_key, variables, status")
-    .eq("case_id", caseId).in("status", REGENERABLE).is("stamp_reference", null);
+    .eq("case_id", caseId).in("status", REGENERABLE).is("stamp_reference", null).is("company_stamped_at", null).is("customer_signed_at", null);
 
   for (const a of (agreements ?? []) as { id: string; type: string; template_key: string; variables: Record<string, unknown> | null }[]) {
     try {

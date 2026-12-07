@@ -3,6 +3,8 @@ import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { STAMPED_EXISTING_PREFIX } from "@/lib/company-stamp";
+import { executeIfBothSigned } from "@/lib/agreement-completion";
+import { companyStamped, isAwaitingCompanyStamp } from "@/lib/agreement-signature-state";
 
 const bodySchema = z.object({
   agreement_id: z.string().min(1),
@@ -21,8 +23,8 @@ const bodySchema = z.object({
  *
  * Same approach as the contract route of the same name: the browser overlays
  * the stamp on the existing PDF (pdf-lib) and posts the result here to store.
- * The uploaded copy is kept as the previous version, and the agreement stays
- * executed.
+ * The uploaded copy is kept as the previous version. If the agreement was
+ * waiting for our stamp, this executes it (once the case is paid).
  */
 export async function POST(
   request: NextRequest,
@@ -59,7 +61,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, generated_document_id, stamp_reference, leegality_status")
+    .select("id, status, signed_document_id, generated_document_id, stamp_reference, leegality_status, company_stamped_at, customer_signed_at")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -69,11 +71,11 @@ export async function POST(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
-  // manual-sign keeps the uploaded copy in generated_document_id, so that is
-  // where an executed, never-stamped agreement's signed copy usually lives.
+  // Older uploads kept the signed copy in generated_document_id.
   const currentDocId = agreement.signed_document_id ?? agreement.generated_document_id;
 
-  if (agreement.status !== "executed" || !currentDocId) {
+  // Either executed without our stamp (older records), or waiting for it.
+  if ((agreement.status !== "executed" && !isAwaitingCompanyStamp(agreement)) || !currentDocId) {
     return NextResponse.json(
       { error: "This agreement has no uploaded signed document to stamp." },
       { status: 400 }
@@ -88,7 +90,7 @@ export async function POST(
     );
   }
 
-  if (agreement.stamp_reference) {
+  if (companyStamped(agreement)) {
     return NextResponse.json(
       { error: "This document already carries a company stamp. Cancel it first to re-stamp." },
       { status: 400 }
@@ -171,6 +173,8 @@ export async function POST(
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
   }
 
+  const execution = await executeIfBothSigned(supabase, agreementId);
+
   logAudit(supabase, {
     entityType: "case_agreement",
     entityId: agreementId,
@@ -183,5 +187,5 @@ export async function POST(
     },
   });
 
-  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef } });
+  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef }, execution });
 }

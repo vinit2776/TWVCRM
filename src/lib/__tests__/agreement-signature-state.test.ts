@@ -3,7 +3,8 @@ import {
   signatureState,
   isLegacyStampOnlyExecuted,
   canCancelCompanyStamp,
-  isAwaitingCustomerCopy,
+  isHalfSigned,
+  isAwaitingCompanyStamp,
 } from "@/lib/agreement-signature-state";
 
 describe("signatureState", () => {
@@ -51,11 +52,16 @@ describe("canCancelCompanyStamp", () => {
   });
 });
 
-describe("isAwaitingCustomerCopy", () => {
-  it("is true only for a stamped agreement that is not executed", () => {
-    expect(isAwaitingCustomerCopy({ status: "draft", company_stamped_at: "2026-12-01" })).toBe(true);
-    expect(isAwaitingCustomerCopy({ status: "sent_to_client", stamp_reference: "S-1" })).toBe(true);
-    expect(isAwaitingCustomerCopy({ status: "executed", stamp_reference: "S-1" })).toBe(false);
-    expect(isAwaitingCustomerCopy({ status: "draft" })).toBe(false);
+describe("half-signed agreements", () => {
+  it("is half signed with either side on file until executed", () => {
+    expect(isHalfSigned({ status: "draft", company_stamped_at: "2026-12-01" })).toBe(true);
+    expect(isHalfSigned({ status: "sent_to_client", customer_signed_at: "2026-12-01" })).toBe(true);
+    expect(isHalfSigned({ status: "executed", stamp_reference: "S-1" })).toBe(false);
+    expect(isHalfSigned({ status: "draft" })).toBe(false);
+  });
+  it("waits for our stamp only when the customer signed first", () => {
+    expect(isAwaitingCompanyStamp({ status: "sent_to_client", customer_signed_at: "2026-12-01" })).toBe(true);
+    expect(isAwaitingCompanyStamp({ status: "sent_to_client", customer_signed_at: "x", company_stamped_at: "y" })).toBe(false);
+    expect(isAwaitingCompanyStamp({ status: "executed", customer_signed_at: "x" })).toBe(false);
   });
 });

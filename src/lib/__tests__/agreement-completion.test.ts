@@ -8,7 +8,7 @@ vi.mock("@/lib/leegality", () => ({ downloadStampedDocument: (...a: unknown[]) =
 vi.mock("@/lib/vo-execution-gate", () => ({ checkVoExecutionPaymentGate: (...a: unknown[]) => gate(...a) }));
 vi.mock("@/lib/case-status-events", () => ({ advanceCaseOnAgreementExecuted: (...a: unknown[]) => advance(...a) }));
 
-import { completeESignedAgreement } from "@/lib/agreement-completion";
+import { completeESignedAgreement, executeIfBothSigned } from "@/lib/agreement-completion";
 
 type Row = Record<string, unknown>;
 
@@ -96,5 +96,41 @@ describe("completeESignedAgreement", () => {
     expect(gate).not.toHaveBeenCalled();
     expect(db.caseUpdates).toEqual([]);
     expect(advance).not.toHaveBeenCalled();
+  });
+});
+
+describe("executeIfBothSigned", () => {
+  const paper = { id: "ag", case_id: "case", status: "sent_to_client", stamp_reference: null, company_stamped_at: null, customer_signed_at: null, leegality_status: null };
+
+  beforeEach(() => {
+    gate.mockReset().mockResolvedValue(null);
+    advance.mockReset();
+  });
+
+  it("holds a copy the customer signed until our stamp is recorded", async () => {
+    const db = fakeDb({ ...paper, customer_signed_at: "2026-12-01" });
+    expect((await executeIfBothSigned(db.client, "ag")).outcome).toBe("awaiting_company");
+    expect(db.row.status).toBe("sent_to_client");
+    expect(advance).not.toHaveBeenCalled();
+  });
+
+  it("does not execute on our stamp alone", async () => {
+    const db = fakeDb({ ...paper, stamp_reference: "S-1" });
+    expect((await executeIfBothSigned(db.client, "ag")).outcome).toBe("awaiting_customer");
+    expect(db.row.status).toBe("sent_to_client");
+  });
+
+  it("executes once both are on file and the case is paid", async () => {
+    const db = fakeDb({ ...paper, company_stamped_at: "2026-12-01", customer_signed_at: "2026-12-02" });
+    expect((await executeIfBothSigned(db.client, "ag")).outcome).toBe("executed");
+    expect(db.row.status).toBe("executed");
+    expect(advance).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds an unpaid case", async () => {
+    gate.mockResolvedValue("Invoice not paid");
+    const db = fakeDb({ ...paper, company_stamped_at: "x", customer_signed_at: "y" });
+    expect((await executeIfBothSigned(db.client, "ag")).outcome).toBe("held_unpaid");
+    expect(db.row.status).toBe("sent_to_client");
   });
 });

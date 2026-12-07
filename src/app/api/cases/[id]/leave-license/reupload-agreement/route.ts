@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAwaitingCustomerCopy } from "@/lib/agreement-signature-state";
+import { isHalfSigned } from "@/lib/agreement-signature-state";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -78,7 +78,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, agreement_number, signed_document_id, generated_document_id, stamp_reference, company_stamped_at")
+    .select("id, status, agreement_number, signed_document_id, generated_document_id, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -88,9 +88,9 @@ export async function POST(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
-  if (isAwaitingCustomerCopy(agreement)) {
+  if (isHalfSigned(agreement)) {
     return NextResponse.json({
-      error: "This agreement is already stamped and not yet executed. Upload the customer's signed copy, or cancel the stamp first.",
+      error: "One side has signed this agreement and it is not yet executed. Add the other signature first.",
     }, { status: 409 });
   }
 

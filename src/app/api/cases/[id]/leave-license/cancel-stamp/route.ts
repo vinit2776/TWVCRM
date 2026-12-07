@@ -64,6 +64,34 @@ export async function POST(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
+  // A stamp recorded as applied by hand drew nothing, so there is only the record to remove.
+  if (!agreement.stamp_reference && agreement.company_stamped_at) {
+    if (!canCancelCompanyStamp(agreement)) {
+      return NextResponse.json(
+        { error: "The customer's signed copy is already on file, so the company stamp can no longer be cancelled." },
+        { status: 400 }
+      );
+    }
+    const { data: cleared, error: clearErr } = await supabase
+      .from("case_agreements")
+      .update({ company_stamped_at: null, company_stamped_by: null })
+      .eq("id", agreementId)
+      .eq("case_id", caseId)
+      .select("*")
+      .single();
+    if (clearErr) {
+      return NextResponse.json({ error: clearErr.message }, { status: 500 });
+    }
+    logAudit(supabase, {
+      entityType: "case_agreement",
+      entityId: agreementId,
+      action: "update",
+      performedBy: dbUser.id,
+      changes: { action: { old: null, new: "hand_stamp_record_removed" } },
+    });
+    return NextResponse.json({ data: cleared });
+  }
+
   if (!agreement.stamp_reference) {
     return NextResponse.json(
       { error: "This agreement's signed document wasn't produced by the stamp feature — nothing to cancel." },
