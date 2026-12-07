@@ -1,3 +1,4 @@
+import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
@@ -79,9 +80,14 @@ export async function POST(
     );
   }
 
+  const variables = { ...(agreement.variables as Record<string, unknown>), ...(await loadInvoiceFields(supabase, caseId)) };
+  if (missingInvoiceRef(variables)) {
+    return NextResponse.json({ error: FINAL_COPY_NEEDS_INVOICE }, { status: 409 });
+  }
+
   const stampRef = generateStampReference();
   const pdfDoc = generateLeaveLicensePdf(
-    agreement.variables as unknown as LeaveLicenseVariables,
+    variables as unknown as LeaveLicenseVariables,
     { applyCompanyStamp: true, stampRef }
   );
   const pdfBase64 = Buffer.from(pdfDoc.output("arraybuffer")).toString("base64");

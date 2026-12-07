@@ -20,7 +20,7 @@ const CASE_SELECT =
 type RouteCase = { aggregator_id?: string | null; aggregator?: { billing_method?: string | null } | null };
 
 const AGREEMENT_SELECT =
-  "id, status, signed_document_id, stamp_reference, " +
+  "id, status, signed_document_id, stamp_reference, variables, " +
   "generated_document:documents!case_agreements_generated_document_id_fkey(file_path, file_name), " +
   "signed_document:documents!case_agreements_signed_document_id_fkey(file_path, file_name)";
 
@@ -30,6 +30,7 @@ type AgreementRow = {
   status: string | null;
   signed_document_id: string | null;
   stamp_reference: string | null;
+  variables: unknown;
   generated_document: DocRef | DocRef[] | null;
   signed_document: DocRef | DocRef[] | null;
 };

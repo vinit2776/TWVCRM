@@ -14,6 +14,10 @@ const SYSTEM_KEYS = new Set([
   "special_clause_text",
   // The case holds this figure and renewal billing reads it from there.
   "renewal_escalation_percentage",
+  // Read from the case and its live invoice each time.
+  "agreement_fee_display",
+  "invoice_ref_number",
+  "invoice_ref_date",
   "address_reset_at",
   "address_reset_reason",
 ]);

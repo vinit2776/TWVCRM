@@ -5,6 +5,7 @@
  * DOCX template ("New VO Agreement Format-1.DOCX").
  * Uses jsPDF with shared branding from pdf-utils.ts.
  */
+import { INVOICE_NUMBER_PLACEHOLDER, INVOICE_DATE_PLACEHOLDER } from "@/lib/case-invoice-ref";
 import { stripSpecialConditionsHeading } from "@/lib/special-clause/membership";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -54,6 +55,10 @@ export interface LeaveLicenseVariables {
    *  the clause below drops the escalation sentence rather than promising a
    *  increase nobody agreed to. */
   renewal_escalation_percentage?: number;
+  /** "invoice" quotes the invoice number and date in place of the fee. */
+  agreement_fee_display?: "amount" | "invoice";
+  invoice_ref_number?: string | null;
+  invoice_ref_date?: string | null;
   /** Approved customer-specific clause (special_clauses); printed as clause 11 when present. */
   special_clause_text?: string | null;
   start_date: string;
@@ -278,7 +283,14 @@ export function generateLeaveLicensePdf(
   doc.setFontSize(9);
   doc.setFont("helvetica", "normal");
   doc.setTextColor(100, 100, 100);
-  doc.text(`Ref: ${variables.agreement_number}`, ctx.marginLeft, ctx.y);
+  // One or the other in the fee clauses, never both. When the fee is the amount,
+  // the invoice number still identifies the agreement here at the top.
+  const quotesInvoice = variables.agreement_fee_display === "invoice";
+  const headerInvoice = !quotesInvoice && variables.invoice_ref_number ? `   |   Invoice: ${variables.invoice_ref_number}` : "";
+  const invoiceCitation = `invoice no. ${variables.invoice_ref_number || INVOICE_NUMBER_PLACEHOLDER} dated ${
+    variables.invoice_ref_date ? formatDate(variables.invoice_ref_date) : INVOICE_DATE_PLACEHOLDER
+  }`;
+  doc.text(`Ref: ${variables.agreement_number}${headerInvoice}`, ctx.marginLeft, ctx.y);
   doc.text(
     `Date: ${variables.agreement_date}`,
     ctx.pageWidth - ctx.marginRight,
@@ -400,7 +412,7 @@ export function generateLeaveLicensePdf(
     ],
     ["Licensed Premises", `${variables.location_name}, ${variables.property_address}`],
     ["Purpose", variables.purpose_label],
-    ["License Fee", `${variables.rate_formatted} + applicable GST`],
+    ["License Fee", quotesInvoice ? `As per ${invoiceCitation}` : `${variables.rate_formatted} + applicable GST`],
     ["Security Deposit", variables.security_deposit_formatted],
   ];
 
@@ -490,7 +502,7 @@ export function generateLeaveLicensePdf(
   // ── 2. LICENSE FEES ──
   addClauseHeading("2. LICENSE FEES");
   addBodyText(
-    `License fees of ${variables.rate_formatted} + applicable GST is payable in advance by the Client/Lessee to the Service Provider/Lessor. Any dues/delays in the License fees in case of renewals will cause the termination of the Services/Agreement on the expiration date set forth at the time of signup or payment. For late payments of renewals, the client has to pay an additional 5% penalty per day, in addition to the renewal license fees, for delay in payment.`
+    `License fees ${quotesInvoice ? `as per ${invoiceCitation}` : `of ${variables.rate_formatted} + applicable GST`} is payable in advance by the Client/Lessee to the Service Provider/Lessor. Any dues/delays in the License fees in case of renewals will cause the termination of the Services/Agreement on the expiration date set forth at the time of signup or payment. For late payments of renewals, the client has to pay an additional 5% penalty per day, in addition to the renewal license fees, for delay in payment.`
   );
   ctx.y += 6;
 

@@ -1,3 +1,4 @@
+import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -102,9 +103,14 @@ export async function POST(
     return NextResponse.json({ error: gateError }, { status: 400 });
   }
 
+  const variables = { ...(agreement.variables as Record<string, unknown>), ...(await loadInvoiceFields(supabase, caseId)) };
+  if (missingInvoiceRef(variables)) {
+    return NextResponse.json({ error: FINAL_COPY_NEEDS_INVOICE }, { status: 409 });
+  }
+
   const stampRef = previewedStampRef || generateStampReference();
   const pdfDoc = generateLeaveLicensePdf(
-    agreement.variables as unknown as LeaveLicenseVariables,
+    variables as unknown as LeaveLicenseVariables,
     { applyCompanyStamp: true, stampRef }
   );
   const stampedBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
@@ -151,6 +157,7 @@ export async function POST(
     .from("case_agreements")
     .update({
       signed_document_id: docRecord.id,
+      variables,
       stamp_reference: stampRef,
       pre_stamp_status: agreement.status,
       company_stamped_at: new Date().toISOString(),

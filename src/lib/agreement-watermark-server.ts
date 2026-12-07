@@ -1,3 +1,4 @@
+import { missingInvoiceRef } from "@/lib/case-invoice-ref";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { watermarkPolicy, type WatermarkPolicy, type WatermarkPolicyCase } from "@/lib/agreement-watermark-policy";
 import { isDraftAgreement } from "@/lib/draft-watermark";
@@ -44,13 +45,17 @@ export async function resolveWatermark(args: {
   admin: SupabaseClient;
   caseId: string;
   caseRow: WatermarkPolicyCase;
-  agreement: { status?: string | null; signed_document_id?: string | null; stamp_reference?: string | null };
+  agreement: { status?: string | null; signed_document_id?: string | null; stamp_reference?: string | null; variables?: unknown };
   /** What the caller asked for; undefined means "use the default", which is on. */
   requestedClean?: boolean;
 }): Promise<WatermarkDecision> {
   const isDraft = isDraftAgreement(args.agreement);
   const hasPaidInvoice = isDraft ? await hasPaidCaseInvoice(args.admin, args.caseId) : false;
-  const policy = watermarkPolicy({ case: args.caseRow, hasPaidInvoice, isDraft });
+  const base = watermarkPolicy({ case: args.caseRow, hasPaidInvoice, isDraft });
+  // A copy still showing XXXXX is a draft, whatever has been paid.
+  const policy = !base.settled && missingInvoiceRef(args.agreement.variables)
+    ? { ...base, forced: true, reason: "Required until the invoice number is on the agreement." }
+    : base;
 
   // An executed agreement is never watermarked, whatever anyone asked for.
   if (policy.settled) {

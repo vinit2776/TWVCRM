@@ -89,6 +89,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       // Unselected on a new case: the term decides what is billed, so the user chooses it.
       tenure_months: caseData?.tenure_months || undefined,
       tenure_extra_days: caseData?.tenure_extra_days ?? 0,
+      agreement_fee_display: caseData?.agreement_fee_display ?? "amount",
       renewal_escalation_percentage: caseData ? caseData.renewal_escalation_percentage ?? 0 : DEFAULT_RENEWAL_ESCALATION_PERCENT,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
@@ -503,6 +504,26 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               <Label>End Date</Label>
               <Input type="date" value={endDate} disabled className="bg-muted" />
               <p className="text-xs text-muted-foreground">Auto-calculated from start date + tenure</p>
+            </div>
+            <div className="space-y-2">
+              <Label>Licence fee on the agreement</Label>
+              <Select
+                value={watch("agreement_fee_display") ?? "amount"}
+                onValueChange={(v) => setValue("agreement_fee_display", v as "amount" | "invoice", { shouldDirty: true })}
+              >
+                <SelectTrigger aria-label="Licence fee on the agreement">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="amount">Show the amount</SelectItem>
+                  <SelectItem value="invoice">Show the invoice number and date</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {watch("agreement_fee_display") === "invoice"
+                  ? "Drafts show XXXXX until the invoice number exists."
+                  : "The invoice number, once there is one, appears only in the heading."}
+              </p>
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
