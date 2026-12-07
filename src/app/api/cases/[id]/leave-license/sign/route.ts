@@ -61,11 +61,6 @@ export async function POST(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
-  {
-    const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
-    if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
-  }
-
   switch (action) {
     case "initiate": {
       if (!["client_approved"].includes(agreement.status)) {
@@ -74,6 +69,11 @@ export async function POST(
           { status: 400 }
         );
       }
+
+      // Only starting is gated on the clause and address rules: a status check
+      // records a signature that has already happened, as the webhook does.
+      const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
+      if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
 
       // Signing cannot start until the case invoice is paid — same rule as
       // execution, checked before any Leegality call creates a signing link.

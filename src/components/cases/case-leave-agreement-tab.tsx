@@ -965,7 +965,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             )}
 
             {agreement.leegality_document_id && agreement.status !== "executed" && (
-              <Button size="sm" variant="outline" onClick={handleCheckSigning} disabled={acting || clauseBlocked} title={clauseGate?.reason ?? undefined}>
+              <Button size="sm" variant="outline" onClick={handleCheckSigning} disabled={acting}>
                 <CheckCircle2 className="mr-2 h-4 w-4" />
                 Check e-signing status
               </Button>
