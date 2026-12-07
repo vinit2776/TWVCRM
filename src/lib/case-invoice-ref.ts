@@ -89,7 +89,7 @@ export async function loadInvoiceFields(db: SupabaseClient, caseId: string): Pro
       .select("tally_invoice_number, invoice_date")
       .eq("billing_statement_id", statement.id)
       .is("superseded_by", null)
-      .order("created_at", { ascending: false })
+      .order("uploaded_at", { ascending: false })
       .limit(1);
     if (uploadError) throw new Error(`Could not read the GST invoice: ${uploadError.message}`);
     upload = uploads?.[0] ?? null;
