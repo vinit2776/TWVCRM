@@ -2260,6 +2260,7 @@ export interface VoCase {
   /** Agreed increase applied to the license fee on renewal; 0 renews flat.
    *  Written into the agreement's renewal clause — see migration 00527. */
   agreement_fee_display?: "amount" | "invoice" | null;
+  agreement_print_format?: "a4" | "stamp" | "estamp" | null;
   renewal_escalation_percentage?: number;
   compliance_passed: boolean;
   compliance_passed_at?: string;

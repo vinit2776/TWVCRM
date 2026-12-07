@@ -1,3 +1,4 @@
+import { agreementPrintGate } from "@/lib/agreement-print-gate";
 import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -60,6 +61,8 @@ export async function POST(
   if (agreement.status !== "executed") {
     const unpaid = await checkVoExecutionPaymentGate(supabase, caseId);
     if (unpaid) return NextResponse.json({ error: unpaid }, { status: 400 });
+    const printBlock = await agreementPrintGate(supabase, caseId, agreement);
+    if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });
     const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
     if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
   }

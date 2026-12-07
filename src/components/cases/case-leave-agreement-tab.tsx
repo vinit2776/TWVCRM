@@ -41,6 +41,8 @@ import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { SignatureStatusCard } from "@/components/cases/signature-status-card";
+import { PrintSettingsCard } from "@/components/cases/print-settings-card";
+import type { PrintFormat } from "@/lib/agreement-dates";
 import type { CaseAgreement } from "@/types";
 import {
   SIGNATURE_STATE_LABELS,
@@ -81,6 +83,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
   const [agreement, setAgreement] = useState<CaseAgreement | null>(null);
   const [unpaidWarning, setUnpaidWarning] = useState<string | null>(null);
   const [invoiceWarning, setInvoiceWarning] = useState<string | null>(null);
+  const [printFormat, setPrintFormat] = useState<PrintFormat | null>(null);
   // A draft with no client address (or no pincode) may exist, but must not go out.
   const addressGate = agreement
     ? agreementAddressGate(((agreement.variables ?? {}) as Record<string, unknown>).client_address as string | undefined)
@@ -131,6 +134,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         setPdfUrl(json.pdf_url || null);
         setUnpaidWarning(json.unpaid_warning || null);
         setInvoiceWarning(json.invoice_warning || null);
+        setPrintFormat(json.print_format ?? null);
       } else {
         setAgreement(null);
         setUnpaidWarning(null);
@@ -248,7 +252,6 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         start_date_formatted: fmtDate(startDate),
         end_date: endDate.toISOString(),
         end_date_formatted: fmtDate(endDate),
-        agreement_date: fmtDate(new Date()),
         nature_of_business: editVars.nature_of_business,
         lessee_signatory_name: editVars.lessee_signatory_name,
         lessee_signatory_designation: editVars.lessee_signatory_designation,
@@ -811,6 +814,18 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             </div>
           )}
           <SignatureStatusCard agreement={agreement} />
+          <PrintSettingsCard
+            // Remount when the saved values change, so the inputs show them.
+            key={`${agreement.id}|${printFormat}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}`}
+            caseId={caseId}
+            agreementId={agreement.id}
+            savedFormat={printFormat}
+            savedStampIssueDate={(vars.stamp_issue_date as string | null) ?? null}
+            savedExecutionDate={(vars.execution_date as string | null) ?? null}
+            startDate={(vars.start_date as string | null) ?? null}
+            locked={agreement.status === "executed" || companyStamped(agreement) || customerSigned(agreement) || (agreement.status === "signing" && !!agreement.leegality_document_id)}
+            onSaved={fetchAgreement}
+          />
           {agreement.status === "executed" && invoiceWarning && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

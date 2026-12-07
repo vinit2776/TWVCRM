@@ -1,3 +1,4 @@
+import { agreementPrintGate } from "@/lib/agreement-print-gate";
 import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
@@ -90,6 +91,8 @@ export async function POST(
         return NextResponse.json({ error: unpaidMessage }, { status: 403 });
       }
 
+      const printBlock = await agreementPrintGate(supabase, caseId, agreement);
+      if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });
       const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
       if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
 

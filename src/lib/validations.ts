@@ -779,6 +779,8 @@ const caseFieldsSchema = z.object({
   tenure_extra_days: z.number().int().min(0).max(30).optional(),
   // How the agreement shows the licence fee; unset means the amount.
   agreement_fee_display: z.enum(["amount", "invoice"]).optional(),
+  // Required on new cases by the create route; older cases choose before signing.
+  agreement_print_format: z.enum(["a4", "stamp", "estamp"]).optional(),
   start_date: z.string().optional(),
   // Agreed increase applied to the license fee on renewal. Rendered into the
   // agreement's renewal clause and applied by renewalRate(); 0 renews flat.
