@@ -35,7 +35,7 @@ describe("caseBillingOf", () => {
 describe("queries feeding the billing rule", () => {
   it.each([
     "src/app/api/cases/[id]/leave-license/pdf/route.ts",
-    "src/app/api/cases/[id]/leave-license/send/route.ts",
+    "src/lib/agreement-send.ts",
     "src/app/api/cases/[id]/leave-license/watermark-policy/route.ts",
     "src/app/api/cases/[id]/invoice/route.ts",
     "src/app/api/cases/[id]/partner-renewal/route.ts",
