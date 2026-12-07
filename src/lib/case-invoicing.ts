@@ -32,6 +32,7 @@ import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 
 interface CaseForInvoicing {
   id: string;
+  case_number?: string | null;
   rate: number | null;
   start_date: string | null;
   tenure_months: number | null;
@@ -194,7 +195,12 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
       : endClientName,
     buyerGstin,
     endClientName,
-    description: `Virtual Office License Fee — ${endClientName}`,
+    description: [
+      caseData.case_number,
+      "Virtual Office License Fee",
+      endClientName,
+      `${tenureMonths} months${caseData.tenure_extra_days ? ` ${caseData.tenure_extra_days} days` : ""}`,
+    ].filter(Boolean).join(" - "),
     periodStart,
     periodEnd,
     tenureMonths,
@@ -232,6 +238,19 @@ export async function createCaseInvoiceStatement(
 
   if (caseData.aggregator_id && (await casesOnCombinedInvoices(supabase, caseData.aggregator_id)).has(caseData.id)) {
     throw new CaseInvoicingError(ON_COMBINED_INVOICE, 409);
+  }
+
+  // Everything that sends or chases this invoice reads the case's bill_to. A
+  // postpaid case has none recorded, which they would all take to mean the end
+  // client, so record who is billed before the invoice exists.
+  if (caseData.case_source === "aggregator" && !caseData.bill_to) {
+    const { error: billToError } = await supabase
+      .from("cases")
+      .update({ bill_to: computed.billTo })
+      .eq("id", caseData.id);
+    if (billToError) {
+      throw new CaseInvoicingError(`Could not record who this case is billed to: ${billToError.message}`, 500);
+    }
   }
 
   const {
