@@ -1,3 +1,4 @@
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
@@ -56,7 +57,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, variables")
+    .select("id, status, signed_document_id, variables, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -79,6 +80,9 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement, { redraws: true });
+  if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
 
   const variables = { ...(agreement.variables as Record<string, unknown>), ...(await loadInvoiceFields(supabase, caseId)) };
   if (missingInvoiceRef(variables)) {

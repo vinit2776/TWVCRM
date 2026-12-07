@@ -1,3 +1,4 @@
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
@@ -88,6 +89,9 @@ export async function POST(
       if (unpaidMessage) {
         return NextResponse.json({ error: unpaidMessage }, { status: 403 });
       }
+
+      const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
+      if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
 
       if (missingInvoiceRef(agreement.variables)) {
         return NextResponse.json({ error: `${FINAL_COPY_NEEDS_INVOICE} Then regenerate the agreement.` }, { status: 409 });

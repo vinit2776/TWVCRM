@@ -1,3 +1,4 @@
+import { executedInvoiceWarning } from "@/lib/agreement-signing-gate";
 import { loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { KYC_DOCUMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
@@ -72,10 +73,17 @@ export async function GET(
       ? await checkVoExecutionPaymentGate(adminSupabase, caseId)
       : null;
 
+  // A failed lookup must not stop the agreement being shown.
+  const invoiceWarning =
+    agreement.status === "executed"
+      ? await executedInvoiceWarning(adminSupabase, caseId, agreement).catch(() => null)
+      : null;
+
   return NextResponse.json({
     data: agreement,
     pdf_url: pdfUrl,
     unpaid_warning: unpaidWarning,
+    invoice_warning: invoiceWarning,
   });
 }
 
