@@ -5,6 +5,7 @@
  * DOCX template ("New VO Agreement Format-1.DOCX").
  * Uses jsPDF with shared branding from pdf-utils.ts.
  */
+import { stampLayoutOf } from "@/lib/stamp-paper";
 import { INVOICE_NUMBER_PLACEHOLDER, INVOICE_DATE_PLACEHOLDER } from "@/lib/case-invoice-ref";
 import { stripSpecialConditionsHeading } from "@/lib/special-clause/membership";
 import jsPDF from "jspdf";
@@ -236,14 +237,29 @@ export function generateLeaveLicensePdf(
   variables: LeaveLicenseVariables,
   options?: { applyCompanyStamp?: boolean; stampRef?: string }
 ): jsPDF {
-  const doc = new jsPDF();
-  const startY = addBrandHeader(doc);
-  const ctx = createPdfContext(doc, startY);
+  const stamp = stampLayoutOf(variables);
+  const doc = stamp ? new jsPDF({ format: stamp.paper }) : new jsPDF();
+  // The first line's letters rise above its baseline, so start a little below the line.
+  const startY = stamp ? stamp.startMm + 6 : addBrandHeader(doc);
+  const ctx = createPdfContext(doc, startY, stamp ? { footer: false, nextPageFormat: "a4" } : {});
+
+  // Stamp paper takes no branding and no colour.
+  const black: [number, number, number] = [0, 0, 0];
+  const accent = stamp ? black : BRAND_TEAL;
+  const dark = stamp ? black : BRAND_DARK;
+  const tableHead = (fill: [number, number, number]) => stamp
+    ? { fillColor: [255, 255, 255] as [number, number, number], textColor: black, lineColor: black, lineWidth: 0.1 }
+    : { fillColor: fill };
+  // The table library continues onto pages the size of the current one, so no
+  // table may start on the stamp page.
+  const leaveStampPage = () => {
+    if (stamp && doc.getNumberOfPages() === 1) ctx.newPage();
+  };
 
   // Helper to add a numbered/titled clause heading
   const addClauseHeading = (text: string) => {
     ctx.checkPageBreak(12);
-    ctx.addWrappedText(text, ctx.marginLeft, ctx.contentWidth, 10, "bold", BRAND_TEAL, 5.5);
+    ctx.addWrappedText(text, ctx.marginLeft, ctx.contentWidth, 10, "bold", accent, 5.5);
     ctx.y += 2;
   };
 
@@ -264,12 +280,12 @@ export function generateLeaveLicensePdf(
   const titleText = "LEAVE AND LICENSE AGREEMENT";
   doc.setFontSize(16);
   doc.setFont("helvetica", "bold");
-  doc.setTextColor(...BRAND_TEAL);
+  doc.setTextColor(...accent);
   doc.text(titleText, ctx.pageWidth / 2, ctx.y, { align: "center" });
   ctx.y += 3;
 
   const titleWidth = doc.getTextWidth(titleText);
-  doc.setDrawColor(...BRAND_TEAL);
+  doc.setDrawColor(...accent);
   doc.setLineWidth(0.5);
   doc.line(
     (ctx.pageWidth - titleWidth) / 2,
@@ -307,7 +323,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     11,
     "bold",
-    BRAND_TEAL,
+    accent,
     6
   );
   ctx.y += 2;
@@ -319,7 +335,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     9,
     "bold",
-    BRAND_DARK,
+    dark,
     5
   );
   ctx.addWrappedText(
@@ -340,7 +356,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     9,
     "bold",
-    BRAND_DARK,
+    dark,
     5
   );
 
@@ -369,7 +385,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     11,
     "bold",
-    BRAND_TEAL,
+    accent,
     6
   );
   ctx.y += 2;
@@ -400,7 +416,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     11,
     "bold",
-    BRAND_TEAL,
+    accent,
     6
   );
   ctx.y += 2;
@@ -417,12 +433,13 @@ export function generateLeaveLicensePdf(
     ["Security Deposit", variables.security_deposit_formatted],
   ];
 
+  leaveStampPage();
   autoTable(doc, {
     startY: ctx.y,
     head: [["Item", "Details"]],
     body: scheduleData,
     theme: "grid",
-    headStyles: { fillColor: BRAND_TEAL, fontSize: 9, fontStyle: "bold" },
+    headStyles: { ...tableHead(BRAND_TEAL), fontSize: 9, fontStyle: "bold" },
     bodyStyles: { fontSize: 8.5, cellPadding: 3 },
     columnStyles: { 0: { fontStyle: "bold", cellWidth: 55 } },
     margin: { left: ctx.marginLeft, right: ctx.marginRight },
@@ -438,7 +455,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     9,
     "bold",
-    BRAND_DARK,
+    dark,
     5
   );
   // The escalation sentence states the figure actually agreed for this case.
@@ -643,12 +660,13 @@ export function generateLeaveLicensePdf(
 
   const requiredDocs = getRequiredDocuments(variables.client_entity_type);
 
+  leaveStampPage();
   autoTable(doc, {
     startY: ctx.y,
     head: [["#", "Document"]],
     body: requiredDocs,
     theme: "grid",
-    headStyles: { fillColor: BRAND_TEAL, fontSize: 9, fontStyle: "bold" },
+    headStyles: { ...tableHead(BRAND_TEAL), fontSize: 9, fontStyle: "bold" },
     bodyStyles: { fontSize: 8.5, cellPadding: 3 },
     columnStyles: { 0: { cellWidth: 15, halign: "center" } },
     margin: { left: ctx.marginLeft, right: ctx.marginRight },
@@ -685,7 +703,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     11,
     "bold",
-    BRAND_TEAL,
+    accent,
     6
   );
   ctx.y += 2;
@@ -709,6 +727,7 @@ export function generateLeaveLicensePdf(
     ["Phone", variables.client_phone || "—"],
   ];
 
+  leaveStampPage();
   autoTable(doc, {
     startY: ctx.y,
     body: annexureData,
@@ -729,7 +748,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     9,
     "bold",
-    BRAND_DARK,
+    dark,
     5
   );
   ctx.y += 10;
@@ -739,6 +758,7 @@ export function generateLeaveLicensePdf(
   // enough to split, stranding the Lessor cell on the previous page.
   ctx.checkPageBreak(62);
 
+  leaveStampPage();
   autoTable(doc, {
     startY: ctx.y,
     head: [["For Lessor", "For Lessee"]],
@@ -764,7 +784,7 @@ export function generateLeaveLicensePdf(
       ],
     ],
     theme: "grid",
-    headStyles: { fillColor: BRAND_TEAL, fontSize: 9, fontStyle: "bold" },
+    headStyles: { ...tableHead(BRAND_TEAL), fontSize: 9, fontStyle: "bold" },
     bodyStyles: { fontSize: 8.5, cellPadding: 4, minCellHeight: 12 },
     margin: { left: ctx.marginLeft, right: ctx.marginRight },
     didParseCell: (data) => {
@@ -803,7 +823,7 @@ export function generateLeaveLicensePdf(
     ctx.contentWidth,
     10,
     "bold",
-    BRAND_TEAL,
+    accent,
     5.5
   );
   ctx.y += 4;
@@ -819,6 +839,7 @@ export function generateLeaveLicensePdf(
   const w1Mobile = variables.witness_1_mobile || "____________________";
   const w2Mobile = variables.witness_2_mobile || "____________________";
 
+  leaveStampPage();
   autoTable(doc, {
     startY: ctx.y,
     head: [["WITNESS 1", "WITNESS 2"]],
@@ -839,7 +860,7 @@ export function generateLeaveLicensePdf(
     ],
     theme: "grid",
     headStyles: {
-      fillColor: [100, 100, 100],
+      ...tableHead([100, 100, 100]),
       fontSize: 9,
       fontStyle: "bold",
     },
@@ -848,7 +869,7 @@ export function generateLeaveLicensePdf(
   });
 
   // ── Footer on all pages ──
-  const totalPages = doc.getNumberOfPages();
+  const totalPages = stamp ? 0 : doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
     addFooter(doc);

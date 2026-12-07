@@ -16,6 +16,8 @@ export type FeeDisplay = "amount" | "invoice";
 
 export interface InvoiceFields {
   agreement_fee_display: FeeDisplay;
+  /** How the case is printed; decides the layout. */
+  print_format: string | null;
   invoice_ref_number: string | null;
   invoice_ref_date: string | null;
 }
@@ -54,6 +56,7 @@ interface CaseRow {
   case_source: string | null;
   billing_mode: string | null;
   agreement_fee_display: string | null;
+  agreement_print_format: string | null;
   metadata: { renewal_billing_statement_id?: string | null } | null;
   aggregator: { billing_mode?: string | null } | null;
 }
@@ -62,7 +65,7 @@ interface CaseRow {
 export async function loadInvoiceFields(db: SupabaseClient, caseId: string): Promise<InvoiceFields> {
   const { data, error } = await db
     .from("cases")
-    .select("case_source, billing_mode, agreement_fee_display, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)")
+    .select("case_source, billing_mode, agreement_fee_display, agreement_print_format, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_mode)")
     .eq("id", caseId)
     .maybeSingle();
   // Falling back to "amount" would print the fee on an agreement that must not carry it.
@@ -98,6 +101,7 @@ export async function loadInvoiceFields(db: SupabaseClient, caseId: string): Pro
   const ref = pickInvoiceRef({ billingMode, statement, upload });
   return {
     agreement_fee_display: kase.agreement_fee_display === "invoice" ? "invoice" : "amount",
+    print_format: kase.agreement_print_format ?? null,
     invoice_ref_number: ref?.number ?? null,
     invoice_ref_date: ref?.date ?? null,
   };

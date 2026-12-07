@@ -16,6 +16,7 @@ const SYSTEM_KEYS = new Set([
   "renewal_escalation_percentage",
   // Read from the case and its live invoice each time.
   "agreement_fee_display",
+  "print_format",
   "invoice_ref_number",
   "invoice_ref_date",
   "address_reset_at",

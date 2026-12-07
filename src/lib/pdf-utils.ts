@@ -104,21 +104,29 @@ export function addFooter(doc: jsPDF): void {
 /**
  * Helper context for managing Y position and page breaks in a jsPDF doc.
  */
-export function createPdfContext(doc: jsPDF, startY: number) {
+export function createPdfContext(
+  doc: jsPDF,
+  startY: number,
+  options: { footer?: boolean; nextPageFormat?: string } = {},
+) {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginLeft = 15;
   const marginRight = 15;
   const contentWidth = pageWidth - marginLeft - marginRight;
-  const maxY = pageHeight - 20;
+  // Read per page: pages can differ in size (stamp paper first, then A4).
+  const maxY = () => doc.internal.pageSize.getHeight() - 20;
   let y = startY;
 
+  function newPage(): void {
+    if (options.footer !== false) addFooter(doc);
+    if (options.nextPageFormat) doc.addPage(options.nextPageFormat);
+    else doc.addPage();
+    y = 20;
+  }
+
   function checkPageBreak(needed: number): void {
-    if (y + needed > maxY) {
-      addFooter(doc);
-      doc.addPage();
-      y = 20;
-    }
+    if (y + needed > maxY()) newPage();
   }
 
   function addWrappedText(
@@ -153,7 +161,8 @@ export function createPdfContext(doc: jsPDF, startY: number) {
     marginLeft,
     marginRight,
     contentWidth,
-    maxY,
+    get maxY() { return maxY(); },
+    newPage,
     checkPageBreak,
     addWrappedText,
   };
