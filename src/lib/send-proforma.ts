@@ -10,6 +10,7 @@
  * No HTTP self-calls needed from the generator.
  */
 
+import { caseDueDays, dueDateAfter } from "@/lib/case-due-days";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { generateGstInvoicePDF, type GstInvoiceData } from "@/lib/gst-invoice-generator";
@@ -527,7 +528,11 @@ export async function dispatchProforma(
     buyer_gstin: lead?.gst_number || null,
   };
   if (delivered) updatePayload.proforma_sent_at = now;
-  if (delivered) updatePayload.due_date = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // A case invoice follows the days agreed in its billing profile, if it has one.
+  if (delivered) {
+    const caseRef = statement.case as unknown as { id?: string } | null;
+    updatePayload.due_date = dueDateAfter((await caseDueDays(adminSupabase, caseRef?.id)) ?? 7);
+  }
   if (delivered && dispatchedBy) updatePayload.proforma_sent_by = dispatchedBy;
   if (razorpayLinkId) updatePayload.razorpay_payment_link_id = razorpayLinkId;
   if (razorpayLinkUrl) updatePayload.razorpay_payment_link_url = razorpayLinkUrl;

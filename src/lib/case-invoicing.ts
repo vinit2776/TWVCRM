@@ -13,11 +13,13 @@
  * walk-in customer shouldn't have to wait on an accountant just to get a
  * payment link).
  *
- * Contrast with postpaid aggregators (src/lib/aggregator-invoicing.ts),
- * which consolidates many cases into one aggregator-billed statement, and
+ * Postpaid partner cases are invoiced the same way, one invoice per case; the
+ * older combined run (src/lib/aggregator-invoicing.ts) and this refuse to bill
+ * a case the other already has. Contrast also with
  * VO renewals (src/lib/vo-renewal.ts), which bill recurring periods after
  * a case is already active.
  */
+import { casesOnCombinedInvoices, ON_COMBINED_INVOICE } from "@/lib/case-combined-billing";
 import { caseBillingOf } from "@/lib/case-billing";
 import { termEndDate } from "@/lib/vo-term";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -121,14 +123,19 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
     throw new CaseInvoicingError("Case has no rate set — cannot generate an invoice.", 400);
   }
 
-  if (caseData.case_source === "aggregator" && !caseData.bill_to) {
+  // Postpaid partner cases recorded no choice: the partner is billed.
+  const billTo = caseData.case_source === "aggregator"
+    ? caseBillingOf({ ...caseData, aggregator_id: caseData.aggregator_id ?? "aggregator" }).billTo ?? caseData.bill_to
+    : null;
+
+  if (caseData.case_source === "aggregator" && !billTo) {
     throw new CaseInvoicingError(
       "Bill-to (aggregator or client) must be selected before generating this case's invoice.",
       400,
     );
   }
 
-  const billToAggregator = caseData.case_source === "aggregator" && caseData.bill_to === "aggregator";
+  const billToAggregator = billTo === "aggregator";
 
   const buyerGstin = billToAggregator
     ? caseData.aggregator?.gst_number ?? null
@@ -221,6 +228,10 @@ export async function createCaseInvoiceStatement(
     throw new CaseInvoicingError("An invoice already exists for this case.", 409);
   }
 
+  if (caseData.aggregator_id && (await casesOnCombinedInvoices(supabase, caseData.aggregator_id)).has(caseData.id)) {
+    throw new CaseInvoicingError(ON_COMBINED_INVOICE, 409);
+  }
+
   const {
     buyerGstin, isInterstate, placeOfSupply, subtotal, gstRate, gstAmount,
     cgst, sgst, igst, total, periodStart, periodEnd, description, billingMode,
@@ -267,6 +278,10 @@ export async function createCaseInvoiceStatement(
     .select("id")
     .single();
 
+  // Two requests at once: the database allows only one live case invoice.
+  if (error?.code === "23505") {
+    throw new CaseInvoicingError("An invoice already exists for this case.", 409);
+  }
   if (error || !statement) {
     throw new CaseInvoicingError(`Failed to create case invoice: ${error?.message}`, 500);
   }

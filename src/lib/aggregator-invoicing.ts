@@ -82,7 +82,17 @@ export async function generateConsolidatedInvoice({
 
   const { data: found } = await caseQuery;
   // A case sold as prepaid under a billing profile is invoiced on its own.
-  const cases = (found ?? []).filter((c) => !(c.billing_profile_id && c.payment_timing === "prepaid"));
+  const { data: ownInvoices, error: ownError } = await supabase
+    .from("billing_statements")
+    .select("case_id")
+    .eq("statement_type", "vo_case")
+    .is("voided_at", null)
+    .in("case_id", (found ?? []).map((c) => c.id));
+  if (ownError) return { error: `Could not check case invoices: ${ownError.message}`, status: 500 };
+  const invoicedAlone = new Set((ownInvoices ?? []).map((s) => s.case_id));
+  const cases = (found ?? []).filter(
+    (c) => !(c.billing_profile_id && c.payment_timing === "prepaid") && !invoicedAlone.has(c.id),
+  );
 
   if (!cases || cases.length === 0) {
     return {

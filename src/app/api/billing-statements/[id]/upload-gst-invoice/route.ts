@@ -1,3 +1,4 @@
+import { caseDueDays, dueDateAfter } from "@/lib/case-due-days";
 import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
@@ -715,7 +716,6 @@ export async function POST(
     const emailLinkUrl = rzpLinkUrl ?? statement.razorpay_payment_link_url ?? null;
 
     const nowIso = new Date().toISOString();
-    const nowYmd = nowIso.slice(0, 10);
 
     // ── Persist Razorpay link + due date ─────────────────────────────────────
     // Resetting the ladder alongside due_date is load-bearing, not tidiness:
@@ -729,7 +729,8 @@ export async function POST(
       ...(rzpLinkId && rzpLinkUrl
         ? { razorpay_payment_link_id: rzpLinkId, razorpay_payment_link_url: rzpLinkUrl }
         : {}),
-      due_date: nowYmd,
+      // Due today, unless the case's billing profile agreed some days.
+      due_date: dueDateAfter((await caseDueDays(adminSupabase, statement.case?.id)) ?? 0),
       reminder_count: 0,
       last_reminder_sent_at: null,
     }).eq("id", id);

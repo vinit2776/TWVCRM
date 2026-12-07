@@ -224,7 +224,6 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
     load();
   }, [load]);
 
-  const eligible = caseInfo && caseBillingOf(caseInfo).paysUpfront;
   const needsBillTo = caseInfo?.case_source === "aggregator" && !caseInfo.bill_to;
 
   // Mirrors the billingMode resolution in src/lib/case-invoicing.ts — aggregator-
@@ -502,15 +501,6 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
     );
   }
 
-  if (!eligible) {
-    return (
-      <Card>
-        <CardContent className="py-8 text-sm text-muted-foreground text-center">
-          This case is billed via the aggregator&apos;s consolidated monthly invoice, not individually.
-        </CardContent>
-      </Card>
-    );
-  }
 
   return (
     <div className="space-y-4">
