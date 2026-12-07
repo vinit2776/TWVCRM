@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { invoiceGateDecision, NO_INVOICE_NUMBER } from "@/lib/agreement-signing-gate";
 
-const base = { signatureStarted: false, postpaid: false, liveNumber: "TWV-BS-0091", quotedNumber: "TWV-BS-0091", redraws: false };
+const base = { signatureStarted: false, combined: false, liveNumber: "TWV-BS-0091", quotedNumber: "TWV-BS-0091", redraws: false };
 
 describe("invoiceGateDecision", () => {
   it("lets an agreement quoting the live invoice be signed", () => {
@@ -21,8 +21,8 @@ describe("invoiceGateDecision", () => {
   it("does not force an agreement prepared before this rule to be redone", () => {
     expect(invoiceGateDecision({ ...base, quotedNumber: undefined })).toBeNull();
   });
-  it("leaves out postpaid cases, and anything one side has already signed", () => {
-    expect(invoiceGateDecision({ ...base, postpaid: true, liveNumber: null })).toBeNull();
+  it("leaves out cases on a combined invoice, and anything one side has already signed", () => {
+    expect(invoiceGateDecision({ ...base, combined: true, liveNumber: null })).toBeNull();
     expect(invoiceGateDecision({ ...base, signatureStarted: true, quotedNumber: "OLD" })).toBeNull();
   });
 });

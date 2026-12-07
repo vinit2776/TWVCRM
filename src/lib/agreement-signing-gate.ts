@@ -1,4 +1,4 @@
-import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
+import { casesOnCombinedInvoices } from "@/lib/case-combined-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { companyStamped, customerSigned, type SignatureFacts } from "@/lib/agreement-signature-state";
@@ -7,8 +7,9 @@ import { companyStamped, customerSigned, type SignatureFacts } from "@/lib/agree
  * A Leave & License is not signed until its case has an invoice number, and the
  * agreement being signed quotes that number.
  *
- * Postpaid partner cases are left out until they get a per-case invoice;
- * requiring one now would stop all their signing.
+ * Postpaid partner cases included, now that each can have its own invoice. A
+ * case already billed on a combined partner invoice is left out, since it can't
+ * have one.
  */
 export const NO_INVOICE_NUMBER =
   "This case has no invoice number yet. Raise the case invoice (for GST Direct, upload the GST invoice) before signing.";
@@ -16,15 +17,16 @@ export const NO_INVOICE_NUMBER =
 export function invoiceGateDecision(input: {
   /** One side has already signed, which fixes what the agreement says. */
   signatureStarted: boolean;
-  postpaid: boolean;
+  /** Billed on a combined partner invoice, so there is no case invoice to quote. */
+  combined: boolean;
   liveNumber: string | null;
   /** What the agreement quotes. Undefined for agreements prepared before this was recorded. */
   quotedNumber: string | null | undefined;
   /** The action draws the PDF again with the live number. */
   redraws: boolean;
 }): string | null {
-  const { signatureStarted, postpaid, liveNumber, quotedNumber, redraws } = input;
-  if (postpaid || signatureStarted) return null;
+  const { signatureStarted, combined, liveNumber, quotedNumber, redraws } = input;
+  if (combined || signatureStarted) return null;
   if (!liveNumber) return NO_INVOICE_NUMBER;
   if (redraws || quotedNumber === undefined || quotedNumber === liveNumber) return null;
   return quotedNumber
@@ -32,14 +34,10 @@ export function invoiceGateDecision(input: {
     : `This agreement was prepared before invoice ${liveNumber} existed. Regenerate the agreement.`;
 }
 
-async function isPostpaidCase(db: SupabaseClient, caseId: string): Promise<boolean> {
-  const { data, error } = await db
-    .from("cases")
-    .select(CASE_BILLING_SELECT)
-    .eq("id", caseId)
-    .maybeSingle();
+async function isOnCombinedInvoice(db: SupabaseClient, caseId: string): Promise<boolean> {
+  const { data, error } = await db.from("cases").select("aggregator_id").eq("id", caseId).maybeSingle();
   if (error) throw new Error(`Could not read the case: ${error.message}`);
-  return !!data && caseBillingOf(data as unknown as CaseBillingRow).postpaid;
+  return !!data?.aggregator_id && (await casesOnCombinedInvoices(db, data.aggregator_id)).has(caseId);
 }
 
 type GatedAgreement = SignatureFacts & { variables?: unknown };
@@ -52,11 +50,11 @@ export async function agreementInvoiceGate(
   options: { redraws?: boolean } = {},
 ): Promise<string | null> {
   if (companyStamped(agreement) || customerSigned(agreement)) return null;
-  if (await isPostpaidCase(db, caseId)) return null;
+  if (await isOnCombinedInvoice(db, caseId)) return null;
   const { invoice_ref_number: liveNumber } = await loadInvoiceFields(db, caseId);
   return invoiceGateDecision({
     signatureStarted: false,
-    postpaid: false,
+    combined: false,
     liveNumber,
     quotedNumber: (agreement.variables as { invoice_ref_number?: string | null } | null)?.invoice_ref_number,
     redraws: !!options.redraws,

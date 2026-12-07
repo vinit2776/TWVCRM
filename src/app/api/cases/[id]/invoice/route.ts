@@ -1,4 +1,3 @@
-import { caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -6,9 +5,6 @@ import { computeCaseInvoice, createCaseInvoiceStatement, CaseInvoicingError } fr
 
 
 const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
-
-const INELIGIBLE_MESSAGE =
-  "Only prepaid-aggregator and direct-client cases can be invoiced individually. Postpaid aggregators are billed via the consolidated monthly invoice.";
 
 const CASE_INVOICE_SELECT =
   "id, rate, start_date, tenure_months, tenure_extra_days, case_source, aggregator_id, billing_profile_id, payment_timing, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
@@ -67,10 +63,6 @@ export async function GET(
   }
 
   const aggregator = caseRow.aggregator as unknown as CaseAggregator | null;
-  if (!caseBillingOf(caseRow as unknown as CaseBillingRow).paysUpfront) {
-    return NextResponse.json({ error: INELIGIBLE_MESSAGE }, { status: 400 });
-  }
-
   const { data: existing } = await adminSupabase
     .from("billing_statements")
     .select("id")
@@ -197,14 +189,6 @@ export async function POST(
   }
 
   const aggregator = caseRow.aggregator as unknown as CaseAggregator | null;
-
-  const eligible = caseBillingOf(caseRow as unknown as CaseBillingRow).paysUpfront;
-  if (!eligible) {
-    return NextResponse.json(
-      { error: INELIGIBLE_MESSAGE },
-      { status: 400 }
-    );
-  }
 
   try {
     const result = await createCaseInvoiceStatement(adminSupabase, {
