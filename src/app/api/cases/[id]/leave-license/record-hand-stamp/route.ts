@@ -1,3 +1,4 @@
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
@@ -37,7 +38,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, stamp_reference, company_stamped_at, leegality_status, leegality_document_id")
+    .select("id, status, stamp_reference, company_stamped_at, customer_signed_at, leegality_status, leegality_document_id, variables")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -59,6 +60,8 @@ export async function POST(
   if (agreement.status !== "executed") {
     const unpaid = await checkVoExecutionPaymentGate(supabase, caseId);
     if (unpaid) return NextResponse.json({ error: unpaid }, { status: 400 });
+    const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
+    if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
   }
 
   const { data: updated, error: updateError } = await supabase

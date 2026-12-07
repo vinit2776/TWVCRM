@@ -1,3 +1,4 @@
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
@@ -66,7 +67,7 @@ export async function POST(
   // Verify the agreement exists and belongs to this case
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, case_id, stamp_reference, company_stamped_at, customer_signed_at, leegality_status, signed_document_id, generated_document_id")
+    .select("id, status, case_id, stamp_reference, company_stamped_at, customer_signed_at, leegality_status, signed_document_id, generated_document_id, variables")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -106,6 +107,9 @@ export async function POST(
     if (gateError) {
       return NextResponse.json({ error: gateError }, { status: 400 });
     }
+    // An executed agreement being re-papered is only warned about, never blocked.
+    const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
+    if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
   }
 
   const adminSupabase = await createAdminClient();
