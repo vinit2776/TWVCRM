@@ -1,9 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { buildLedger, soaRange, type SoaStatementInput } from "@/lib/statement-of-account";
 import { STATEMENT_COLUMNS, loadSoaPayments, mapStatements, type SoaResult } from "@/lib/statement-of-account-server";
+import { VO_STATEMENT_OR, VO_STATEMENT_TYPES } from "@/lib/vo-adhoc-statements";
 import { billedPartyForStatement, type BilledPartyCase } from "@/lib/vo-billed-party";
 
-const VO_TYPES = ["vo_case", "vo_renewal", "vo_aggregator_consolidated"];
+const VO_TYPES = VO_STATEMENT_TYPES;
 const CASE_COLUMNS =
   `id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number,
    client_address, client_city, client_state, client_pincode, aggregator_id, bill_to,
@@ -41,7 +42,7 @@ async function statementsForCases(admin: SupabaseClient, caseIds: string[]): Pro
       .from("billing_statements")
       .select(`${STATEMENT_COLUMNS}, case_id, aggregator_id, buyer_gstin`)
       .in("case_id", ids)
-      .in("statement_type", VO_TYPES)
+      .or(VO_STATEMENT_OR)
       .not("status", "in", "(draft,voided,discarded)")
       .is("voided_at", null);
     if (error) throw new Error(error.message);

@@ -1,8 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { balanceDue, totalPaid } from "@/lib/settlement";
+import { VO_STATEMENT_OR, adhocFollowupOff, isFoldedAdhoc } from "@/lib/vo-adhoc-statements";
 import { billedPartyForStatement, type BilledParty, type BilledPartyCase } from "@/lib/vo-billed-party";
 
-const VO_TYPES = ["vo_case", "vo_renewal", "vo_aggregator_consolidated"];
 const PAGE = 1000;
 
 export interface VoReceivableRow {
@@ -18,6 +18,8 @@ export interface VoReceivableRow {
   emailed_at: string | null;
   tally_delivered_at: string | null;
   created_at: string;
+  /** A case ad-hoc invoice already chased today: exempt from backlog sign-off. */
+  folded_adhoc: boolean;
   case_id: string | null;
   case_number: string | null;
   client_name: string | null;
@@ -37,7 +39,8 @@ export async function loadVoReceivableRows(supabase: SupabaseClient): Promise<Vo
       .select(
         `id, statement_number, statement_type, due_date, total_amount, payment_status, status,
          held_at, proforma_sent_at, emailed_at, tally_delivered_at, created_at, buyer_gstin,
-         case_id, aggregator_id,
+         created_via, case_id, aggregator_id,
+         invoice:proforma_invoices!billing_statements_invoice_id_fkey(followup_enabled),
          aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number),
          case:cases!billing_statements_case_id_fkey(
            id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number,
@@ -46,7 +49,7 @@ export async function loadVoReceivableRows(supabase: SupabaseClient): Promise<Vo
          ),
          payments:billing_payments(amount, tds_amount)`
       )
-      .in("statement_type", VO_TYPES)
+      .or(VO_STATEMENT_OR)
       .in("status", ["finalized", "exported"])
       .in("payment_status", ["unpaid", "partially_paid"])
       .is("voided_at", null)
@@ -62,6 +65,8 @@ export async function loadVoReceivableRows(supabase: SupabaseClient): Promise<Vo
       const total = Number(r.total_amount ?? 0);
       const balance = balanceDue(total, totalPaid(r.payments as { amount: number; tds_amount: number }[]));
       if (balance <= 0) continue;
+      const probe = { statement_type: r.statement_type as string, created_via: (r.created_via as string | null) ?? null, case_id: (r.case_id as string | null) ?? null };
+      if (adhocFollowupOff(probe, (r.invoice ?? null) as { followup_enabled?: boolean | null } | null)) continue;
       out.push({
         id: r.id as string,
         statement_number: (r.statement_number as string | null) ?? null,
@@ -75,6 +80,7 @@ export async function loadVoReceivableRows(supabase: SupabaseClient): Promise<Vo
         emailed_at: (r.emailed_at as string | null) ?? null,
         tally_delivered_at: (r.tally_delivered_at as string | null) ?? null,
         created_at: r.created_at as string,
+        folded_adhoc: isFoldedAdhoc(probe),
         case_id: (r.case_id as string | null) ?? null,
         case_number: c?.case_number ?? null,
         client_name: c ? c.client_company_name || c.client_name : null,
