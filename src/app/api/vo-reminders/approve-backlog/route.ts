@@ -24,7 +24,7 @@ export async function POST(req: Request) {
 
   const ids = ctx.rows
     .filter((r) => r.party.key === parsed.data.partyKey && r.delivered && !r.on_hold && r.balance_due > 0
-      && r.created_at < (ctx.goLiveAt as string) && !r.reminder_enrolled_at)
+      && !r.backlog_exempt && r.created_at < (ctx.goLiveAt as string) && !r.reminder_enrolled_at)
     .map((r) => r.id);
   if (ids.length === 0) return NextResponse.json({ error: "No unsigned older invoices for this party" }, { status: 404 });
 

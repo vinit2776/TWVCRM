@@ -101,4 +101,14 @@ describe("buildVoReminderEmail", () => {
     expect(e.html).not.toContain("javascript:");
     expect(e.html).toContain('href="https://pay.example/x"');
   });
+  it("an ad-hoc case invoice older than go-live is not backlog: it is already chased today", () => {
+    const old = row({ id: "1", statement_type: "usage", created_at: "2026-10-01T00:00:00Z", backlog_exempt: true });
+    expect(plan([old])[0]).toMatchObject({ decision: "send", willSend: true });
+    const notExempt = row({ id: "2", created_at: "2026-10-01T00:00:00Z" });
+    expect(plan([notExempt])[0].decision).toBe("held");
+  });
+  it("an exempt ad-hoc invoice does not release a held VO invoice of the same party", () => {
+    const rows = [row({ id: "1", statement_type: "usage", created_at: "2026-10-01T00:00:00Z", backlog_exempt: true }), row({ id: "2", created_at: "2026-10-01T00:00:00Z" })];
+    expect(plan(rows)[0].decision).toBe("held");
+  });
 });

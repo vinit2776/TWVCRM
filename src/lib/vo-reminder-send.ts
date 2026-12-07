@@ -120,6 +120,7 @@ export function toReminderRow(r: VoReceivableRow, s: StatementState | undefined)
     delivered: hasReachedCustomer(r), on_hold: !!r.held_at,
     reminder_count: s?.reminder_count ?? 0, last_reminder_sent_at: s?.last_reminder_sent_at ?? null,
     reminder_enrolled_at: s?.reminder_enrolled_at ?? null,
+    backlog_exempt: r.folded_adhoc,
     case_number: r.case_number, client_name: r.client_name,
     party: { key: r.party.key, name: r.party.name, heldReason: r.party.heldReason },
   };
@@ -177,12 +178,17 @@ export async function loadVoReminderContext(admin: SupabaseClient, now: Date, op
   return { mode, goLiveAt, today, now, plans, rows, contact, state };
 }
 
+/** The stored mode alone; a missing row or read failure counts as off. */
+export async function readVoRemindersMode(admin: SupabaseClient): Promise<VoReminderMode> {
+  const { data } = await admin.from("app_settings").select("key, value").in("key", [VO_REMINDERS_MODE_SETTING]);
+  return parseVoReminderMode(((data ?? []) as { value: string | null }[])[0]?.value ?? null);
+}
+
 export async function runVoReminders(admin: SupabaseClient, opts: RunOptions): Promise<RunReport> {
   const now = opts.now ?? new Date();
   const today = new Date(now.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10);
   // Read the mode alone first: off must not touch receivables at all.
-  const { data: modeRow } = await admin.from("app_settings").select("key, value").in("key", [VO_REMINDERS_MODE_SETTING]);
-  let mode = parseVoReminderMode(((modeRow ?? []) as { value: string | null }[])[0]?.value ?? null);
+  let mode = await readVoRemindersMode(admin);
   if (opts.forceDry && mode === "live") mode = "dry_run";
   if (mode === "off") return { mode, today, parties: [], deferred: 0, digestSent: false };
 
