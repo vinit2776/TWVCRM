@@ -25,6 +25,7 @@ import { dispatchProforma } from "@/lib/send-proforma";
 import { logAudit } from "@/lib/audit";
 import { caseDisplayName } from "@/lib/case-workflow";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 
 interface CaseForInvoicing {
   id: string;
@@ -267,6 +268,7 @@ export async function createCaseInvoiceStatement(
   }
 
   await advanceCaseStage(supabase, caseData.id, "invoiced");
+  await refreshAgreementInvoiceRef(supabase, caseData.id);
 
   const handoff = await handleStatementFinalized(supabase, statement.id, billingMode, "case_invoice_request");
 

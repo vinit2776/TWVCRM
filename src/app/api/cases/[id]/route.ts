@@ -1,3 +1,4 @@
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { updateCaseSchema } from "@/lib/validations";
@@ -242,6 +243,10 @@ export async function PATCH(
         );
       }
     }
+  }
+
+  if (result.data.agreement_fee_display !== undefined) {
+    await refreshAgreementInvoiceRef(await createAdminClient(), id);
   }
 
   // An address change never rebuilds an agreement by itself. The stored

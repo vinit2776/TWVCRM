@@ -1,3 +1,4 @@
+import { loadInvoiceFields } from "@/lib/case-invoice-ref";
 import { KYC_DOCUMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { LL_MARK_EXECUTED_REFUSAL, isHalfSigned } from "@/lib/agreement-signature-state";
@@ -201,6 +202,9 @@ export async function POST(
     previousAgreement?.variables as Record<string, unknown> | null,
   );
 
+  // Read after the carry-over so a previous agreement can't supply them.
+  Object.assign(variables, await loadInvoiceFields(supabase, caseId));
+
   // Generate PDF
   // The case's approved special clause (if any) prints in every agreement generated for it.
   (variables as { special_clause_text?: string | null }).special_clause_text =
@@ -368,6 +372,9 @@ export async function PUT(
   if (!KYC_DOCUMENTS[String((mergedVars as Record<string, unknown>).client_entity_type)]) {
     return NextResponse.json({ error: ENTITY_TYPE_NEEDED }, { status: 400 });
   }
+
+  // Server-owned: whatever the request sent for these is overwritten.
+  Object.assign(mergedVars, await loadInvoiceFields(supabase, caseId));
 
   // Regenerate PDF
   const pdfDoc = generateLeaveLicensePdf(mergedVars as never);

@@ -777,6 +777,8 @@ const caseFieldsSchema = z.object({
   tenure_months: z.number({ error: "Choose the term" }).int().positive("Choose the term"),
   // Extra days on top of whole months (11 months 29 days).
   tenure_extra_days: z.number().int().min(0).max(30).optional(),
+  // How the agreement shows the licence fee; unset means the amount.
+  agreement_fee_display: z.enum(["amount", "invoice"]).optional(),
   start_date: z.string().optional(),
   // Agreed increase applied to the license fee on renewal. Rendered into the
   // agreement's renewal clause and applied by renewalRate(); 0 renews flat.

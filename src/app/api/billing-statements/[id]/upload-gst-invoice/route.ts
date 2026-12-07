@@ -1,3 +1,4 @@
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -594,6 +595,9 @@ export async function POST(
       { status: 500 },
     );
   }
+
+  // A Leave & License draft that quotes the invoice number now has one to quote.
+  if (statement.case?.id) await refreshAgreementInvoiceRef(adminClient, statement.case.id);
 
   // ── Also mirror the GST invoice number onto the linked ad-hoc invoice ─────
   // (proforma_invoices) so it shows on the lead page. The mirror above only
