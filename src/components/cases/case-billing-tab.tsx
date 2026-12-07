@@ -1,5 +1,6 @@
 "use client";
 
+import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
 import { caseBillingOf } from "@/lib/case-billing";
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -504,6 +505,8 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
 
   return (
     <div className="space-y-4">
+      {/* Partner cases only: direct customers' invoices carry no attachments. */}
+      {caseInfo?.case_source === "aggregator" && <InvoiceReferenceDocs caseId={caseId} />}
       {caseInfo?.case_source === "direct" && (
         <Card>
           <CardContent className="py-4 space-y-2">

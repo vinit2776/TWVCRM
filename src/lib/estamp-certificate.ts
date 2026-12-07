@@ -39,6 +39,7 @@ export async function prependCertificate(agreement: Uint8Array, certificate: Uin
   const out = await PDFDocument.create();
   if (kind === "pdf") {
     const source = await PDFDocument.load(certificate);
+    if (source.getPageCount() === 0) throw new Error("The e-stamp certificate has no readable page.");
     for (const page of await out.copyPages(source, source.getPageIndices())) out.addPage(page);
   } else {
     const image = kind === "png" ? await out.embedPng(certificate) : await out.embedJpg(certificate);
