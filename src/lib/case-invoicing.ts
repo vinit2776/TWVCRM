@@ -53,6 +53,8 @@ interface CaseForInvoicing {
     gst_number: string | null;
     same_state_as_twv: boolean | null;
     billing_mode?: "proforma_first" | "gst_direct" | null;
+    /** Needed for cases with no profile: a postpaid partner is billed itself. */
+    billing_method?: string | null;
   } | null;
 }
 

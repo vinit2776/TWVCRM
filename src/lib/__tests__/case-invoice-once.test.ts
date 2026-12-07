@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { casesOnCombinedInvoices } from "@/lib/case-combined-billing";
 import { computeCaseInvoice } from "@/lib/case-invoicing";
@@ -43,5 +45,14 @@ describe("dueDateAfter", () => {
   it("counts days from now", () => {
     expect(dueDateAfter(15, new Date("2027-01-01T10:00:00Z"))).toBe("2027-01-16");
     expect(dueDateAfter(0, new Date("2027-01-01T10:00:00Z"))).toBe("2027-01-01");
+  });
+});
+
+// The route builds the aggregator object by hand; losing a field there once
+// made every older postpaid case ask who to bill.
+describe("the invoice route", () => {
+  it("passes the partner's payment method in both places it builds the case", () => {
+    const src = readFileSync(join(process.cwd(), "src/app/api/cases/[id]/invoice/route.ts"), "utf8");
+    expect(src.match(/billing_method: aggregator\.billing_method/g)).toHaveLength(2);
   });
 });
