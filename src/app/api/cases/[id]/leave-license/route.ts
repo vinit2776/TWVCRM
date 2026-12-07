@@ -1,3 +1,4 @@
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { applyExecutionDate } from "@/lib/agreement-dates";
 import { executedInvoiceWarning } from "@/lib/agreement-signing-gate";
 import { loadInvoiceFields } from "@/lib/case-invoice-ref";
@@ -10,7 +11,6 @@ import { logAudit } from "@/lib/audit";
 import { previousAgreementDocumentId } from "@/lib/agreement-reset";
 import {
   mergeLeaveLicenseVariables,
-  generateLeaveLicensePdf,
 } from "@/lib/leave-license-generator";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { carryOverLeaveLicenseVariables } from "@/lib/leave-license-carry-over";
@@ -228,11 +228,9 @@ export async function POST(
   (variables as { special_clause_text?: string | null }).special_clause_text =
     caseData.special_clause_status === "approved" ? caseData.special_clause_text : null;
 
-  const pdfDoc = generateLeaveLicensePdf(variables);
-  const pdfBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
-
   // Upload to storage (admin client for bucket RLS bypass)
   const adminSupabase = await createAdminClient();
+  const pdfBuffer = await renderLeaveLicensePdf(adminSupabase, variables);
   const storagePath = `case-agreements/${caseId}/${Date.now()}-leave-license.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage
@@ -383,6 +381,8 @@ export async function PUT(
   // Set only through print-settings, which checks them.
   mergedVars.stamp_issue_date = existingVars.stamp_issue_date ?? null;
   mergedVars.execution_date = existingVars.execution_date ?? null;
+  mergedVars.estamp_certificate_document_id = existingVars.estamp_certificate_document_id ?? null;
+  mergedVars.estamp_certificate_number = existingVars.estamp_certificate_number ?? null;
   applyExecutionDate(mergedVars);
 
   // Keep the stored copy in step with the case's approved clause, so saving an edit
@@ -403,10 +403,8 @@ export async function PUT(
   Object.assign(mergedVars, await loadInvoiceFields(supabase, caseId));
 
   // Regenerate PDF
-  const pdfDoc = generateLeaveLicensePdf(mergedVars as never);
-  const pdfBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
-
   const adminSupabase = await createAdminClient();
+  const pdfBuffer = await renderLeaveLicensePdf(adminSupabase, mergedVars);
   const storagePath = `case-agreements/${caseId}/${Date.now()}-leave-license.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage

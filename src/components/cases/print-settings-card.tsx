@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { EstampCertificateUpload } from "@/components/cases/estamp-certificate-upload";
 import {
   PRINT_FORMATS, PRINT_FORMAT_LABELS, checkAgreementDates, needsStampDate, todayInIndia, type PrintFormat,
 } from "@/lib/agreement-dates";
@@ -23,6 +24,8 @@ interface Props {
   startDate?: string | null;
   savedPaperSize?: string | null;
   savedStartMm?: number | null;
+  certificateDocumentId?: string | null;
+  certificateNumber?: string | null;
   /** Signed or out for e-signing: shown, not editable. */
   locked: boolean;
   onSaved: () => void;
@@ -130,6 +133,20 @@ export function PrintSettingsCard(props: Props) {
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           Save printing and dates
         </Button>
+      )}
+      {/* Offered once e-stamp is saved: the upload is refused until then. */}
+      {format === "estamp" && props.savedFormat === "estamp" && (
+        <EstampCertificateUpload
+          caseId={caseId}
+          agreementId={agreementId}
+          documentId={props.certificateDocumentId ?? null}
+          certificateNumber={props.certificateNumber ?? null}
+          locked={locked}
+          onSaved={onSaved}
+        />
+      )}
+      {format === "estamp" && props.savedFormat !== "estamp" && (
+        <p className="mt-2 text-xs text-muted-foreground">Save printing and dates, then upload the certificate here.</p>
       )}
     </div>
   );
