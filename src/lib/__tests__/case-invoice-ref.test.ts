@@ -64,7 +64,7 @@ describe("the fee on the agreement", () => {
 // The columns as the database has them. A query naming any other fails there,
 // which is how a wrong sort column reached a pull request unnoticed.
 const COLUMNS: Record<string, string[]> = {
-  cases: ["id", "case_source", "billing_mode", "agreement_fee_display", "agreement_print_format", "metadata", "aggregator"],
+  cases: ["id", "case_source", "aggregator_id", "billing_profile_id", "payment_timing", "bill_to", "billing_mode", "agreement_fee_display", "agreement_print_format", "metadata", "aggregator"],
   billing_statements: ["id", "case_id", "statement_type", "statement_number", "finalized_at", "created_at", "voided_at"],
   gst_invoice_uploads: ["id", "billing_statement_id", "uploaded_at", "tally_invoice_number", "invoice_date", "superseded_by"],
 };

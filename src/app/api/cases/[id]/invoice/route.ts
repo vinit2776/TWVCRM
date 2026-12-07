@@ -1,3 +1,4 @@
+import { caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -10,7 +11,7 @@ const INELIGIBLE_MESSAGE =
   "Only prepaid-aggregator and direct-client cases can be invoiced individually. Postpaid aggregators are billed via the consolidated monthly invoice.";
 
 const CASE_INVOICE_SELECT =
-  "id, rate, start_date, tenure_months, tenure_extra_days, case_source, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
+  "id, rate, start_date, tenure_months, tenure_extra_days, case_source, aggregator_id, billing_profile_id, payment_timing, bill_to, billing_mode, client_gst_number, client_name, client_company_name, client_email, aggregator:aggregators!cases_aggregator_id_fkey(name, gst_number, same_state_as_twv, billing_method, billing_mode, primary_email)";
 
 interface CaseAggregator {
   name: string | null;
@@ -66,7 +67,7 @@ export async function GET(
   }
 
   const aggregator = caseRow.aggregator as unknown as CaseAggregator | null;
-  if (!(caseRow.case_source === "direct" || aggregator?.billing_method === "prepaid")) {
+  if (!caseBillingOf(caseRow as unknown as CaseBillingRow).paysUpfront) {
     return NextResponse.json({ error: INELIGIBLE_MESSAGE }, { status: 400 });
   }
 
@@ -92,6 +93,9 @@ export async function GET(
       case_source: caseRow.case_source,
       bill_to: caseRow.bill_to,
       billing_mode: caseRow.billing_mode,
+      aggregator_id: caseRow.aggregator_id,
+      billing_profile_id: caseRow.billing_profile_id,
+      payment_timing: caseRow.payment_timing,
       client_gst_number: caseRow.client_gst_number,
       client_name: caseRow.client_name,
       client_company_name: caseRow.client_company_name,
@@ -194,7 +198,7 @@ export async function POST(
 
   const aggregator = caseRow.aggregator as unknown as CaseAggregator | null;
 
-  const eligible = caseRow.case_source === "direct" || aggregator?.billing_method === "prepaid";
+  const eligible = caseBillingOf(caseRow as unknown as CaseBillingRow).paysUpfront;
   if (!eligible) {
     return NextResponse.json(
       { error: INELIGIBLE_MESSAGE },
@@ -212,6 +216,9 @@ export async function POST(
       case_source: caseRow.case_source,
       bill_to: caseRow.bill_to,
       billing_mode: caseRow.billing_mode,
+      aggregator_id: caseRow.aggregator_id,
+      billing_profile_id: caseRow.billing_profile_id,
+      payment_timing: caseRow.payment_timing,
       client_gst_number: caseRow.client_gst_number,
       client_name: caseRow.client_name,
       client_company_name: caseRow.client_company_name,

@@ -1,3 +1,4 @@
+import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { buildActivationView, type ActivationStatement } from "@/lib/case-activation";
@@ -18,7 +19,7 @@ export async function GET(
   const [caseRes, docsRes, checksRes, agreementRes, statementsRes, termPaid] = await Promise.all([
     supabase
       .from("cases")
-      .select("status, aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+      .select(`status, ${CASE_BILLING_SELECT}`)
       .eq("id", id)
       .single(),
     supabase.from("case_documents").select("label, is_required, status").eq("case_id", id),
@@ -50,14 +51,14 @@ export async function GET(
     return NextResponse.json({ error: failed.message }, { status: 500 });
   }
 
-  const aggregator = caseRes.data.aggregator as unknown as { billing_method?: string | null } | null;
+  const billing = caseBillingOf(caseRes.data as unknown as CaseBillingRow);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
   return NextResponse.json({
     data: buildActivationView({
-      status: caseRes.data.status,
-      aggregatorId: caseRes.data.aggregator_id,
-      billingMethod: aggregator?.billing_method ?? null,
+      status: (caseRes.data as unknown as { status: string }).status,
+      aggregatorId: (caseRes.data as unknown as CaseBillingRow).aggregator_id ?? null,
+      billingMethod: billing.timing,
       documents: docsRes.data ?? [],
       checks: checksRes.data ?? [],
       agreementStatus: agreementRes.data?.[0]?.status ?? null,

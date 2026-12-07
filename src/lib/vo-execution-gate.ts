@@ -1,3 +1,4 @@
+import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /**
@@ -32,12 +33,13 @@ export function casePaysUpfront(aggregatorId: string | null | undefined, billing
 export async function caseAwaitingPayment(supabase: SupabaseClient, caseId: string): Promise<boolean> {
   const { data: caseRow } = await supabase
     .from("cases")
-    .select("aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+    .select(CASE_BILLING_SELECT)
     .eq("id", caseId)
     .single();
 
   const aggregator = caseRow?.aggregator as unknown as { billing_method?: string } | null;
-  if (!casePaysUpfront(caseRow?.aggregator_id, aggregator?.billing_method)) return false;
+  const row = (caseRow ?? {}) as unknown as CaseBillingRow;
+  if (!casePaysUpfront(row.aggregator_id, caseBillingOf(row).timing)) return false;
 
   return !(await caseTermIsPaid(supabase, caseId));
 }

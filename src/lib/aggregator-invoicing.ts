@@ -72,7 +72,7 @@ export async function generateConsolidatedInvoice({
   // all" behavior, still used by the monthly cron).
   let caseQuery = supabase
     .from("cases")
-    .select("id, case_number, client_name, client_company_name, purpose, rate, tenure_months, start_date, activated_at, status")
+    .select("id, case_number, client_name, client_company_name, purpose, rate, tenure_months, start_date, activated_at, status, billing_profile_id, payment_timing")
     .eq("aggregator_id", aggregatorId)
     .in("status", ["active", "renewal_due", "invoiced", "executed"]);
 
@@ -80,7 +80,9 @@ export async function generateConsolidatedInvoice({
     caseQuery = caseQuery.in("id", caseIds);
   }
 
-  const { data: cases } = await caseQuery;
+  const { data: found } = await caseQuery;
+  // A case sold as prepaid under a billing profile is invoiced on its own.
+  const cases = (found ?? []).filter((c) => !(c.billing_profile_id && c.payment_timing === "prepaid"));
 
   if (!cases || cases.length === 0) {
     return {

@@ -14,6 +14,7 @@ const SEND_ROLES = ["admin", "manager", "sales_rep"];
 const CASE_SELECT =
   "id, case_number, client_name, client_company_name, client_email, client_phone, " +
   "aggregator_id, bill_to, " +
+  "billing_profile_id, payment_timing, " +
   "aggregator:aggregators!cases_aggregator_id_fkey(name, billing_method, primary_email, primary_phone), " +
   "location:locations!cases_location_id_fkey(name)";
 

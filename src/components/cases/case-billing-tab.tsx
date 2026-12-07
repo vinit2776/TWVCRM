@@ -1,5 +1,6 @@
 "use client";
 
+import { caseBillingOf } from "@/lib/case-billing";
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -223,14 +224,12 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
     load();
   }, [load]);
 
-  const eligible = caseInfo && (caseInfo.case_source === "direct" || caseInfo.aggregator?.billing_method === "prepaid");
+  const eligible = caseInfo && caseBillingOf(caseInfo).paysUpfront;
   const needsBillTo = caseInfo?.case_source === "aggregator" && !caseInfo.bill_to;
 
   // Mirrors the billingMode resolution in src/lib/case-invoicing.ts — aggregator-
   // sourced cases honor the aggregator's choice, direct-client cases carry their own.
-  const resolvedBillingMode: "proforma_first" | "gst_direct" = caseInfo?.case_source === "aggregator"
-    ? (caseInfo.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct")
-    : (caseInfo?.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first");
+  const resolvedBillingMode: "proforma_first" | "gst_direct" = caseInfo ? caseBillingOf(caseInfo).invoiceType : "proforma_first";
 
   const billToAggregator = caseInfo?.case_source === "aggregator" && caseInfo.bill_to === "aggregator";
   const primaryEmail = billToAggregator ? caseInfo?.aggregator?.primary_email ?? null : caseInfo?.client_email ?? null;

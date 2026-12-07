@@ -16,6 +16,7 @@
  * drag a live case backwards. Corrections are the job of the admin-only
  * "Change Status" override, which validates against CASE_STATUS_TRANSITIONS.
  */
+import { CASE_BILLING_SELECT, caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getTimestampField } from "@/lib/case-workflow";
 
@@ -99,14 +100,13 @@ export async function advanceCaseOnAgreementExecuted(
   try {
     const { data: caseRow } = await supabase
       .from("cases")
-      .select("aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+      .select(CASE_BILLING_SELECT)
       .eq("id", caseId)
       .maybeSingle();
 
     if (!caseRow) return;
 
-    const aggregator = caseRow.aggregator as unknown as { billing_method?: string } | null;
-    const isPostpaid = !!caseRow.aggregator_id && aggregator?.billing_method === "postpaid";
+    const isPostpaid = caseBillingOf(caseRow as unknown as CaseBillingRow).postpaid;
 
     if (!isPostpaid) {
       const { data: statement } = await supabase
