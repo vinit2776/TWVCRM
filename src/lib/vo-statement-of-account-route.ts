@@ -33,6 +33,10 @@ export async function serveVoStatementOfAccount(
 
   try {
     const result = await load(fy);
+    // The same figures for the on-screen statement.
+    if (req.nextUrl.searchParams.get("format") === "json") {
+      return NextResponse.json({ ledger: result.ledger, party: result.party });
+    }
     const pdf = buildStatementOfAccountPdf(result);
     void logAudit(createAdminClient(), {
       entityType: entity.type,

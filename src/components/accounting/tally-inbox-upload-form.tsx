@@ -11,6 +11,7 @@
  * server-side (the source of truth). Don't trust the client.
  */
 
+import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Upload, Loader2, AlertCircle, Sparkles, Eye } from "lucide-react";
@@ -493,6 +494,10 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 count={row.supporting_documents_count}
                 triggerClassName="flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
               />
+            )}
+            {/* Attach before uploading: the upload is what merges them in. */}
+            {row.case && (row.line_items.statement_type as string) === "vo_case" && row.case.bill_to === "aggregator" && (
+              <InvoiceReferenceDocs caseId={row.case.id} />
             )}
             {/* When the buyer is the aggregator, nothing else on this row says
                 which referred client the fee is for. Statements created before

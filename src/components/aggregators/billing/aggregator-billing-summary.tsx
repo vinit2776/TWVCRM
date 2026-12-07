@@ -1,5 +1,7 @@
 "use client";
 
+import { AwaitingInvoiceList } from "@/components/aggregators/billing/awaiting-invoice";
+import { BillingProfileSummary, OnScreenLedger } from "@/components/aggregators/billing/profile-and-ledger";
 import { PartyReceiptPanel } from "@/components/billing/party-receipt-panel";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { canRecordPayments } from "@/lib/constants";
@@ -67,6 +69,7 @@ export function AggregatorBillingSummary({ aggregatorId }: { aggregatorId: strin
 
   return (
     <div className="space-y-4">
+      <BillingProfileSummary aggregatorId={aggregatorId} />
       <div className="flex flex-wrap justify-end gap-2">
         {canRecordPayments(user?.role) && (
           <PartyReceiptPanel
@@ -180,6 +183,8 @@ export function AggregatorBillingSummary({ aggregatorId }: { aggregatorId: strin
           </ul>
         )}
       </div>
+      <AwaitingInvoiceList aggregatorId={aggregatorId} onRaised={() => setReload((n) => n + 1)} />
+      <OnScreenLedger aggregatorId={aggregatorId} />
     </div>
   );
 }
