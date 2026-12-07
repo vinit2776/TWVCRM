@@ -234,6 +234,19 @@ export async function createCaseInvoiceStatement(
     throw new CaseInvoicingError(ON_COMBINED_INVOICE, 409);
   }
 
+  // Everything that sends or chases this invoice reads the case's bill_to. A
+  // postpaid case has none recorded, which they would all take to mean the end
+  // client, so record who is billed before the invoice exists.
+  if (caseData.case_source === "aggregator" && !caseData.bill_to) {
+    const { error: billToError } = await supabase
+      .from("cases")
+      .update({ bill_to: computed.billTo })
+      .eq("id", caseData.id);
+    if (billToError) {
+      throw new CaseInvoicingError(`Could not record who this case is billed to: ${billToError.message}`, 500);
+    }
+  }
+
   const {
     buyerGstin, isInterstate, placeOfSupply, subtotal, gstRate, gstAmount,
     cgst, sgst, igst, total, periodStart, periodEnd, description, billingMode,

@@ -56,3 +56,14 @@ describe("the invoice route", () => {
     expect(src.match(/billing_method: aggregator\.billing_method/g)).toHaveLength(2);
   });
 });
+
+// Recipients are chosen from the case's bill_to, so a blank one would send the
+// partner's invoice to the end client.
+describe("billing a case that recorded no one", () => {
+  it("records who is billed before creating the invoice", () => {
+    const src = readFileSync(join(process.cwd(), "src/lib/case-invoicing.ts"), "utf8");
+    const record = src.indexOf(".update({ bill_to: computed.billTo })");
+    expect(record).toBeGreaterThan(-1);
+    expect(record).toBeLessThan(src.indexOf('statement_type: "vo_case",\n      created_via'));
+  });
+});
