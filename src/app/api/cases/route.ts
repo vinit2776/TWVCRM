@@ -1,3 +1,4 @@
+import { DEFAULT_RENEWAL_ESCALATION_PERCENT } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createCaseSchema } from "@/lib/validations";
@@ -209,6 +210,7 @@ export async function POST(request: NextRequest) {
     .from("cases")
     .insert({
       ...result.data,
+      renewal_escalation_percentage: result.data.renewal_escalation_percentage ?? DEFAULT_RENEWAL_ESCALATION_PERCENT,
       rate,
       ...profileFields,
       // Without this the case has no expiry, and every renewal stage —

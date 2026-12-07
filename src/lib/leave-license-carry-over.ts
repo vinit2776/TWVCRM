@@ -12,6 +12,8 @@ const SYSTEM_KEYS = new Set([
   "agreement_number",
   "agreement_date",
   "special_clause_text",
+  // The case holds this figure and renewal billing reads it from there.
+  "renewal_escalation_percentage",
   "address_reset_at",
   "address_reset_reason",
 ]);
