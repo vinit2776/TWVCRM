@@ -24,6 +24,9 @@ describe("e-stamp certificate", () => {
   it("goes in front of the agreement, every page of it, in order", async () => {
     expect(await widths(await prependCertificate(await pdfOf(500, 501), await pdfOf(300, 301)))).toEqual([300, 301, 500, 501]);
   });
+  it("refuses a damaged PDF rather than attach nothing", async () => {
+    await expect(prependCertificate(await pdfOf(500), new TextEncoder().encode("%PDF-1.7 broken"))).rejects.toThrow();
+  });
   it("puts a scanned image on its own A4 page", async () => {
     expect(await widths(await prependCertificate(await pdfOf(500), PNG))).toEqual([595, 500]);
   });
