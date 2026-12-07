@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateAgreementPdf, type AgreementTemplateKey, type AgreementVariables } from "@/lib/agreement-generator";
-import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { caseAddressText } from "@/lib/agreement-address-gate";
 
 // A VO case's agreements are stored PDFs built from `variables`. When the
@@ -63,10 +63,9 @@ export async function writeAgreementPdf(
   parentDocumentId?: string | null,
 ): Promise<string> {
   const isLl = a.type === "leave_license";
-  const doc = isLl
-    ? generateLeaveLicensePdf(vars as unknown as LeaveLicenseVariables)
-    : generateAgreementPdf(a.template_key as AgreementTemplateKey, vars as unknown as AgreementVariables);
-  const buffer = Buffer.from(doc.output("arraybuffer"));
+  const buffer = isLl
+    ? await renderLeaveLicensePdf(admin, vars)
+    : Buffer.from(generateAgreementPdf(a.template_key as AgreementTemplateKey, vars as unknown as AgreementVariables).output("arraybuffer"));
   const path = `case-agreements/${caseId}/${Date.now()}-${isLl ? "leave-license" : "proposal"}.pdf`;
 
   const { error: upErr } = await admin.storage.from("crm-documents").upload(path, buffer, { contentType: "application/pdf", upsert: true });

@@ -816,7 +816,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           <SignatureStatusCard agreement={agreement} />
           <PrintSettingsCard
             // Remount when the saved values change, so the inputs show them.
-            key={`${agreement.id}|${printFormat}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}`}
+            key={`${agreement.id}|${printFormat}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}|${String(vars.estamp_certificate_document_id)}`}
             caseId={caseId}
             agreementId={agreement.id}
             savedFormat={printFormat}
@@ -825,6 +825,8 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             startDate={(vars.start_date as string | null) ?? null}
             savedPaperSize={(vars.stamp_paper_size as string | null) ?? null}
             savedStartMm={(vars.stamp_start_mm as number | null) ?? null}
+            certificateDocumentId={(vars.estamp_certificate_document_id as string | null) ?? null}
+            certificateNumber={(vars.estamp_certificate_number as string | null) ?? null}
             locked={agreement.status === "executed" || companyStamped(agreement) || customerSigned(agreement) || (agreement.status === "signing" && !!agreement.leegality_document_id)}
             onSaved={fetchAgreement}
           />

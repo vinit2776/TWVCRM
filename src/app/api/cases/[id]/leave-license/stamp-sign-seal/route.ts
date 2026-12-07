@@ -1,3 +1,4 @@
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { agreementPrintGate } from "@/lib/agreement-print-gate";
 import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
 import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
@@ -5,7 +6,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
-import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
 import { generateStampReference } from "@/lib/company-stamp";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 
@@ -116,13 +116,8 @@ export async function POST(
   }
 
   const stampRef = previewedStampRef || generateStampReference();
-  const pdfDoc = generateLeaveLicensePdf(
-    variables as unknown as LeaveLicenseVariables,
-    { applyCompanyStamp: true, stampRef }
-  );
-  const stampedBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
-
   const adminSupabase = await createAdminClient();
+  const stampedBuffer = await renderLeaveLicensePdf(adminSupabase, variables, { applyCompanyStamp: true, stampRef });
   const storagePath = `case-agreements/${caseId}/stamped-sign-seal-${Date.now()}.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage
