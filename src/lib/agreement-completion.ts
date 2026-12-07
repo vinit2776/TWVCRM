@@ -175,3 +175,25 @@ export async function executeIfBothSigned(
   await advanceCaseOnAgreementExecuted(db, a.case_id);
   return { outcome: "executed" };
 }
+
+/**
+ * An agreement both sides signed but that was held for payment is executed once
+ * the money arrives, without anyone having to come back to it.
+ */
+export async function resumeHeldSigning(db: SupabaseClient, caseId: string): Promise<void> {
+  try {
+    const { data: a } = await db
+      .from("case_agreements")
+      .select("id, status, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
+      .eq("case_id", caseId)
+      .eq("type", "leave_license")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!a || a.status === "executed") return;
+    if (a.leegality_status === "COMPLETED") await completeESignedAgreement(db, a.id);
+    else if (companyStamped(a) && customerSigned(a)) await executeIfBothSigned(db, a.id);
+  } catch (err) {
+    console.error(`[agreement-completion] resume for case ${caseId}:`, err instanceof Error ? err.message : err);
+  }
+}

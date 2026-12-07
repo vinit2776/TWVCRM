@@ -10,6 +10,7 @@
  * No HTTP self-calls needed from the generator.
  */
 
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { caseDueDays, dueDateAfter } from "@/lib/case-due-days";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -509,6 +510,9 @@ export async function dispatchProforma(
   if (razorpayLinkUrl) updatePayload.razorpay_payment_link_url = razorpayLinkUrl;
 
   await adminSupabase.from("billing_statements").update(updatePayload).eq("id", statementId);
+  // For a case invoice, reaching the customer can be the last thing awaited.
+  const sentCaseId = (statement.case as unknown as { id?: string } | null)?.id;
+  if (delivered && sentCaseId) await activateCaseIfReady(adminSupabase, sentCaseId, "invoice_sent");
 
   if (dispatchedBy) {
     logAudit(adminSupabase, {

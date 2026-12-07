@@ -1,3 +1,5 @@
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
+import { resumeHeldSigning } from "@/lib/agreement-completion";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isHandoffV2Enabled, handleStatementPaid } from "@/lib/tally-handoff-server";
 import { computeSettlement, type SettlementPaymentStatus } from "@/lib/settlement";
@@ -72,6 +74,10 @@ export async function finalizeBillingPayment(
       .eq("id", statementId)
       .maybeSingle();
     await advanceCaseForPaidStatement(supabase, stmt);
+    if (stmt?.case_id) {
+      await resumeHeldSigning(supabase, stmt.case_id);
+      await activateCaseIfReady(supabase, stmt.case_id, "payment_received");
+    }
     if (stmt?.case_id && stmt.statement_type === "vo_renewal") {
       // A renewal paid any way other than its Razorpay link (bank transfer
       // recorded by accounts, or a verified Report paid) renews the case
