@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { LL_MARK_EXECUTED_REFUSAL } from "@/lib/agreement-signature-state";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -477,7 +478,6 @@ export async function PATCH(
     send_to_client: ["internally_approved"],
     client_approved: ["sent_to_client"],
     initiate_signing: ["client_approved"],
-    mark_executed: ["signing", "client_approved"],
   };
 
   if (validTransitions[action] && !validTransitions[action].includes(currentAgreement.status)) {
@@ -488,13 +488,10 @@ export async function PATCH(
   }
 
   if (action === "mark_executed") {
-    const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-    if (gateError) {
-      return NextResponse.json({ error: gateError }, { status: 400 });
-    }
+    return NextResponse.json({ error: LL_MARK_EXECUTED_REFUSAL }, { status: 400 });
   }
 
-  if (["send_to_client", "initiate_signing", "mark_executed"].includes(action)) {
+  if (["send_to_client", "initiate_signing"].includes(action)) {
     const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
   }
@@ -523,14 +520,9 @@ export async function PATCH(
       updateData.status = "signing";
       break;
 
-    case "mark_executed":
-      updateData.status = "executed";
-      updateData.signed_at = new Date().toISOString();
-      break;
-
     default:
       return NextResponse.json(
-        { error: "Invalid action. Valid: approve_internally, send_to_client, client_approved, initiate_signing, mark_executed" },
+        { error: "Invalid action. Valid: approve_internally, send_to_client, client_approved, initiate_signing" },
         { status: 400 }
       );
   }

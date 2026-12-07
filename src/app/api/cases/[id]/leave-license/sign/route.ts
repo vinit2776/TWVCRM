@@ -8,7 +8,7 @@ import {
   isLeegalitySigningEnabled,
 } from "@/lib/leegality";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
+import { completeESignedAgreement } from "@/lib/agreement-completion";
 
 /**
  * POST: Leegality e-stamp & e-sign operations (user-triggered)
@@ -191,37 +191,33 @@ export async function POST(
         return NextResponse.json({ error: `Leegality error: ${message}` }, { status: 502 });
       }
 
-      // Update local status
+      // Completion is shared with the webhook: it stores the signed copy and
+      // executes only if the case is paid. Pressing this again after payment
+      // is how a held agreement is completed.
+      if (status.status === "COMPLETED") {
+        const completion = await completeESignedAgreement(adminSupabase, agreementId);
+        if (completion.outcome === "failed") {
+          return NextResponse.json({ error: completion.detail }, { status: 500 });
+        }
+        if (dbUser?.id && completion.outcome === "executed") {
+          logAudit(supabase, {
+            entityType: "case_agreement",
+            entityId: agreementId,
+            action: "update",
+            performedBy: dbUser.id,
+            changes: {
+              action: { old: null, new: "complete_leegality_signing" },
+              status: { old: agreement.status, new: "executed" },
+            },
+          });
+        }
+        return NextResponse.json({ data: status, completion });
+      }
+
       await supabase
         .from("case_agreements")
         .update({ leegality_status: status.status })
         .eq("id", agreementId);
-
-      // If completed, mark as executed — unless this case still needs a
-      // paid VO invoice first (src/lib/vo-execution-gate.ts). The customer
-      // already e-signed by this point, so record that, but hold status at
-      // its current value instead of flipping to 'executed'; accounts can
-      // complete it manually once payment lands.
-      if (status.status === "COMPLETED") {
-        const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-
-        await supabase
-          .from("case_agreements")
-          .update({
-            ...(gateError ? {} : { status: "executed", signed_at: new Date().toISOString() }),
-            leegality_status: "COMPLETED",
-          })
-          .eq("id", agreementId);
-
-        if (!gateError) {
-          await supabase
-            .from("cases")
-            .update({ ll_agreement_status: "executed" })
-            .eq("id", caseId);
-
-          await advanceCaseOnAgreementExecuted(supabase, caseId);
-        }
-      }
 
       return NextResponse.json({ data: status });
     }

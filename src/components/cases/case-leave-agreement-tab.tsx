@@ -408,6 +408,29 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
     }
   };
 
+  const handleCheckSigning = async () => {
+    setActing(true);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/leave-license/sign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "check_status", agreement_id: agreement?.id }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to check the signing status");
+      const outcome = json.completion?.outcome;
+      if (outcome === "executed" || outcome === "already_executed") toast.success("Signed by both. Agreement executed.");
+      else if (outcome === "held_unpaid") toast.warning(`Signed, not yet executed. ${json.completion.detail}`);
+      else if (outcome === "no_document") toast.error(`Signed, but the copy could not be fetched. ${json.completion.detail}`);
+      else toast.info(`Leegality status: ${json.data?.status ?? "unknown"}`);
+      fetchAgreement();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not check the signing status");
+    } finally {
+      setActing(false);
+    }
+  };
+
   const checkLeegalityHealth = async () => {
     setHealthLoading(true);
     try {
@@ -938,6 +961,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               >
                 <ExternalLink className="mr-2 h-4 w-4" />
                 Signing Link
+              </Button>
+            )}
+
+            {agreement.leegality_document_id && agreement.status !== "executed" && (
+              <Button size="sm" variant="outline" onClick={handleCheckSigning} disabled={acting || clauseBlocked} title={clauseGate?.reason ?? undefined}>
+                <CheckCircle2 className="mr-2 h-4 w-4" />
+                Check e-signing status
               </Button>
             )}
 

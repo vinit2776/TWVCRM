@@ -3,6 +3,7 @@ import {
   signatureState,
   isLegacyStampOnlyExecuted,
   canCancelCompanyStamp,
+  isAwaitingCustomerCopy,
 } from "@/lib/agreement-signature-state";
 
 describe("signatureState", () => {
@@ -47,5 +48,14 @@ describe("canCancelCompanyStamp", () => {
   });
   it("refuses when nothing was stamped", () => {
     expect(canCancelCompanyStamp({ status: "draft" })).toBe(false);
+  });
+});
+
+describe("isAwaitingCustomerCopy", () => {
+  it("is true only for a stamped agreement that is not executed", () => {
+    expect(isAwaitingCustomerCopy({ status: "draft", company_stamped_at: "2026-12-01" })).toBe(true);
+    expect(isAwaitingCustomerCopy({ status: "sent_to_client", stamp_reference: "S-1" })).toBe(true);
+    expect(isAwaitingCustomerCopy({ status: "executed", stamp_reference: "S-1" })).toBe(false);
+    expect(isAwaitingCustomerCopy({ status: "draft" })).toBe(false);
   });
 });

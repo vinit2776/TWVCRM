@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAwaitingCustomerCopy } from "@/lib/agreement-signature-state";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -77,7 +78,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, agreement_number, signed_document_id, generated_document_id")
+    .select("id, status, agreement_number, signed_document_id, generated_document_id, stamp_reference, company_stamped_at")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -85,6 +86,12 @@ export async function POST(
 
   if (!agreement) {
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
+  }
+
+  if (isAwaitingCustomerCopy(agreement)) {
+    return NextResponse.json({
+      error: "This agreement is already stamped and not yet executed. Upload the customer's signed copy, or cancel the stamp first.",
+    }, { status: 409 });
   }
 
   // Not yet executed: re-papering it is a route to execution, so the payment
