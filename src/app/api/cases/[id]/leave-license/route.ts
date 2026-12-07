@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { LL_MARK_EXECUTED_REFUSAL } from "@/lib/agreement-signature-state";
+import { LL_MARK_EXECUTED_REFUSAL, isHalfSigned } from "@/lib/agreement-signature-state";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -92,15 +92,15 @@ export async function POST(
   // Regenerating would supersede an agreement the company has already stamped.
   const { data: latestAgreement } = await supabase
     .from("case_agreements")
-    .select("stamp_reference")
+    .select("status, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("case_id", caseId)
     .eq("type", "leave_license")
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (latestAgreement?.stamp_reference) {
+  if (latestAgreement && (latestAgreement.stamp_reference || isHalfSigned(latestAgreement))) {
     return NextResponse.json(
-      { error: "This agreement carries the company stamp. Cancel the stamp before regenerating it." },
+      { error: "This agreement has already been signed by one side. Cancel our stamp, or upload the other signature, before regenerating it." },
       { status: 409 }
     );
   }
@@ -326,9 +326,9 @@ export async function PUT(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
-  if (existingAgreement.stamp_reference) {
+  if (existingAgreement.stamp_reference || isHalfSigned(existingAgreement)) {
     return NextResponse.json(
-      { error: "This agreement carries the company stamp. Cancel the stamp before editing it." },
+      { error: "This agreement has already been signed by one side, so it can't be edited." },
       { status: 409 }
     );
   }

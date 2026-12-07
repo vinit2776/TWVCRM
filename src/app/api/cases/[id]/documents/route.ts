@@ -54,16 +54,53 @@ export async function POST(
   }
 
   const adminSupabase = await createAdminClient();
+  let legacyFile: File | null = null;
 
-  const formData = await request.formData();
-  const file = formData.get("file") as File | null;
-  const documentId = formData.get("document_id") as string;
+  // Two upload shapes:
+  //  - JSON (current): the browser already put the file in storage via a
+  //    signed upload URL (bypasses Vercel's 4.5MB request body limit) and
+  //    sends only metadata here.
+  //  - multipart (legacy): small files posted straight to this route.
+  let documentId: string;
+  let fileName: string;
+  let storagePath: string;
+  let storedMime: string;
+  let storedBytes: number;
 
-  if (!file || !documentId) {
-    return NextResponse.json(
-      { error: "File and document_id are required" },
-      { status: 400 }
-    );
+  const isJson = (request.headers.get("content-type") || "").includes("application/json");
+  if (isJson) {
+    const body = await request.json().catch(() => null);
+    documentId = body?.document_id;
+    fileName = body?.fileName;
+    storagePath = body?.filePath;
+    storedMime = body?.mimeType || "application/octet-stream";
+    storedBytes = Number(body?.sizeBytes) || 0;
+    if (!documentId || !fileName || !storagePath) {
+      return NextResponse.json(
+        { error: "document_id, fileName and filePath are required" },
+        { status: 400 }
+      );
+    }
+    // The path must live under this case so a caller can't link another
+    // case's (or an unrelated) storage object to this slot.
+    if (!storagePath.startsWith(`case-documents/${caseId}/`) || storagePath.includes("..")) {
+      return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
+    }
+  } else {
+    const formData = await request.formData();
+    const file = formData.get("file") as File | null;
+    documentId = formData.get("document_id") as string;
+    if (!file || !documentId) {
+      return NextResponse.json(
+        { error: "File and document_id are required" },
+        { status: 400 }
+      );
+    }
+    fileName = file.name;
+    storagePath = "";
+    storedMime = "";
+    storedBytes = 0;
+    legacyFile = file;
   }
 
   // Verify the case document slot exists
@@ -105,32 +142,34 @@ export async function POST(
     previous = data;
   }
 
-  // Normalize (images → JPEG Q82 @ 2048px, PDF pass-through, 50MB hard cap).
-  let normalized;
-  try {
-    normalized = await normalizeUploadServer(file);
-  } catch (err) {
-    if (err instanceof UploadValidationError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
+  if (legacyFile) {
+    // Normalize (images → JPEG Q82 @ 2048px, PDF pass-through, 50MB hard cap).
+    let normalized;
+    try {
+      normalized = await normalizeUploadServer(legacyFile);
+    } catch (err) {
+      if (err instanceof UploadValidationError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
     }
-    throw err;
-  }
 
-  // Upload file to Supabase Storage
-  const storagePath = `case-documents/${caseId}/${docSlot.document_type}/${Date.now()}.${normalized.ext}`;
+    storagePath = `case-documents/${caseId}/${docSlot.document_type}/${Date.now()}.${normalized.ext}`;
+    const { error: uploadError } = await adminSupabase.storage
+      .from("crm-documents")
+      .upload(storagePath, normalized.buffer, {
+        contentType: normalized.mimeType,
+        upsert: true,
+      });
 
-  const { error: uploadError } = await adminSupabase.storage
-    .from("crm-documents")
-    .upload(storagePath, normalized.buffer, {
-      contentType: normalized.mimeType,
-      upsert: true,
-    });
-
-  if (uploadError) {
-    return NextResponse.json(
-      { error: "File upload failed: " + uploadError.message },
-      { status: 500 }
-    );
+    if (uploadError) {
+      return NextResponse.json(
+        { error: "File upload failed: " + uploadError.message },
+        { status: 500 }
+      );
+    }
+    storedMime = normalized.mimeType;
+    storedBytes = normalized.finalBytes;
   }
 
   // Create a document record
@@ -138,11 +177,11 @@ export async function POST(
   const { data: docRecord, error: docError } = await adminSupabase
     .from("documents")
     .insert({
-      title: file.name,
-      file_name: file.name,
+      title: fileName,
+      file_name: fileName,
       file_path: storagePath,
-      mime_type: normalized.mimeType,
-      size_bytes: normalized.finalBytes,
+      mime_type: storedMime,
+      size_bytes: storedBytes,
       category: "case_document",
       uploaded_by: dbUser?.id,
       parent_document_id: previous?.id ?? null,
@@ -222,7 +261,7 @@ export async function POST(
       performedBy: dbUser.id,
       changes: {
         status: { old: docSlot.status, new: "uploaded" },
-        file: { old: previous?.file_name ?? null, new: file.name },
+        file: { old: previous?.file_name ?? null, new: fileName },
       },
     });
   }

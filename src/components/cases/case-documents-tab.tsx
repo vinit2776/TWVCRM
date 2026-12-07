@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { useCaseDocuments } from "@/hooks/use-cases";
+import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { toast } from "sonner";
 import { DocumentVersionsDialog } from "@/components/cases/document-versions-dialog";
@@ -139,18 +140,43 @@ export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged
       const file = await prepareUpload(raw);
       if (!file) return;
 
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("document_id", docId);
+      // Upload straight to storage via a signed URL — routing the file through
+      // our API hits Vercel's 4.5MB body limit ("Request Entity Too Large").
+      const urlRes = await fetch("/api/documents/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type,
+          path: `case-documents/${caseId}`,
+        }),
+      });
+      if (!urlRes.ok) throw new Error("Failed to get upload URL");
+      const { token, path: filePath } = await urlRes.json();
+
+      const supabase = createBrowserClient();
+      const { error: storageError } = await supabase.storage
+        .from("crm-documents")
+        .uploadToSignedUrl(filePath, token, file, {
+          contentType: file.type || "application/octet-stream",
+        });
+      if (storageError) throw new Error(storageError.message);
 
       const res = await fetch(`/api/cases/${caseId}/documents`, {
         method: "POST",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          document_id: docId,
+          filePath,
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+        }),
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Upload failed");
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || "Upload failed");
       }
 
       toast.success(

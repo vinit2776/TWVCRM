@@ -61,7 +61,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, variables")
+    .select("id, status, signed_document_id, variables, company_stamped_at")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -74,6 +74,13 @@ export async function POST(
   {
     const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
+  }
+
+  if (agreement.company_stamped_at) {
+    return NextResponse.json(
+      { error: "Our stamp is already recorded for this agreement." },
+      { status: 400 }
+    );
   }
 
   if (agreement.signed_document_id) {

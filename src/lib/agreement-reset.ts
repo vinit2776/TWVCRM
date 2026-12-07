@@ -30,8 +30,8 @@ export async function findSignedAgreements(admin: SupabaseClient, caseId: string
     .from("case_agreements")
     .select("id, type, template_key, status, variables, generated_document_id, signed_document_id, leegality_document_id")
     .eq("case_id", caseId)
-    // A stamped agreement is signed on our side even though it is not executed.
-    .or(`status.in.(${SIGNED_STATES.join(",")}),stamp_reference.not.is.null`);
+    // A signature from either side counts even though the agreement is not executed.
+    .or(`status.in.(${SIGNED_STATES.join(",")}),stamp_reference.not.is.null,company_stamped_at.not.is.null,customer_signed_at.not.is.null`);
   return (data ?? []) as SignedAgreementRow[];
 }
 

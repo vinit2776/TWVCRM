@@ -1,22 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
+import { executeIfBothSigned } from "@/lib/agreement-completion";
+import { signedCopyFolder } from "@/lib/agreement-signature-state";
 import { isLegacyStampOnlyExecuted } from "@/lib/agreement-signature-state";
 
 /**
- * POST: Upload the customer's signed copy and mark the L&L agreement as executed.
- * The signed copy becomes the document of record (signed_document_id); a
- * company-stamped copy it replaces stays in the chain through parent_document_id.
+ * POST: Record the customer's signed copy of the L&L agreement. The browser puts
+ * the PDF straight into storage with a signed URL (a request body is capped at
+ * 4.5 MB on Vercel) and sends only its path here.
+ *
+ * The copy becomes the document of record (signed_document_id); what it replaces
+ * stays in the chain through parent_document_id. The agreement executes only if
+ * our stamp is already recorded, otherwise it waits for an admin to stamp it.
  * An agreement an earlier version executed on the company stamp alone only
  * receives the copy: its status and the case are left as they are.
- *
- * Accepts multipart/form-data with:
- *   - file: the signed PDF
- *   - agreement_id: the case_agreements row id
  */
+const bodySchema = z.object({
+  agreement_id: z.string().uuid(),
+  filePath: z.string().min(1),
+  fileName: z.string().min(1).max(200),
+});
+
+const MAX_BYTES = 20 * 1024 * 1024;
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -42,26 +52,15 @@ export async function POST(
     return NextResponse.json({ error: "Not authorized to upload signed documents" }, { status: 403 });
   }
 
-  let formData: FormData;
-  try {
-    formData = await request.formData();
-  } catch {
-    return NextResponse.json({ error: "Expected multipart/form-data" }, { status: 400 });
+  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "agreement_id, filePath and fileName are required" }, { status: 400 });
   }
+  const { agreement_id: agreementId, filePath: storagePath, fileName } = parsed.data;
 
-  const file = formData.get("file") as File | null;
-  const agreementId = formData.get("agreement_id") as string | null;
-
-  if (!file || !agreementId) {
-    return NextResponse.json({ error: "file and agreement_id are required" }, { status: 400 });
-  }
-
-  if (file.type !== "application/pdf") {
-    return NextResponse.json({ error: "Only PDF files are accepted" }, { status: 400 });
-  }
-
-  if (file.size > 20 * 1024 * 1024) {
-    return NextResponse.json({ error: "File must be under 20 MB" }, { status: 400 });
+  // Only a file uploaded for this case may be linked to its agreement.
+  if (!storagePath.startsWith(signedCopyFolder(caseId) + "/") || storagePath.includes("..")) {
+    return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
   }
 
   // Verify the agreement exists and belongs to this case
@@ -110,21 +109,18 @@ export async function POST(
   }
 
   const adminSupabase = await createAdminClient();
-  const fileBuffer = Buffer.from(await file.arrayBuffer());
-  const storagePath = `case-agreements/${caseId}/manual-signed-leave-license-${Date.now()}.pdf`;
-
-  const { error: uploadError } = await adminSupabase.storage
+  const { data: blob, error: downloadError } = await adminSupabase.storage
     .from("crm-documents")
-    .upload(storagePath, fileBuffer, {
-      contentType: "application/pdf",
-      upsert: false,
-    });
-
-  if (uploadError) {
-    return NextResponse.json(
-      { error: "Storage upload failed: " + uploadError.message },
-      { status: 500 }
-    );
+    .download(storagePath);
+  if (downloadError || !blob) {
+    return NextResponse.json({ error: "The uploaded file could not be read. Upload it again." }, { status: 400 });
+  }
+  const fileBuffer = Buffer.from(await blob.arrayBuffer());
+  if (fileBuffer.length > MAX_BYTES) {
+    return NextResponse.json({ error: "File must be under 20 MB" }, { status: 400 });
+  }
+  if (fileBuffer.subarray(0, 5).toString("latin1") !== "%PDF-") {
+    return NextResponse.json({ error: "That file is not a PDF" }, { status: 400 });
   }
 
   // The copy being replaced (a company-stamped one, or the draft) stays in the
@@ -136,7 +132,7 @@ export async function POST(
     .from("documents")
     .insert({
       title: `Leave & License Agreement — Manually Signed`,
-      file_name: file.name || "manual-signed-leave-license.pdf",
+      file_name: fileName,
       file_path: storagePath,
       mime_type: "application/pdf",
       size_bytes: fileBuffer.length,
@@ -164,7 +160,6 @@ export async function POST(
       customer_signed_document_id: docRecord.id,
       customer_signed_at: signedAt,
       customer_signed_by_upload: dbUser.id,
-      ...(legacyStampOnly ? {} : { status: "executed", signed_at: signedAt }),
     })
     .eq("id", agreementId)
     .eq("case_id", caseId)
@@ -175,14 +170,12 @@ export async function POST(
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
   }
 
-  // Sync case status (not for an agreement an earlier version already executed)
-  if (updated && !legacyStampOnly) {
-    await supabase
-      .from("cases")
-      .update({ ll_agreement_status: "executed" })
-      .eq("id", caseId);
-
-    await advanceCaseOnAgreementExecuted(supabase, caseId);
+  // An agreement an earlier version already executed stays as it is.
+  const execution = legacyStampOnly
+    ? { outcome: "already_executed" as const }
+    : await executeIfBothSigned(supabase, agreementId);
+  if (execution.outcome === "failed") {
+    return NextResponse.json({ error: execution.detail }, { status: 500 });
   }
 
   logAudit(supabase, {
@@ -192,10 +185,10 @@ export async function POST(
     performedBy: dbUser.id,
     changes: {
       action: { old: null, new: "manual_sign_upload" },
-      status: { old: agreement.status, new: legacyStampOnly ? agreement.status : "executed" },
+      status: { old: agreement.status, new: execution.outcome === "executed" ? "executed" : agreement.status },
       signed_document: { old: null, new: storagePath },
     },
   });
 
-  return NextResponse.json({ data: updated });
+  return NextResponse.json({ data: updated, execution });
 }

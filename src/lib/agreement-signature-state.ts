@@ -50,12 +50,22 @@ export function isLegacyStampOnlyExecuted(a: SignatureFacts): boolean {
   return a.status === "executed" && companyStamped(a) && !customerSigned(a);
 }
 
+/** Where a case's uploaded signed copies live in storage. */
+export function signedCopyFolder(caseId: string): string {
+  return `case-agreements/${caseId}/manual-signed-uploads`;
+}
+
 export const LL_MARK_EXECUTED_REFUSAL =
   "A Leave & License agreement can't be marked executed by hand. Upload the customer's signed copy, or complete e-signing.";
 
-/** Stamped by us and still waiting: replacing the file would drop the stamp. */
-export function isAwaitingCustomerCopy(a: SignatureFacts): boolean {
-  return a.status !== "executed" && companyStamped(a);
+/** One side has signed this version and it is not executed: the file must not change under it. */
+export function isHalfSigned(a: SignatureFacts): boolean {
+  return a.status !== "executed" && (companyStamped(a) || customerSigned(a));
+}
+
+/** The customer's copy is on file and our stamp is still to come. */
+export function isAwaitingCompanyStamp(a: SignatureFacts): boolean {
+  return a.status !== "executed" && customerSigned(a) && !companyStamped(a);
 }
 
 /** The company stamp can be cancelled until the customer's copy is on file. */

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { downloadStampedDocument } from "@/lib/leegality";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
+import { companyStamped, customerSigned } from "@/lib/agreement-signature-state";
 
 /**
  * Completion of a case agreement signed through Leegality, shared by the
@@ -131,5 +132,46 @@ export async function completeESignedAgreement(
     await admin.from("cases").update({ ll_agreement_status: "executed" }).eq("id", a.case_id);
     await advanceCaseOnAgreementExecuted(admin, a.case_id);
   }
+  return { outcome: "executed" };
+}
+
+export type ExecuteOutcome =
+  | "executed"
+  | "already_executed"
+  | "awaiting_company"
+  | "awaiting_customer"
+  | "held_unpaid"
+  | "failed";
+
+/**
+ * Execute a paper-signed Leave & License once both signatures are recorded.
+ * Called after whichever of the two arrives second.
+ */
+export async function executeIfBothSigned(
+  db: SupabaseClient,
+  agreementId: string,
+): Promise<{ outcome: ExecuteOutcome; detail?: string }> {
+  const { data: a, error } = await db
+    .from("case_agreements")
+    .select("id, case_id, status, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
+    .eq("id", agreementId)
+    .maybeSingle();
+  if (error || !a) return { outcome: "failed", detail: error?.message || "Agreement not found" };
+
+  if (a.status === "executed") return { outcome: "already_executed" };
+  if (!companyStamped(a)) return { outcome: "awaiting_company" };
+  if (!customerSigned(a)) return { outcome: "awaiting_customer" };
+
+  const unpaid = await checkVoExecutionPaymentGate(db, a.case_id);
+  if (unpaid) return { outcome: "held_unpaid", detail: unpaid };
+
+  const { error: updateError } = await db
+    .from("case_agreements")
+    .update({ status: "executed", signed_at: new Date().toISOString() })
+    .eq("id", a.id);
+  if (updateError) return { outcome: "failed", detail: updateError.message };
+
+  await db.from("cases").update({ ll_agreement_status: "executed" }).eq("id", a.case_id);
+  await advanceCaseOnAgreementExecuted(db, a.case_id);
   return { outcome: "executed" };
 }
