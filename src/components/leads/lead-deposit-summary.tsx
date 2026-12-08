@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ShieldCheck, Loader2 } from "lucide-react";
@@ -40,6 +41,9 @@ interface DepositSummary {
   deposit_collected: number;
   committed: number;
   available: number;
+  /** Received on a proposal, not yet recorded on a contract. */
+  on_proposal: number;
+  collect_on_proposal: { proposal_id: string; proposal_number: string } | null;
   total_shortfall: number;
   unavailable_reason: string | null;
   contracts: ContractBreakdownRow[];
@@ -51,6 +55,8 @@ interface Props {
   leadId: string;
   currentUserRole?: string;
 }
+
+const TILE_COLUMNS: Record<number, string> = { 3: "grid-cols-3", 4: "grid-cols-4", 5: "grid-cols-5" };
 
 export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
   const [data, setData] = useState<DepositSummary | null>(null);
@@ -98,7 +104,13 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
           <h3 className="text-sm font-semibold">
             Security deposit{multiContract ? " (consolidated across all contracts)" : ""}
           </h3>
-          {collectTarget && canCollect && (
+          {data.collect_on_proposal ? (
+            <Button asChild size="sm" variant="outline" className="ml-auto h-7 text-xs">
+              <Link href={`/proposals/${data.collect_on_proposal.proposal_id}`}>
+                Collect on {data.collect_on_proposal.proposal_number}
+              </Link>
+            </Button>
+          ) : collectTarget && canCollect && (
             <Button
               size="sm"
               className="ml-auto h-7 text-xs"
@@ -109,9 +121,12 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
           )}
         </div>
 
-        <div className={`grid gap-2 ${data.breakdown?.unallocated > 0 ? "grid-cols-4" : "grid-cols-3"}`}>
+        <div className={`grid gap-2 ${TILE_COLUMNS[3 + Number(data.on_proposal > 0) + Number(data.breakdown?.unallocated > 0)]}`}>
           <Tile label="Required" value={formatCurrency(data.total_required)} tone="slate" />
           <Tile label="Available" value={formatCurrency(data.available)} tone="emerald" />
+          {data.on_proposal > 0 && (
+            <Tile label="Received on proposal" value={formatCurrency(data.on_proposal)} tone="emerald" />
+          )}
           <Tile
             label="Shortfall"
             value={formatCurrency(data.total_shortfall)}
