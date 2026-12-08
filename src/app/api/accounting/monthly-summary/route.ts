@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
+import { invoicePosition } from "@/lib/invoice-receipts";
 
 export const maxDuration = 30;
 
@@ -344,25 +345,24 @@ export async function GET(request: NextRequest) {
     const adHocTotal = contractAdHocCharges.reduce((sum, c) => sum + Number(c.total), 0);
     const bookingTotal = contractBookings.reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
     const recurringAmount = Number(contract.total_amount);
-    // A real, already-issued statement for this period is ground truth and
-    // must win over the raw-rate guess below — its total_amount can
+    // Real, already-issued statements for this period are ground truth and
+    // must win over the raw-rate guess below — their total can
     // legitimately differ (rate-phase proration, escalation, a manual
     // adjustment at finalize time), and this figure feeds straight into
     // `outstanding` and the Aging Buckets "Current" total, so a guess here
     // silently drifted those away from what was actually billed.
-    const currentStatement = statementByContract[contract.id as string];
-    const hasRealCurrentStatement =
-      !!currentStatement && (currentStatement.status === "finalized" || currentStatement.status === "exported");
-    const currentMonthCharges = hasRealCurrentStatement
-      ? Number(currentStatement.total_amount)
-      : recurringAmount + facilityUsageTotal + adHocTotal + bookingTotal;
+    const invoiced = invoicePosition((billingStatements || []).filter((s) => s.contract_id === contract.id));
+    const estimate = recurringAmount + facilityUsageTotal + adHocTotal + bookingTotal;
+    const currentMonthCharges = invoiced.count > 0 ? invoiced.billed : estimate;
+    const currentBalance = invoiced.count > 0 ? invoiced.balance : estimate;
 
     const verifiedPayments = contractPmts.filter((p) => p.status === "verified");
-    const totalPaidThisMonth = verifiedPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+    const directPaid = verifiedPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+    const totalPaidThisMonth = invoiced.paid + directPaid;
 
     const carriedForward = carryForwardByContract[contract.id] || 0;
     const totalOwed = carriedForward + currentMonthCharges;
-    const outstanding = Math.max(0, totalOwed - totalPaidThisMonth);
+    const outstanding = Math.max(0, carriedForward + currentBalance - directPaid);
 
     // Find GST invoice info from payments
     const gstPayment = contractPmts.find((p) => p.gst_invoice_number || p.gst_invoice_path);
@@ -381,6 +381,7 @@ export async function GET(request: NextRequest) {
       total_owed: totalOwed,
       payments: contractPmts,
       total_paid_this_month: totalPaidThisMonth,
+      current_balance: Math.max(0, currentBalance - directPaid),
       outstanding,
       billing_statement: statementByContract[contract.id as string] || null,
       gst_invoice: gstPayment
@@ -407,7 +408,7 @@ export async function GET(request: NextRequest) {
   contractSummaries.forEach((cs) => {
     if (cs.outstanding <= 0) return;
 
-    const currentOutstanding = Math.max(0, cs.current_month_charges - cs.total_paid_this_month);
+    const currentOutstanding = cs.current_balance;
     if (currentOutstanding > 0) {
       agingBuckets.current.count++;
       agingBuckets.current.total += currentOutstanding;

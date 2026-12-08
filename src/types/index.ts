@@ -1359,7 +1359,8 @@ export type AuditEntityType =
   | "unifi_ap_alert"
   | "deposit_adjustment"
   | "deposit_topup"
-  | "recurring_bill_rule";
+  | "recurring_bill_rule"
+  | "vendor_billing_account";
 
 export interface AuditLog {
   id: string;
@@ -2942,6 +2943,9 @@ export interface VendorBill {
   auto_approved: boolean;
   recurring_rule_id?: string | null;
   auto_approval_note?: string | null;
+  billing_account_id?: string | null;
+  billing_account?: VendorBillingAccount | null;
+  account_rule?: RecurringBillRule | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -2998,9 +3002,17 @@ export interface VendorBillDocument {
 
 export type RecurringBillRuleStatus = "active" | "paused";
 
+export interface VendorBillingAccount {
+  id: string;
+  vendor_id: string;
+  account_number: string;
+  label: string;
+}
+
 export interface RecurringBillRule {
   id: string;
   vendor_id: string;
+  account_id?: string | null;
   department: string;
   billing_cycle: ServicePoBillingCycle;
   expected_amount: number;
