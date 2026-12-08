@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { loadFirstPaymentPosition } from "@/lib/proposal-first-payment-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { updateProposalSchema } from "@/lib/validations";
 import { PROPOSAL_EDITABLE_STATUSES } from "@/lib/constants";
@@ -69,6 +70,7 @@ export async function GET(
       ...data,
       pi_statement_id: piStatement?.id ?? null,
       pi_statement_total: piStatement ? Number(piStatement.total_amount) : null,
+      first_payment: await loadFirstPaymentPosition(createAdminClient(), id, Number(data.total_amount || 0)),
     },
   });
 }
