@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { invoicePosition } from "@/lib/invoice-receipts";
 
 // GET — List GST invoice status for all contracts in a period
 export async function GET(request: NextRequest) {
@@ -58,7 +59,7 @@ export async function GET(request: NextRequest) {
     contractIds.length > 0
       ? adminSupabase
           .from("billing_statements")
-          .select("id, contract_id, status, gst_invoice_number, gst_invoice_path, emailed_at, emailed_to")
+          .select("id, contract_id, status, gst_invoice_number, gst_invoice_path, emailed_at, emailed_to, billing_payments(amount, tds_amount)")
           .in("contract_id", contractIds)
           .gte("period_start", periodStart)
           .lte("period_end", periodEnd)
@@ -95,9 +96,11 @@ export async function GET(request: NextRequest) {
     const stmt = statementByContract.get(contract.id) ?? null;
 
     const totalBillable = Number(contract.total_amount);
-    const totalPaid = contractPayments
-      .filter((p) => p.status === "verified")
-      .reduce((s, p) => s + Number(p.amount), 0);
+    const totalPaid =
+      invoicePosition(statements.filter((s) => s.contract_id === contract.id)).paid +
+      contractPayments
+        .filter((p) => p.status === "verified")
+        .reduce((s, p) => s + Number(p.amount), 0);
 
     // GST invoice data: prefer billing_statement (system-generated PDF) over
     // contract_payment (legacy manual upload). Fall back to whichever has data.
