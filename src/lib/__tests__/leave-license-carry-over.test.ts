@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { carryOverLeaveLicenseVariables } from "@/lib/leave-license-carry-over";
+import { agreementAddressIsStale } from "@/lib/agreement-address-gate";
 
 const fresh = {
   agreement_date: "20 Nov 2026",
@@ -57,8 +58,20 @@ describe("carryOverLeaveLicenseVariables", () => {
     expect(out.client_name).toBe("Edited Name");
   });
 
-  it("keeps an edited address when the case address has not moved", () => {
-    const out = carryOverLeaveLicenseVariables(fresh, { client_address: "Typed address" });
+  // A draft generated before the address was entered used to stay locked for good.
+  it.each(["To be provided", "", "Old address"])("replaces %j with the address now on the case", (client_address) => {
+    const out = carryOverLeaveLicenseVariables(fresh, { client_address });
+    expect(out.client_address).toBe("New case address");
+    expect(agreementAddressIsStale("New case address", out.client_address)).toBe(false);
+  });
+
+  it("keeps a typed address only when the case has none", () => {
+    const out = carryOverLeaveLicenseVariables({ ...fresh, client_address: "To be provided" }, { client_address: "Typed address" });
     expect(out.client_address).toBe("Typed address");
+  });
+
+  it("does not let a blank field hide what the case now holds", () => {
+    const out = carryOverLeaveLicenseVariables({ ...fresh, client_pan_number: "ABCDE1234F" }, { client_pan_number: "" });
+    expect(out.client_pan_number).toBe("ABCDE1234F");
   });
 });
