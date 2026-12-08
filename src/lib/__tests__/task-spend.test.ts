@@ -1,0 +1,115 @@
+import { describe, it, expect } from "vitest";
+import {
+  decisionBlockReason,
+  eligibleApprovers,
+  headlineRequest,
+  isSpendSchemaMissing,
+  spendState,
+  whatsappLink,
+  type SpendPerson,
+  type SpendRequest,
+} from "@/lib/task-spend";
+import { safeNextPath } from "@/lib/safe-next-path";
+
+const people: SpendPerson[] = [
+  { id: "a", full_name: "Admin One", role: "admin" },
+  { id: "m", full_name: "Manager One", role: "manager" },
+  { id: "o", full_name: "Office One", role: "office_admin" },
+  { id: "f", full_name: "Facility One", role: "fms" },
+];
+
+const request = (over: Partial<SpendRequest> = {}): SpendRequest => ({
+  id: "1",
+  pr_number: "PR-1",
+  status: "submitted",
+  total_estimated_amount: 8500,
+  requested_by: "f",
+  spend_po_required: null,
+  ...over,
+});
+
+describe("approvers", () => {
+  it("offers managers and admins up to the threshold, admins only above it", () => {
+    expect(eligibleApprovers(people, request(), 20000).map((p) => p.id)).toEqual(["a", "m"]);
+    expect(eligibleApprovers(people, request({ total_estimated_amount: 20001 }), 20000).map((p) => p.id)).toEqual(["a"]);
+  });
+
+  it("never includes the person who raised it", () => {
+    expect(eligibleApprovers(people, request({ requested_by: "a" }), 20000).map((p) => p.id)).toEqual(["m"]);
+    expect(decisionBlockReason({ id: "a", role: "admin" }, request({ requested_by: "a" }), 20000)).toMatch(/someone else/);
+  });
+
+  it("explains why a viewer cannot decide", () => {
+    expect(decisionBlockReason({ id: "o", role: "office_admin" }, request(), 20000)).toMatch(/manager or admin/);
+    expect(decisionBlockReason({ id: "m", role: "manager" }, request({ total_estimated_amount: 30000 }), 20000)).toMatch(/only an admin/);
+    expect(decisionBlockReason({ id: "m", role: "manager" }, request(), 20000)).toBeNull();
+  });
+});
+
+describe("spendState", () => {
+  const ctx = { people, threshold: 20000 };
+
+  it("waits on approvers and knows when that is the viewer", () => {
+    const s = spendState(request(), { ...ctx, viewerId: "m" });
+    expect(s.bucket).toBe("awaiting_approval");
+    expect(s.waitingOnViewer).toBe(true);
+  });
+
+  it("says so when nobody can approve", () => {
+    const s = spendState(request({ requested_by: "a", total_estimated_amount: 50000 }), ctx);
+    expect(s.waitingOn).toMatch(/No one can approve/);
+    expect(s.contacts).toEqual([]);
+  });
+
+  it("returns a rejected request to its requester", () => {
+    const s = spendState(request({ status: "rejected" }), ctx);
+    expect(s.waitingOn).toBe("Facility One");
+  });
+
+  it("separates PO and no-PO approvals", () => {
+    expect(spendState(request({ status: "approved", spend_po_required: true }), ctx).label).toMatch(/PO to issue/);
+    expect(spendState(request({ status: "po_created", spend_po_required: true, po_numbers: ["PO-1"] }), ctx).label).toMatch(/PO issued/);
+    expect(spendState(request({ status: "approved", spend_po_required: false }), ctx).waitingOn).toBe("Facility One");
+  });
+});
+
+describe("headlineRequest", () => {
+  it("prefers what needs a decision and ignores withdrawn", () => {
+    expect(headlineRequest([{ status: "approved" }, { status: "submitted" }])?.status).toBe("submitted");
+    expect(headlineRequest([{ status: "cancelled" }])).toBeNull();
+  });
+
+  it("puts the request waiting on the viewer ahead of another pending one", () => {
+    const list = [{ status: "submitted", mine: false }, { status: "submitted", mine: true }];
+    expect(headlineRequest(list, (r) => r.mine)?.mine).toBe(true);
+  });
+});
+
+describe("whatsappLink", () => {
+  it("adds the Indian country code to ten digit numbers", () => {
+    expect(whatsappLink("98400 12345", "hi")).toBe("https://wa.me/919840012345?text=hi");
+    expect(whatsappLink("+91 98400 12345", "hi")).toBe("https://wa.me/919840012345?text=hi");
+    expect(whatsappLink("123", "hi")).toBeNull();
+    expect(whatsappLink(null, "hi")).toBeNull();
+  });
+});
+
+describe("isSpendSchemaMissing", () => {
+  it("accepts both Postgres and PostgREST codes", () => {
+    for (const code of ["42P01", "42703", "PGRST200", "PGRST204", "PGRST205"]) {
+      expect(isSpendSchemaMissing({ code })).toBe(true);
+    }
+    expect(isSpendSchemaMissing({ code: "23505" })).toBe(false);
+  });
+});
+
+describe("safeNextPath", () => {
+  it("keeps a path on this site", () => {
+    expect(safeNextPath("/facility/issues/abc?focus=spend")).toBe("/facility/issues/abc?focus=spend");
+  });
+  it("rejects other hosts and odd forms", () => {
+    for (const bad of ["https://evil.test", "//evil.test", "/\\evil.test", "/\t/evil.test", "/login", "", null]) {
+      expect(safeNextPath(bad)).toBe("/dashboard");
+    }
+  });
+});

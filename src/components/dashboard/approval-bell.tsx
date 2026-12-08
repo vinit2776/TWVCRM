@@ -1,5 +1,6 @@
 "use client";
 
+import { useTaskSpendSummary } from "@/hooks/use-task-spend-summary";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
@@ -146,7 +147,14 @@ export function ApprovalBell() {
     return unsub;
   }, [fetchApprovals]);
 
-  const pendingCount = approvals.length + pendingBills.length;
+  const { summary: spend, reload: reloadSpend } = useTaskSpendSummary();
+  // Task spends are decided on their ticket, so the bell lists and links them.
+  const pendingSpends = Object.entries(spend ?? {}).filter(
+    ([, s]) => s.bucket === "awaiting_approval" && s.waitingOnViewer
+  );
+  useEffect(() => { if (open) reloadSpend(); }, [open, reloadSpend]);
+
+  const pendingCount = approvals.length + pendingBills.length + pendingSpends.length;
 
   const handleBillAction = async (bill: PendingBill, action: "approve" | "reject", batchType?: PaymentBatchType) => {
     if (action === "approve" && !batchType) {
@@ -252,6 +260,7 @@ export function ApprovalBell() {
   const requestsCount = approvals.length;
   const tooltipParts: string[] = [];
   if (billsCount > 0) tooltipParts.push(`${billsCount} vendor bill${billsCount === 1 ? "" : "s"}`);
+  if (pendingSpends.length > 0) tooltipParts.push(`${pendingSpends.length} task spend${pendingSpends.length === 1 ? "" : "s"}`);
   if (requestsCount > 0) tooltipParts.push(`${requestsCount} other request${requestsCount === 1 ? "" : "s"}`);
   const tooltipTitle = tooltipParts.length > 0 ? `Pending: ${tooltipParts.join(" · ")}` : "Pending Approvals";
 
@@ -297,7 +306,20 @@ export function ApprovalBell() {
         </div>
 
         <div className="max-h-[480px] overflow-y-auto">
-          {approvals.length === 0 && pendingBills.length === 0 ? (
+          {pendingSpends.map(([issueId, s]) => (
+            <button
+              key={issueId}
+              type="button"
+              className="block w-full border-b px-4 py-3 text-left hover:bg-muted/30"
+              onClick={() => { setOpen(false); router.push(`/facility/issues/${issueId}?focus=spend`); }}
+            >
+              <Badge variant="secondary" className="bg-blue-100 text-blue-800 text-[10px] px-1.5 py-0">Task spend</Badge>
+              <p className="mt-1 text-xs">
+                <span className="font-medium">{s.issue_number}</span> · {s.pr_number} · {formatCurrency(s.amount)}
+              </p>
+            </button>
+          ))}
+          {pendingCount === 0 ? (
             <div className="px-4 py-8 text-center">
               <CheckCircle2 className="h-8 w-8 text-green-400 mx-auto mb-2" />
               <p className="text-sm text-muted-foreground">No pending approvals</p>

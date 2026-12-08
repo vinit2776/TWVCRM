@@ -1,0 +1,114 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/server";
+import { logIssueEvent } from "@/lib/facility";
+import { createNotificationsForUsers } from "@/lib/in-app-notifications";
+import { headlineRequest, spendState, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
+
+const SPEND_COLUMNS =
+  "id, pr_number, status, department, total_estimated_amount, requested_by, approved_by, approved_at, created_at, notes, rejection_reason, facility_issue_id, company_id, spend_vendor_id, spend_vendor_name, spend_po_suggested, spend_po_required, spend_after_work";
+
+export interface SpendRow extends SpendRequest {
+  department: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+  notes: string | null;
+  rejection_reason: string | null;
+  facility_issue_id: string;
+  company_id: string;
+  spend_vendor_id: string | null;
+  spend_vendor_name: string | null;
+  spend_po_suggested: boolean;
+  spend_after_work: boolean;
+}
+
+/** People who can appear in "waiting on". Pass an admin client: phones are not readable by every role. */
+export async function loadSpendPeople(admin: SupabaseClient, extraIds: string[] = []): Promise<SpendPerson[]> {
+  const filter = ["role.in.(admin,manager,office_admin)"];
+  if (extraIds.length) filter.push(`id.in.(${[...new Set(extraIds)].join(",")})`);
+  const { data, error } = await admin
+    .from("users")
+    .select("id, full_name, role, phone")
+    .eq("is_active", true)
+    .or(filter.join(","));
+  if (error) throw error;
+  return (data ?? []) as SpendPerson[];
+}
+
+export async function loadSpendRows(
+  client: SupabaseClient,
+  issueId?: string
+): Promise<{ rows: SpendRow[]; error: { code?: string; message: string } | null }> {
+  let query = client.from("purchase_requests").select(SPEND_COLUMNS).order("created_at", { ascending: false });
+  query = issueId ? query.eq("facility_issue_id", issueId) : query.not("facility_issue_id", "is", null).limit(1000);
+  const { data, error } = await query;
+  if (error) return { rows: [], error };
+  const rows = (data ?? []) as unknown as SpendRow[];
+
+  if (rows.length) {
+    const { data: orders } = await client
+      .from("purchase_orders")
+      .select("pr_id, po_number, status")
+      .in("pr_id", rows.map((r) => r.id))
+      .neq("status", "cancelled");
+    for (const row of rows) {
+      row.po_numbers = (orders ?? []).filter((o) => o.pr_id === row.id).map((o) => o.po_number as string);
+    }
+  }
+  return { rows, error: null };
+}
+
+/** One line per ticket for the task list and the approval surfaces. */
+export function summariseByIssue(
+  rows: SpendRow[],
+  ctx: { people: SpendPerson[]; threshold: number; viewerId: string }
+) {
+  const byIssue = new Map<string, SpendRow[]>();
+  for (const row of rows) byIssue.set(row.facility_issue_id, [...(byIssue.get(row.facility_issue_id) ?? []), row]);
+
+  const out: Record<string, ReturnType<typeof spendState> & { pr_id: string; pr_number: string; amount: number; extra: number; buckets: SpendBucket[] }> = {};
+  for (const [issueId, list] of byIssue) {
+    const head = headlineRequest(list, (r) => spendState(r, ctx).waitingOnViewer);
+    if (!head) continue;
+    out[issueId] = {
+      ...spendState(head, ctx),
+      pr_id: head.id,
+      pr_number: head.pr_number,
+      amount: Number(head.total_estimated_amount),
+      extra: list.filter((r) => r.status !== "cancelled").length - 1,
+      // Filters match any request on the ticket, not only the headline one.
+      buckets: [...new Set(list.filter((r) => r.status !== "cancelled").map((r) => spendState(r, ctx).bucket))],
+    };
+  }
+  return out;
+}
+
+/** Puts an approval or rejection on the ticket's timeline and tells the requester. Never throws. */
+export async function recordSpendDecision(
+  pr: { facility_issue_id: string; requested_by: string; pr_number: string; total_estimated_amount: number },
+  decision: { approved: boolean; poRequired: boolean; reason: string | null; decidedBy: string }
+) {
+  try {
+    const admin = createAdminClient();
+    const amount = `₹${Number(pr.total_estimated_amount).toLocaleString("en-IN")}`;
+    const message = decision.approved
+      ? `Approved ${amount} (${pr.pr_number}), ${decision.poRequired ? "purchase order to be issued" : "no purchase order"}`
+      : `Rejected ${amount} (${pr.pr_number}): ${decision.reason}`;
+    await logIssueEvent(admin, {
+      issueId: pr.facility_issue_id,
+      eventType: decision.approved ? "spend_approved" : "spend_rejected",
+      actorId: decision.decidedBy,
+      message,
+    });
+    await createNotificationsForUsers([pr.requested_by], {
+      type: decision.approved ? "task_spend_approved" : "task_spend_rejected",
+      title: decision.approved ? `${amount} approved` : `${amount} rejected`,
+      body: message,
+      entityType: "facility_issue",
+      entityId: pr.facility_issue_id,
+      url: `/facility/issues/${pr.facility_issue_id}?focus=spend`,
+    });
+  } catch (err) {
+    console.error("[task-spend] recording decision failed:", err instanceof Error ? err.message : "unknown");
+  }
+}

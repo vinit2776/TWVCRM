@@ -40,6 +40,20 @@ interface ComparisonRow {
   deltaPct: number | null; // null = new spend this period (no baseline)
 }
 
+/** Marks a request that is a spend raised from a task / work order. */
+function TicketTag({ pr }: { pr: PurchaseRequest }) {
+  if (!pr.facility_issue) return null;
+  return (
+    <Link
+      href={`/facility/issues/${pr.facility_issue.id}?focus=spend`}
+      className="mt-1 block w-fit whitespace-nowrap rounded-full bg-blue-100 px-2 py-0.5 font-sans text-[11px] text-blue-800"
+      onClick={(e) => e.stopPropagation()}
+    >
+      From {pr.facility_issue.issue_number}
+    </Link>
+  );
+}
+
 function groupByLocation(items: PurchaseRequest[]): LocationGroup[] {
   const map = new Map<string, LocationGroup>();
   for (const pr of items) {
@@ -435,6 +449,7 @@ function PurchaseRequestsContent() {
                       >
                         {pr.pr_number}
                       </Link>
+                      <TicketTag pr={pr} />
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -592,6 +607,7 @@ function PurchaseRequestsContent() {
                         >
                           {pr.pr_number}
                         </Link>
+                        <TicketTag pr={pr} />
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-1.5 flex-wrap">

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { safeNextPath } from "@/lib/safe-next-path";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -36,7 +37,7 @@ export default function LoginPage() {
     // Log the login event (fire-and-forget — don't block navigation)
     fetch("/api/auth/login-audit", { method: "POST" }).catch(() => {});
 
-    router.push("/dashboard");
+    router.push(safeNextPath(new URLSearchParams(window.location.search).get("next")));
   }
 
   return (

@@ -2614,6 +2614,13 @@ export interface PurchaseRequestItem {
 export interface PurchaseRequest {
   id: string;
   pr_number: string;
+  // Set when the request is a spend raised from a task / work order.
+  facility_issue_id?: string | null;
+  facility_issue?: { id: string; issue_number: string; title?: string } | null;
+  spend_vendor_name?: string | null;
+  spend_po_suggested?: boolean;
+  spend_po_required?: boolean | null;
+  spend_after_work?: boolean;
   company_id: string;
   department: ProcurementDepartment;
   location_id?: string;

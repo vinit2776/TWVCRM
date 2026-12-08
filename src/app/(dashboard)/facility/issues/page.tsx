@@ -13,6 +13,8 @@
  * Top-right action: Work Order → opens FacilityReportWizard.
  */
 
+import { SPEND_TONE_CLASSES } from "@/components/facility/task-spend-card";
+import { useTaskSpendSummary, type TaskSpendSummary } from "@/hooks/use-task-spend-summary";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -91,6 +93,8 @@ function FacilityIssuesPageInner() {
   const [slaBreached, setSlaBreached] = useState(false);
   const [assignedToFilter, setAssignedToFilter] = useState(() => searchParams.get("assigned_to") ?? "");
   const [attentionTile, setAttentionTile] = useState<AttentionTile | null>(null);
+  const [spendFilter, setSpendFilter] = useState<SpendFilter | null>(null);
+  const { summary: spend } = useTaskSpendSummary();
   const [filtersOpen, setFiltersOpen] = useState(() => !!searchParams.get("assigned_to"));
 
   const fetchData = async () => {
@@ -169,6 +173,9 @@ function FacilityIssuesPageInner() {
     if (attentionTile) {
       result = result.filter((i) => matchesAttentionTile(i, attentionTile));
     }
+    if (spendFilter && spend) {
+      result = result.filter((i) => matchesSpendFilter(spend[i.id], spendFilter));
+    }
     if (onlyUnowned) {
       // Sort: claim_sla_breached first, then by priority (critical → low), then by created_at
       const PRIORITY_WEIGHT: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -183,7 +190,7 @@ function FacilityIssuesPageInner() {
       });
     }
     return result;
-  }, [issues, search, onlyUnowned, assignedToFilter, attentionTile]);
+  }, [issues, search, onlyUnowned, assignedToFilter, attentionTile, spend, spendFilter]);
 
   // Group by assignee — "Unclaimed" pinned first (own bucket so tickets
   // nobody owns stay visible instead of disappearing until claimed), then
@@ -338,6 +345,17 @@ function FacilityIssuesPageInner() {
         )}
       </div>
 
+      {spend && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-muted-foreground mr-1">Spend</span>
+          {SPEND_FILTERS.map((f) => (
+            <Chip key={f.key} active={spendFilter === f.key} onClick={() => setSpendFilter((cur) => (cur === f.key ? null : f.key))}>
+              {f.label}
+            </Chip>
+          ))}
+        </div>
+      )}
+
       {/* ───── Filter drawer ───────────────────────────────────────────────── */}
       {filtersOpen && (
         <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
@@ -432,6 +450,11 @@ function FacilityIssuesPageInner() {
           <Wifi className="h-10 w-10 mx-auto opacity-30 mb-3" />
           No issues match these filters.
         </div>
+      ) : spendFilter ? (
+        // Flat, so resolved tickets are not hidden behind each person's "Closed" tab.
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filtered.map((i) => <IssueCard key={i.id} issue={i} spend={spend?.[i.id]} />)}
+        </div>
       ) : (
         <div className="space-y-3">
           {groupedByAssignee.map((group) => {
@@ -507,7 +530,7 @@ function FacilityIssuesPageInner() {
                     )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {activeItems.map((i) => (
-                        <IssueCard key={i.id} issue={i} />
+                        <IssueCard key={i.id} issue={i} spend={spend?.[i.id]} />
                       ))}
                     </div>
                   </div>
@@ -816,7 +839,23 @@ function computeTatBar(issue: FacilityIssue): { status: TatBarStatus; durationSe
   return { status, durationSec: total / 1000, delaySec: -(elapsed / 1000) };
 }
 
-function IssueCard({ issue }: { issue: FacilityIssue }) {
+type SpendFilter = "waiting_me" | "awaiting_approval" | "approved" | "sent_back" | "none";
+
+const SPEND_FILTERS: { key: SpendFilter; label: string }[] = [
+  { key: "waiting_me", label: "Waiting on me" },
+  { key: "awaiting_approval", label: "Awaiting approval" },
+  { key: "approved", label: "Approved" },
+  { key: "sent_back", label: "Rejected" },
+  { key: "none", label: "No spend" },
+];
+
+function matchesSpendFilter(spend: TaskSpendSummary | undefined, filter: SpendFilter): boolean {
+  if (filter === "none") return !spend;
+  if (!spend) return false;
+  return filter === "waiting_me" ? spend.waitingOnViewer : spend.buckets.includes(filter);
+}
+
+function IssueCard({ issue, spend }: { issue: FacilityIssue; spend?: TaskSpendSummary }) {
   const sla = issue.sla_target_at;
   const isOpen = ACTIVE_STATUSES.has(issue.status);
   const isUnowned = !issue.assigned_to && (issue.status === "new" || issue.status === "reopened");
@@ -888,6 +927,18 @@ function IssueCard({ issue }: { issue: FacilityIssue }) {
             <div className={cn("text-sm font-medium truncate min-w-0", isTask && "text-teal-950")}>{issue.title}</div>
             <LifecycleStepper status={issue.status} inline />
           </div>
+          {spend && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <span className={cn("text-[10px] px-1.5 py-0.5 rounded-full font-medium", SPEND_TONE_CLASSES[spend.tone])}>
+                {spend.label}{spend.extra > 0 ? ` +${spend.extra} more` : ""}
+              </span>
+              {spend.waitingOn && (
+                <span className="text-[11px] text-muted-foreground">
+                  Waiting on {spend.waitingOnViewer ? "you" : spend.waitingOn}
+                </span>
+              )}
+            </div>
+          )}
           <div className={cn("text-xs mt-1 flex flex-wrap gap-2", isTask ? "text-teal-700" : "text-muted-foreground")}>
             <span>{issue.location?.name ?? "—"}</span>
             {issue.category?.name && <><span>·</span><span>{issue.category.name}</span></>}
