@@ -108,7 +108,7 @@ import { ContractRenewalEditDialog } from "@/components/contracts/contract-renew
 import { StartExitDialog } from "@/components/contracts/exit/start-exit-dialog";
 import { ExitCard } from "@/components/contracts/exit/exit-card";
 import { useExit } from "@/components/contracts/exit/use-exit";
-import { EXIT_START_ROLES } from "@/lib/contract-exit";
+import { EXIT_START_ROLES, exitStartKind } from "@/lib/contract-exit";
 import { ContractExtendDialog } from "@/components/contracts/contract-extend-dialog";
 import { ContractPricingSplitDialog } from "@/components/contracts/contract-pricing-split-dialog";
 import { pricingCorrectionBlocker } from "@/lib/contract-pricing-split";
@@ -1548,7 +1548,7 @@ export default function ContractDetailPage({
           )}
           {/* Exit replaces one-click Terminate for live contracts: notice, inspection
               and settlement happen on the exit page, and completing it terminates. */}
-          {["active", "renewal_in_progress"].includes(contract.status) && (EXIT_START_ROLES as readonly string[]).includes(userRole ?? "") && (
+          {exitStartKind(contract.status) && (EXIT_START_ROLES as readonly string[]).includes(userRole ?? "") && (
             exitView ? (
               <Button asChild variant="outline">
                 <Link href={`/contracts/${contract.id}/exit`}>
@@ -1557,9 +1557,9 @@ export default function ContractDetailPage({
                 </Link>
               </Button>
             ) : (
-              <Button variant="destructive" onClick={() => setStartExitOpen(true)}>
+              <Button variant={exitStartKind(contract.status) === "release" ? "outline" : "destructive"} onClick={() => setStartExitOpen(true)}>
                 <XCircle className="mr-2 h-4 w-4" />
-                Start exit
+                {exitStartKind(contract.status) === "release" ? "Release deposit" : "Start exit"}
               </Button>
             )
           )}
@@ -3252,6 +3252,7 @@ export default function ContractDetailPage({
         open={startExitOpen}
         onOpenChange={setStartExitOpen}
         onStarted={() => { reloadExit(); fetchContract(false); }}
+        releaseOnly={exitStartKind(contract.status) === "release"}
       />
 
       <Dialog open={terminateOpen} onOpenChange={setTerminateOpen}>

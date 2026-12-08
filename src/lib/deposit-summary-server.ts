@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { CONTRACT_PRE_ACTIVATION_STATUSES, CONTRACT_QUOTA_LOCKED_STATUSES } from "@/lib/constants";
 import { contractDepositRequirement, depositShortfall } from "@/lib/deposit-requirement";
 import { buildDepositBreakdown } from "@/lib/deposit-breakdown";
+import { loadTransferTotals } from "@/lib/deposit-transfer-server";
 import { proposalHeldDeposits } from "@/lib/proposal-held-deposit";
 
 export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClient, leadId: string) {
@@ -24,7 +25,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
 
   if (!contracts || contracts.length === 0) {
     return {
-      lead_id: leadId, total_required: 0, deposit_collected: 0, committed: 0, available: 0,
+      transfers: [], lead_id: leadId, total_required: 0, deposit_collected: 0, committed: 0, available: 0,
       total_shortfall: 0, unavailable_reason: "no_deposit", contracts: [],
       on_proposal: 0, collect_on_proposal: null,
       breakdown: buildDepositBreakdown({ contracts: [], excludedIds: new Set(), requiredFor: () => 0, paidTopups: [], committed: 0, available: 0 }),
@@ -181,17 +182,42 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     .eq("source_lead_id", leadId)
     .eq("status", "paid");
 
+  const transfers = await loadTransferTotals(admin, leadId);
+
   const breakdownDetail = buildDepositBreakdown({
     contracts,
     excludedIds: excludedFromRequiredIds,
     requiredFor,
     paidTopups: (topupRows ?? []).map((t) => ({ amount: Number(t.amount), category: String(t.category) })),
     committed: Number(balance.committed || 0),
+    transfers,
     available: Number(balance.available || 0),
     onProposal: held,
   });
 
+  const { data: moves } = await admin
+    .from("deposit_transfers")
+    .select(`id, from_lead_id, to_lead_id, amount, status,
+      from_lead:leads!deposit_transfers_from_lead_id_fkey(first_name, last_name, company),
+      to_lead:leads!deposit_transfers_to_lead_id_fkey(first_name, last_name, company)`)
+    .or(`from_lead_id.eq.${leadId},to_lead_id.eq.${leadId}`)
+    .neq("status", "rejected")
+    .order("requested_at");
+  type Name = { first_name: string | null; last_name: string | null; company: string | null } | null;
+  const transferRows = (moves ?? []).map((t) => {
+    const outgoing = t.from_lead_id === leadId;
+    const other = (outgoing ? t.to_lead : t.from_lead) as unknown as Name;
+    return {
+      id: t.id as string,
+      direction: outgoing ? ("out" as const) : ("in" as const),
+      other_name: other?.company || `${other?.first_name ?? ""} ${other?.last_name ?? ""}`.trim() || "Customer",
+      amount: Number(t.amount),
+      pending: t.status === "pending_approval",
+    };
+  });
+
   return {
+    transfers: transferRows,
     lead_id: leadId,
     total_required: totalRequired,
     deposit_collected: balance.deposit_collected,
