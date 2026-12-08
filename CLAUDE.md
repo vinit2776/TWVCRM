@@ -239,6 +239,8 @@ A book's `current_balance` is the sum of its `petty_cash_ledger` rows (migration
 1. **Procurement** (`/procurement/bills/[id]`): Create bills, attach invoices. `admin` approves/rejects — `manager` cannot (`canApproveOrReject` in `src/app/api/procurement/bills/[id]/route.ts` is `role === "admin"`). **No payment recording here.**
 2. **Finance > Acc Payables** (`/accounting/vendor-payments/[id]`): `accounts`/`admin`/`office_admin` record payments on approved bills only. Uses `VendorEmailBanner` (`src/components/finance-intelligence/vendor-email-banner.tsx`) to prompt for missing vendor emails.
 
+`vendor_bills`, `vendor_bill_payments` and `vendor_bill_tds` are **server-write only** (migration `00789`): signed-in users can read them, not write them. A new write goes through an API route that checks the role and then uses `createAdminClient()`. `src/lib/__tests__/vendor-bill-server-writes.test.ts` enforces this.
+
 ### Price tolerance (goods POs)
 
 Lets the final vendor invoice drift from the PO value without a hard block (migration `00610`). Not offered for AMC/service POs (fixed cycle amounts).
