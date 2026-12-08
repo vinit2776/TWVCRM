@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import {
-  EXIT_COMPLETE_ROLES, EXIT_CHARGE_ROLES, EXIT_START_ROLES, isEarlyExit, validateExitDates,
+  EXIT_COMPLETE_ROLES, EXIT_CHARGE_ROLES, EXIT_START_ROLES, exitStartKind, isEarlyExit, istDateOf, validateExitDates,
 } from "@/lib/contract-exit";
 import { getLiveExit, loadExitView, notifyAllUsers } from "@/lib/contract-exit-server";
 import { getLatestSettlement, getLiveSettlement } from "@/lib/exit-settlement-server";
@@ -14,8 +14,9 @@ const VIEW_ROLES = ["admin", "manager", "sales_rep", "floor_manager", "accounts"
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid date");
 
 const startSchema = z.object({
-  notice_received_on: ymd,
-  last_day: ymd,
+  // Not asked for on a terminated contract: its termination date is used.
+  notice_received_on: ymd.optional(),
+  last_day: ymd.optional(),
   reason: z.string().trim().min(1, "A reason is required"),
 });
 
@@ -52,6 +53,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 /**
  * POST /api/contracts/[id]/exit — record the customer's notice and start the exit.
  * Nothing is sent to the customer. Every active CRM user gets an internal notice.
+ *
+ * On a contract already terminated it opens a completed exit instead, so the
+ * deposit can still be released. No team notice: nothing about access changes.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -63,28 +67,37 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const parsed = startSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid request" }, { status: 400 });
-  const { notice_received_on, last_day, reason } = parsed.data;
-  const dates = validateExitDates(notice_received_on, last_day);
-  if (!dates.ok) return NextResponse.json({ error: dates.error }, { status: 400 });
+  const { reason } = parsed.data;
 
   const admin = createAdminClient();
   const { data: contract } = await admin
     .from("contracts")
-    .select("id, contract_number, status, end_date, seats, lead:leads!contracts_lead_id_fkey(first_name, last_name, company), location:locations!contracts_location_id_fkey(name)")
+    .select("id, contract_number, status, end_date, seats, terminated_at, terminated_by, lead:leads!contracts_lead_id_fkey(first_name, last_name, company), location:locations!contracts_location_id_fkey(name)")
     .eq("id", id)
     .single();
   if (!contract) return NextResponse.json({ error: "Contract not found" }, { status: 404 });
-  if (!["active", "renewal_in_progress"].includes(contract.status)) {
-    return NextResponse.json({ error: `An exit can only be started on a live contract. This one is "${contract.status}".` }, { status: 400 });
+  const kind = exitStartKind(contract.status);
+  if (!kind) {
+    return NextResponse.json({ error: `An exit can't be started on a "${contract.status}" contract.` }, { status: 400 });
   }
   if (await getLiveExit(admin, id)) {
     return NextResponse.json({ error: "This contract already has an exit in progress." }, { status: 409 });
   }
 
+  const endedAt = kind === "release" ? ((contract.terminated_at as string | null) ?? new Date().toISOString()) : null;
+  const endedOn = endedAt ? istDateOf(new Date(endedAt)) : null;
+  const notice_received_on = endedOn ?? parsed.data.notice_received_on ?? "";
+  const last_day = endedOn ?? parsed.data.last_day ?? "";
+  const dates = validateExitDates(notice_received_on, last_day);
+  if (!dates.ok) return NextResponse.json({ error: dates.error }, { status: 400 });
+
   const early = isEarlyExit(last_day, contract.end_date as string | null);
   const { data: row, error } = await admin
     .from("contract_exits")
-    .insert({ contract_id: id, notice_received_on, last_day, reason, is_early_exit: early, started_by: me.id })
+    .insert({
+      contract_id: id, notice_received_on, last_day, reason, is_early_exit: early, started_by: me.id,
+      ...(endedAt && { status: "completed", completed_at: endedAt, completed_by: contract.terminated_by }),
+    })
     .select("id")
     .single();
   if (error) return NextResponse.json({ error: error.message }, { status: error.code === "23505" ? 409 : 500 });
@@ -93,6 +106,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     entityType: "contract", entityId: id, action: "exit_started", performedBy: me.id,
     changes: { notice_received_on: { old: null, new: notice_received_on }, last_day: { old: null, new: last_day }, reason: { old: null, new: reason }, early_exit: { old: null, new: early } },
   });
+
+  if (kind === "release") return NextResponse.json({ data: { id: row.id } }, { status: 201 });
 
   // A recorded notice ends any automatic renewal. No-op unless one was switched on.
   await stopAutoRenewal(admin, id, me.id, AUTO_RENEW_STOP_REASONS.exitStarted);
