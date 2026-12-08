@@ -275,20 +275,22 @@ export default function CaseDetailPage({
         </div>
       )}
 
-      <SpecialClauseCard
-        subject={{ kind: "case", id }}
-        status={caseData.special_clause_status}
-        locked={caseData.ll_agreement_status === "executed" || caseData.ll_agreement_status === "signing" || caseData.agreement_status === "executed"}
-        userRole={user?.role ?? null}
-        facts={{
-          "Customer": caseData.client_company_name || caseData.client_name || "",
-          "Service": VO_PURPOSE_LABELS[caseData.purpose as keyof typeof VO_PURPOSE_LABELS] ?? String(caseData.purpose ?? ""),
-          "Licence fee (before tax)": caseData.rate ? formatCurrency(caseData.rate) : "",
-          "Term": termLabel(caseData.tenure_months, caseData.tenure_extra_days),
-          "Security deposit": caseData.security_deposit ? formatCurrency(caseData.security_deposit) : "None",
-        }}
-        onChanged={refetch}
-      />
+      <div id="special-clause">
+        <SpecialClauseCard
+          subject={{ kind: "case", id }}
+          status={caseData.special_clause_status}
+          locked={caseData.ll_agreement_status === "executed" || caseData.ll_agreement_status === "signing" || caseData.agreement_status === "executed"}
+          userRole={user?.role ?? null}
+          facts={{
+            "Customer": caseData.client_company_name || caseData.client_name || "",
+            "Service": VO_PURPOSE_LABELS[caseData.purpose as keyof typeof VO_PURPOSE_LABELS] ?? String(caseData.purpose ?? ""),
+            "Licence fee (before tax)": caseData.rate ? formatCurrency(caseData.rate) : "",
+            "Term": termLabel(caseData.tenure_months, caseData.tenure_extra_days),
+            "Security deposit": caseData.security_deposit ? formatCurrency(caseData.security_deposit) : "None",
+          }}
+          onChanged={refetch}
+        />
+      </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex-wrap">
@@ -528,7 +530,7 @@ export default function CaseDetailPage({
         </TabsContent>
 
         <TabsContent value="agreement" className="mt-4">
-          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} />
+          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} onOpenTab={setActiveTab} />
         </TabsContent>
 
         <TabsContent value="billing" className="mt-4">

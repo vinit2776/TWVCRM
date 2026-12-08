@@ -36,13 +36,15 @@ export function PrintSettingsCard(props: Props) {
   const [format, setFormat] = useState<string>(props.savedFormat ?? "");
   const [issued, setIssued] = useState(props.savedStampIssueDate ?? "");
   const [executed, setExecuted] = useState(props.savedExecutionDate ?? "");
+  const savedValidFrom = props.startDate?.slice(0, 10) ?? "";
+  const [validFrom, setValidFrom] = useState(savedValidFrom);
   const [paper, setPaper] = useState<string>(props.savedPaperSize ?? "a4");
   const [startMm, setStartMm] = useState(String(props.savedStartMm ?? DEFAULT_STAMP_START_MM));
   const [saving, setSaving] = useState(false);
   const startValid = Number(startMm) >= MIN_STAMP_START_MM && Number(startMm) <= MAX_STAMP_START_MM;
 
   const executionShown = executed || (format === "a4" ? todayInIndia() : "");
-  const check = checkAgreementDates({ format, stampIssueDate: issued, executionDate: executionShown, startDate: props.startDate });
+  const check = checkAgreementDates({ format, stampIssueDate: issued, executionDate: executionShown, startDate: validFrom });
   // "Enter both dates" is a prompt, not a mistake; only a wrong order is shown in red.
   const wrongOrder = needsStampDate(format) && !!issued && !!executed && !!check.error;
 
@@ -54,12 +56,14 @@ export function PrintSettingsCard(props: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           agreement_id: agreementId, print_format: format, stamp_issue_date: issued, execution_date: executionShown,
+          // Only when changed: it moves the case's own start date.
+          ...(validFrom && validFrom !== savedValidFrom ? { valid_from: validFrom } : {}),
           ...(format === "stamp" ? { stamp_paper_size: paper, stamp_start_mm: Number(startMm) } : {}),
         }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error || "Could not save");
-      toast.success("Saved. The agreement now carries this date.");
+      toast.success("Saved. The agreement now carries these dates.");
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save");
@@ -69,7 +73,7 @@ export function PrintSettingsCard(props: Props) {
   };
 
   return (
-    <div className="rounded-md border p-3 text-sm">
+    <div id="printing-and-dates" className="rounded-md border p-3 text-sm">
       <p className="mb-2 font-medium">Printing and dates</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="space-y-1">
@@ -91,6 +95,15 @@ export function PrintSettingsCard(props: Props) {
           <div className="space-y-1">
             <Label htmlFor="execution-date">Execution date</Label>
             <Input id="execution-date" type="date" value={executionShown} onChange={(e) => setExecuted(e.target.value)} disabled={locked} />
+          </div>
+        )}
+        {format && (
+          <div className="space-y-1">
+            <Label htmlFor="valid-from">Valid from</Label>
+            <Input id="valid-from" type="date" value={validFrom} onChange={(e) => setValidFrom(e.target.value)} disabled={locked} />
+            {validFrom !== savedValidFrom && (
+              <p className="text-xs text-muted-foreground">Saving also moves the case&apos;s start and end dates.</p>
+            )}
           </div>
         )}
       </div>

@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkAgreementDates, applyExecutionDate, todayInIndia, CHOOSE_PRINT_FORMAT } from "@/lib/agreement-dates";
+import {
+  checkAgreementDates, applyExecutionDate, caseEndAfterStartChange, todayInIndia, CHOOSE_PRINT_FORMAT, VALID_FROM_BEFORE_EXECUTION,
+} from "@/lib/agreement-dates";
 
 const stamp = { format: "stamp", stampIssueDate: "2027-01-10", executionDate: "2027-01-10", startDate: "2027-01-10" };
 
@@ -20,10 +22,24 @@ describe("checkAgreementDates", () => {
     expect(checkAgreementDates(stamp).error).toBeNull();
     expect(checkAgreementDates({ ...stamp, executionDate: "2027-01-09" }).error).toContain("can't be before");
   });
-  it("only warns when the term starts before the stamp was issued", () => {
-    const r = checkAgreementDates({ ...stamp, startDate: "2027-01-01T00:00:00Z" });
-    expect(r.error).toBeNull();
-    expect(r.warning).toContain("starts before");
+  it.each(["a4", "stamp", "estamp"])("warns, without blocking, when valid from is before execution on %s", (format) => {
+    const r = checkAgreementDates({ ...stamp, format, startDate: "2027-01-09T00:00:00Z" });
+    expect(r).toEqual({ error: null, warning: VALID_FROM_BEFORE_EXECUTION });
+  });
+  it("accepts valid from on or after the execution date", () => {
+    expect(checkAgreementDates(stamp).warning).toBeNull();
+    expect(checkAgreementDates({ ...stamp, startDate: "2027-03-01" }).warning).toBeNull();
+  });
+});
+
+describe("case end date after valid from moves", () => {
+  const kase = { start_date: "2027-01-10", end_date: "2027-12-09", tenure_months: 11 };
+  it("follows a derived end date later or earlier", () => {
+    expect(caseEndAfterStartChange(kase, "2027-01-20")).toBe("2027-12-19");
+    expect(caseEndAfterStartChange(kase, "2027-01-05")).toBe("2027-12-04");
+  });
+  it("never pulls back an end date set by a renewal", () => {
+    expect(caseEndAfterStartChange({ ...kase, end_date: "2028-11-09" }, "2027-01-20")).toBe("2028-11-09");
   });
 });
 

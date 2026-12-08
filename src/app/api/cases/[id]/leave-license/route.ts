@@ -1,3 +1,4 @@
+import { agreementNextSteps } from "@/lib/agreement-next-steps";
 import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
 import { applyExecutionDate } from "@/lib/agreement-dates";
 import { executedInvoiceWarning } from "@/lib/agreement-signing-gate";
@@ -86,8 +87,12 @@ export async function GET(
     .eq("id", caseId)
     .maybeSingle();
 
+  // Null means the checks could not be read, which is not the same as nothing outstanding.
+  const nextSteps = await agreementNextSteps(adminSupabase, caseId, agreement).catch(() => null);
+
   return NextResponse.json({
     data: agreement,
+    next_steps: nextSteps,
     print_format: printCase?.agreement_print_format ?? null,
     pdf_url: pdfUrl,
     unpaid_warning: unpaidWarning,
@@ -439,6 +444,8 @@ export async function PUT(
     .from("case_agreements")
     .update({
       variables: mergedVars,
+      // The Valid From shown on the agreement follows the start date printed in it.
+      ...(typeof updatedVars.start_date === "string" && updatedVars.start_date ? { valid_from: updatedVars.start_date.slice(0, 10) } : {}),
       generated_document_id: docRecord?.id,
       status: "draft",
     })
