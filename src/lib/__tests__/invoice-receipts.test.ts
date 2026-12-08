@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { invoicePosition, revenueLocation, revenueStream } from "@/lib/invoice-receipts";
+import { invoicePosition, revenueLocation, revenueStream, rowStatementRank } from "@/lib/invoice-receipts";
 
 describe("invoicePosition", () => {
   it("adds a month's rent and usage invoices, counting TDS as paid", () => {
@@ -28,6 +28,16 @@ describe("invoicePosition", () => {
         { status: "finalized", total_amount: 100 },
       ]).balance
     ).toBe(100);
+  });
+});
+
+describe("rowStatementRank", () => {
+  it("shows an owing invoice before a paid one or a draft, and never a voided one", () => {
+    const rank = (status: string, payment_status?: string) => rowStatementRank({ status, payment_status });
+    expect(rank("finalized", "unpaid")).toBeGreaterThan(rank("finalized", "paid"));
+    expect(rank("exported", "paid")).toBeGreaterThan(rank("draft"));
+    expect(rank("voided")).toBe(0);
+    expect(rank("discarded")).toBe(0);
   });
 });
 
