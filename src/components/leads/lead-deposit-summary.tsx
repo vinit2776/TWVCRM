@@ -18,6 +18,8 @@ import { ShieldCheck, Loader2 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { CONTRACT_STATUS_LABELS } from "@/lib/constants";
 import { DepositCollectDialog } from "@/components/contracts/deposit-collect-dialog";
+import { DepositTransferSection } from "@/components/leads/deposit-transfer-section";
+import { DEPOSIT_TRANSFER_REQUEST_ROLES } from "@/lib/deposit-transfer";
 
 interface ContractBreakdownRow {
   contract_id: string;
@@ -56,6 +58,9 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
   const [loading, setLoading] = useState(true);
   const [collectFor, setCollectFor] = useState<{ contractId: string; shortfall: number } | null>(null);
 
+  const [transferOpen, setTransferOpen] = useState(false);
+
+  const canTransfer = (DEPOSIT_TRANSFER_REQUEST_ROLES as readonly string[]).includes(currentUserRole ?? "");
   const canCollect = ["admin", "manager", "accounts"].includes(currentUserRole ?? "");
 
   const load = useCallback(() => {
@@ -69,7 +74,7 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
 
   useEffect(() => { load(); }, [load]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <Card id="security-deposit">
         <CardContent className="p-4">
@@ -97,10 +102,15 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
           <h3 className="text-sm font-semibold">
             Security deposit{multiContract ? " (consolidated across all contracts)" : ""}
           </h3>
+          {canTransfer && data.available > 0 && (
+            <Button size="sm" variant="outline" className="ml-auto h-7 text-xs" onClick={() => setTransferOpen(true)}>
+              Transfer
+            </Button>
+          )}
           {collectTarget && canCollect && (
             <Button
               size="sm"
-              className="ml-auto h-7 text-xs"
+              className={`h-7 text-xs ${canTransfer && data.available > 0 ? "" : "ml-auto"}`}
               onClick={() => setCollectFor({ contractId: collectTarget.contract_id, shortfall: data.total_shortfall })}
             >
               Collect balance
@@ -155,6 +165,14 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
             ))}
           </div>
         )}
+
+        <DepositTransferSection
+          leadId={leadId}
+          position={{ required: data.total_required, available: data.available }}
+          open={transferOpen}
+          onOpenChange={setTransferOpen}
+          onChanged={load}
+        />
       </CardContent>
 
       {collectFor && (

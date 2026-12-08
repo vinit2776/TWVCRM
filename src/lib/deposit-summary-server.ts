@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { CONTRACT_QUOTA_LOCKED_STATUSES } from "@/lib/constants";
 import { contractDepositRequirement, depositShortfall } from "@/lib/deposit-requirement";
 import { buildDepositBreakdown } from "@/lib/deposit-breakdown";
+import { loadTransferTotals } from "@/lib/deposit-transfer-server";
 
 export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClient, leadId: string) {
   const { data: contracts, error } = await db
@@ -141,12 +142,15 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     .eq("source_lead_id", leadId)
     .eq("status", "paid");
 
+  const transfers = await loadTransferTotals(admin, leadId);
+
   const breakdownDetail = buildDepositBreakdown({
     contracts,
     excludedIds: excludedFromRequiredIds,
     requiredFor,
     paidTopups: (topupRows ?? []).map((t) => ({ amount: Number(t.amount), category: String(t.category) })),
     committed: Number(balance.committed || 0),
+    transfers,
     available: Number(balance.available || 0),
   });
 
