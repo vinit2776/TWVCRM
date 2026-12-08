@@ -3,6 +3,8 @@ import {
   acceptedDeductionTotal,
   approvalAfterDeductionAdded,
   billGrossPayable,
+  billPayableCeiling,
+  deductionSnapshot,
   newDeductionSchema,
   claimedDeductionTotal,
   creditNoteAwaited,
@@ -190,5 +192,37 @@ describe("newDeductionSchema", () => {
     const r = newDeductionSchema.safeParse({ ...ok, files: [{ file_url: "https://x.test/a.jpg", file_name: "a.jpg" }] });
     expect(r.success && r.data.files[0].file_role).toBe("proof");
     expect(newDeductionSchema.safeParse({ ...ok, files: [{ file_url: "nope", file_name: "a" }] }).success).toBe(false);
+  });
+});
+
+describe("payable ceiling", () => {
+  const bill = { total_amount: 118000, gst_amount: 21240, approved_amount: 118000 };
+  it("is approved base plus GST when nothing was accepted (unchanged for existing bills)", () => {
+    expect(billPayableCeiling(bill)).toBe(139240);
+    expect(billPayableCeiling({ ...bill, deduction_amount: 0, deduction_gst: 0 })).toBe(139240);
+    expect(billPayableCeiling({ total_amount: 1000, gst_amount: null, approved_amount: null })).toBe(1000);
+  });
+  it("is lowered by accepted deductions, amount and GST (mock scenario)", () => {
+    expect(billPayableCeiling({ ...bill, deduction_amount: 21000, deduction_gst: 3240 })).toBe(115000);
+  });
+  it("keeps a partial-approval hold separate from a deduction", () => {
+    expect(billPayableCeiling({ ...bill, approved_amount: 100000, deduction_amount: 10000, deduction_gst: 0 })).toBe(111240);
+  });
+  it("uses a GST value entered in the same step, and never goes negative", () => {
+    expect(billPayableCeiling({ ...bill, deduction_amount: 3000 }, 0)).toBe(115000);
+    expect(billPayableCeiling({ total_amount: 100, deduction_amount: 500 })).toBe(0);
+  });
+  it("accepts numeric strings as Postgres returns them", () => {
+    expect(billPayableCeiling({ total_amount: "118000.00", gst_amount: "21240.00", approved_amount: "118000.00", deduction_amount: "3000.00", deduction_gst: "0.00" })).toBe(136240);
+  });
+});
+
+describe("deduction snapshot at approval", () => {
+  it("sums only accepted deductions", () => {
+    const rows = [accepted(18000, 3240), accepted(3000, 0, { kind: "damage_recovery" }), row({ status: "rejected" }), row({ status: "withdrawn" })];
+    expect(deductionSnapshot(rows)).toEqual({ deduction_amount: 21000, deduction_gst: 3240 });
+  });
+  it("is zero with none", () => {
+    expect(deductionSnapshot([])).toEqual({ deduction_amount: 0, deduction_gst: 0 });
   });
 });

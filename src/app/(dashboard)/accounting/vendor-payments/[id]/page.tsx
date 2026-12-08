@@ -1,5 +1,6 @@
 "use client";
 
+import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
 import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
@@ -89,6 +90,9 @@ type ChainData = {
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null; approval_code: string | null;
     approved_amount: number | null;
+    /** Accepted vendor deductions snapshotted at approval; they lower the payable ceiling. */
+    deduction_amount?: number | null;
+    deduction_gst?: number | null;
     approved_amount_note: string | null;
     approved_amount_reason: string | null;
     gst_rate: number | null;
@@ -424,7 +428,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
       // total_amount = base (pre-GST). gst_amount is additive. Ceiling = approved_base + gst_amount.
       const gstAmtPrefill = Number(data.bill.gst_amount ?? 0);
       const totalAmtPrefill = Number(data.bill.total_amount ?? 0);
-      const approvedCeiling = Number(data.bill.approved_amount ?? totalAmtPrefill) + gstAmtPrefill;
+      const approvedCeiling = billPayableCeiling({ ...data.bill, total_amount: totalAmtPrefill }, gstAmtPrefill);
       const approvedOutstandingPrefill = Math.max(0, approvedCeiling - Number(data.bill.amount_paid ?? 0));
       if (approvedOutstandingPrefill > 0) setPayAmount(String(Math.round(approvedOutstandingPrefill)));
       // If a bill edit cleared gst_set_at, pre-fill the inline GST input so the
@@ -501,9 +505,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
   const hasUnappliedGst = parseFloat(inlineGstAmount) > 0 && billGstAmount === 0;
   // total_amount IS the base (pre-GST). gst_amount is additive on top.
   const billBaseAmount = bill ? Number(bill.total_amount ?? 0) : 0;
-  const approvedCeiling = bill
-    ? Number(bill.approved_amount ?? billBaseAmount) + billGstAmount
-    : 0;
+  const approvedCeiling = bill ? billPayableCeiling({ ...bill, total_amount: billBaseAmount }, billGstAmount) : 0;
   const approvedOutstanding = bill ? Math.max(0, approvedCeiling - Number(bill.amount_paid ?? 0)) : 0;
   const isPartialApproval = bill ? (bill.approved_amount !== null && Number(bill.approved_amount) < billBaseAmount) : false;
   const balancePendingApproval = isPartialApproval && bill ? billBaseAmount - Number(bill.approved_amount ?? 0) : 0;
@@ -582,7 +584,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
         const { data } = await chainRes.json();
         setChain(data);
         const gstAmtNew = Number(data.bill.gst_amount ?? 0);
-        const newCeiling = Number(data.bill.approved_amount ?? data.bill.base_amount ?? data.bill.total_amount) + gstAmtNew;
+        const newCeiling = billPayableCeiling({ ...data.bill, approved_amount: data.bill.approved_amount ?? data.bill.base_amount ?? data.bill.total_amount }, gstAmtNew);
         const newOutstanding = Math.max(0, newCeiling - Number(data.bill.amount_paid ?? 0));
         if (newOutstanding > 0) setPayAmount(String(Math.round(newOutstanding)));
       }

@@ -653,6 +653,15 @@ Keep PRs small. If it's bigger than ~400 lines of diff, consider splitting.
 - Feature flags for risky launches — ship dark, enable for a small cohort, then expand.
 - Rollback: Vercel "Promote previous deployment" is one click. Supabase migrations need explicit rollback SQL.
 
+### Staging workflow (contributors)
+
+1. Branch from `main`: `feat/<short-description>`.
+2. Open a PR **into `staging`**. It needs only passing CI, no approval; merge it yourself.
+3. Test on the staging site (amber STAGING banner visible, staging Supabase only).
+4. Once it works, open a PR from the **same feature branch into `main`**. That PR needs the owner's review and approval.
+
+Never merge `staging` into `main` wholesale: it can carry other people's untested changes past review. `staging` is reset to `main` periodically by the owner.
+
 ---
 
 ## When in Doubt
