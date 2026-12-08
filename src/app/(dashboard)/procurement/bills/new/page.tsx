@@ -15,12 +15,18 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate } from "@/lib/utils";
 import { AlertTriangle } from "lucide-react";
-import type { ProcurementVendor, PurchaseOrder, Company, RecurringBillRule } from "@/types";
+import type { ProcurementVendor, PurchaseOrder, Company, RecurringBillRule, VendorBillingAccount } from "@/types";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
+import {
+  accountAppearsOnInvoice, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber, pickRule, previewVerdict, type Verdict,
+} from "@/lib/procurement/billing-accounts";
+import {
+  ApprovalVerdict, BillAccountFields, EMPTY_BILL_ACCOUNT, NEW_ACCOUNT, NO_ACCOUNT, type BillAccountValue,
+} from "@/components/procurement/bill-account-fields";
 import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
@@ -100,8 +106,10 @@ function NewVendorBillForm() {
   const [loadingPo, setLoadingPo] = useState(false);
   const [vendorLocked, setVendorLocked] = useState(false);
 
-  // Recurring-bill (blanket approval) rule for the selected vendor, if any
-  const [activeRule, setActiveRule] = useState<RecurringBillRule | null>(null);
+  // Pre-approval rules and saved accounts for the selected vendor
+  const [vendorRules, setVendorRules] = useState<RecurringBillRule[]>([]);
+  const [accounts, setAccounts] = useState<VendorBillingAccount[]>([]);
+  const [account, setAccount] = useState<BillAccountValue>(EMPTY_BILL_ACCOUNT);
 
   // Company selector — required for standalone bills (no PO); inherited read-only when a PO is linked
   const [companyId, setCompanyId] = useState<string>("");
@@ -211,19 +219,23 @@ function NewVendorBillForm() {
     return () => { cancelled = true; };
   }, [vendorId, poId]);
 
-  // Recurring-bill rule lookup — tells the user upfront whether this vendor is
-  // pre-approved so they don't have to check the vendor's Recurring Bills tab first.
+  // Rule and account lookup — tells the user before saving whether this bill will skip approval.
   useEffect(() => {
-    if (!vendorId) { setActiveRule(null); return; }
+    setVendorRules([]);
+    setAccounts([]);
+    setAccount(EMPTY_BILL_ACCOUNT);
+    if (!vendorId) return;
     let cancelled = false;
-    fetch(`/api/procurement/vendors/${vendorId}/recurring-bill-rules`)
-      .then((r) => r.json())
-      .then((json) => {
-        if (cancelled) return;
-        const rules: RecurringBillRule[] = json.data ?? [];
-        setActiveRule(rules.find((r) => r.status === "active") ?? null);
-      })
-      .catch(() => { if (!cancelled) setActiveRule(null); });
+    const load = (path: string) =>
+      fetch(`/api/procurement/vendors/${vendorId}/${path}`)
+        .then((r) => r.json())
+        .then((json) => json.data ?? [])
+        .catch(() => []);
+    Promise.all([load("recurring-bill-rules"), load("billing-accounts")]).then(([rules, saved]) => {
+      if (cancelled) return;
+      setVendorRules(rules);
+      setAccounts(saved);
+    });
     return () => { cancelled = true; };
   }, [vendorId]);
 
@@ -429,6 +441,44 @@ function NewVendorBillForm() {
     return null;
   })();
 
+  const showAccount = !!vendorId && !poId && !showElectricity;
+  const addingAccount = showAccount && account.choice === NEW_ACCOUNT;
+  const selectedAccountId = showAccount && accounts.some((a) => a.id === account.choice) ? account.choice : null;
+  const invoiceAccountNumbers = useMemo(
+    () => (invoiceCheck.status === "ok" ? invoiceCheck.extracted.accountNumbers ?? [] : []),
+    [invoiceCheck],
+  );
+  // The invoice names the account: pick it for the user, without overriding their own choice.
+  useEffect(() => {
+    if (invoiceAccountNumbers.length === 0) return;
+    const match = accounts.find((a) => accountAppearsOnInvoice(a.account_number, invoiceAccountNumbers));
+    if (match) setAccount((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: match.id } : current));
+  }, [accounts, invoiceAccountNumbers]);
+
+  // A vendor-wide rule only applies to a vendor with no accounts.
+  const activeRule = !addingAccount && accounts.length === 0 ? pickRule(vendorRules, { vendorHasAccounts: false, accountId: null }) : null;
+
+  const verdict: Verdict = (() => {
+    if (!vendorId) return { kind: "none" };
+    const base = previewVerdict({
+      accounts: poId || showElectricity ? [] : accounts,
+      rules: vendorRules,
+      accountId: selectedAccountId,
+      addingAccount,
+      invoiceNumbers: invoiceAccountNumbers,
+      amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
+    });
+    if (base.kind === "auto" && deductionDrafts.length > 0) return { kind: "manual", message: "A deduction is claimed on this bill." };
+    if (base.kind === "auto" && needsToleranceReason) return { kind: "manual", message: "The amount is outside the purchase order's tolerance." };
+    const amcTrusted =
+      poData?.po_type === "service" && !!poData.amc_start_date &&
+      ((poData as unknown as { vendor_bills?: { approval_status: string }[] }).vendor_bills ?? []).some((b) => b.approval_status === "approved");
+    if (base.kind !== "auto" && amcTrusted && deductionDrafts.length === 0) {
+      return { kind: "auto", message: "A later invoice on an approved AMC contract." };
+    }
+    return base;
+  })();
+
   const validate = (): string | null => {
     if (!vendorId) return "Please select a vendor";
     if (!poId && !companyId) return "Select which company this bill is for";
@@ -443,6 +493,9 @@ function NewVendorBillForm() {
     // File is mandatory when linked to a PO
     if (poId && !invoiceFile) return "Please upload the vendor invoice file";
     if (showElectricity && !elecStatus.ok) return elecStatus.reason ?? "Choose the location this electricity bill is for";
+    if (addingAccount && (normaliseAccountNumber(account.number).length < MIN_ACCOUNT_KEY_LENGTH || !account.label.trim())) {
+      return "Enter the account number printed on the bill and a label for it";
+    }
     for (const d of deductionDrafts) {
       const problem = draftProblem(d);
       if (problem) return `Deduction: ${problem}`;
@@ -510,6 +563,9 @@ function NewVendorBillForm() {
         invoice_check: invoiceCheck.status === "ok" ? buildInvoiceCheckRecord(invoiceCheck.extracted, invoiceFindings) : null,
         replaces_bill_id: replacesBill?.id ?? null,
         deductions,
+        billing_account_id: selectedAccountId,
+        new_account: addingAccount ? { account_number: account.number.trim(), label: account.label.trim() } : null,
+        invoice_account_numbers: invoiceAccountNumbers,
         ...(needsToleranceReason ? { tolerance_exception_reason: toleranceReason.trim() } : {}),
         ...(showElectricity
           ? {
@@ -533,7 +589,13 @@ function NewVendorBillForm() {
         toast.error(typeof json.error === "string" ? json.error : "Failed to create vendor invoice");
         return;
       }
-      toast.success(`Vendor invoice recorded — ${json.data.bill_number}`);
+      if (json.data.auto_approved) {
+        const payOn = json.data.payment_batch_date ? ` Payment date ${formatDate(json.data.payment_batch_date)}.` : "";
+        toast.success(`${json.data.bill_number} auto-approved and sent to Accounts.${payOn}`, { duration: 8000 });
+      } else {
+        const why = json.data.held_reason ? ` ${json.data.held_reason}` : "";
+        toast.success(`${json.data.bill_number} saved and sent for approval.${why}`, { duration: 8000 });
+      }
       for (const w of (json.warnings as string[] | undefined) ?? []) toast.warning(w, { duration: 8000 });
       router.push(`/procurement/bills/${json.data.id}`);
     } finally {
@@ -671,8 +733,10 @@ function NewVendorBillForm() {
             </div>
           )}
 
+          {showAccount && <BillAccountFields accounts={accounts} value={account} onChange={setAccount} />}
+
           {/* Blanket-approval banner — this vendor has a recurring-bill rule */}
-          {activeRule && (
+          {verdict.kind === "none" && activeRule && (
             activeRule.first_bill_id ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-start gap-3">
                 <ShieldCheck className="h-4 w-4 flex-shrink-0 mt-0.5 text-emerald-600" />
@@ -1126,6 +1190,8 @@ function NewVendorBillForm() {
           />
         </CardContent>
       </Card>
+
+      <ApprovalVerdict verdict={verdict} />
 
       <div className="flex flex-col items-end gap-2">
         {invoiceFindings.length > 0 && (

@@ -12,6 +12,8 @@ export interface ExtractedInvoice {
   subtotal: number | null; // pre-GST
   gstAmount: number | null;
   grandTotal: number | null;
+  /** The buyer's account / mobile / connection numbers, when the bill prints any. */
+  accountNumbers?: string[];
   confidence: ExtractionConfidence;
 }
 

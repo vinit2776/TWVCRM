@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
+import { loadBillingAccounts } from "@/lib/procurement/billing-accounts-server";
 import { RECURRING_BILL_RULE_DEPARTMENTS, PAYMENT_BATCH_TYPES } from "@/lib/constants";
 
 const SERVICE_PO_BILLING_CYCLES = ["monthly", "quarterly", "yearly"] as const;
@@ -84,13 +85,19 @@ export async function POST(
     return NextResponse.json({ error: "Anchor bill must already be manually approved" }, { status: 400 });
   }
 
-  const { data: existingActive } = await supabase
+  if ((await loadBillingAccounts(supabase, vendorId)).length > 0) {
+    return NextResponse.json(
+      { error: "This vendor has accounts, so pre-approval is set account by account when a bill is approved." },
+      { status: 409 }
+    );
+  }
+
+  const { data: activeRules } = await supabase
     .from("procurement_recurring_bill_rules")
-    .select("id")
+    .select("*")
     .eq("vendor_id", vendorId)
-    .eq("status", "active")
-    .maybeSingle();
-  if (existingActive) {
+    .eq("status", "active");
+  if (activeRules?.some((r) => !r.account_id)) {
     return NextResponse.json(
       { error: "This vendor already has an active recurring bill rule. Pause it before creating a new one." },
       { status: 409 }
