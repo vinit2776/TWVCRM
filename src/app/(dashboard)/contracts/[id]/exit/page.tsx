@@ -97,6 +97,8 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
   const canComplete = (EXIT_COMPLETE_ROLES as readonly string[]).includes(role);
   const lastDayArrived = canCompleteOn(exit.last_day, new Date());
   const noticeDays = daysBetween(exit.notice_received_on, exit.last_day);
+  // Opened to release a deposit after the contract had already been terminated.
+  const openedAfterwards = !!exit.completed_at && new Date(exit.completed_at) < new Date(exit.started_at);
 
   const completeExit = async () => {
     setCompleting(true);
@@ -148,8 +150,14 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-1.5 text-sm">
-          <div className="flex justify-between"><span className="text-muted-foreground">Notice received</span><span>{formatDate(exit.notice_received_on)}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">Last day</span><span>{formatDate(exit.last_day)} ({noticeDays} days of notice)</span></div>
+          {openedAfterwards ? (
+            <div className="flex justify-between"><span className="text-muted-foreground">Terminated on</span><span>{formatDate(exit.last_day)}</span></div>
+          ) : (
+            <>
+              <div className="flex justify-between"><span className="text-muted-foreground">Notice received</span><span>{formatDate(exit.notice_received_on)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Last day</span><span>{formatDate(exit.last_day)} ({noticeDays} days of notice)</span></div>
+            </>
+          )}
           <div className="flex justify-between"><span className="text-muted-foreground">Contract ends</span><span>{contract.end_date ? formatDate(contract.end_date) : "—"}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span className="text-right">{exit.reason}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Started by</span><span>{exit.started_by_name ?? "—"}, {formatDate(exit.started_at)}</span></div>
@@ -243,7 +251,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Cancel this exit?</DialogTitle>
-            <DialogDescription>For a customer who changes their mind. The contract stays active. Charges added so far are kept in the record.</DialogDescription>
+            <DialogDescription>For a customer who changes their mind. The contract keeps its current status. Charges added so far are kept in the record.</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5"><Label>Reason</Label><Textarea rows={2} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></div>
           <DialogFooter>
@@ -263,7 +271,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
             <DialogDescription>This is what Terminate did before, now done on the last day.</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 text-sm">
-            <div className="flex justify-between"><span className="text-muted-foreground">Contract status</span><span>Active → Terminated</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">Contract status</span><span className="capitalize">{contract.status.replace(/_/g, " ")} → Terminated</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Door access</span><span>Blocked for all members</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Seats and spaces</span><span>Released</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">WiFi vouchers</span><span>Revoked, IT emailed</span></div>

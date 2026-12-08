@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canCompleteOn, computeSettlement, daysBetween, isEarlyExit, istDateOf, validateExitDates } from "../contract-exit";
+import { canCompleteOn, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf, validateExitDates } from "../contract-exit";
 
 describe("isEarlyExit", () => {
   it("is early only when the last day is before the contract end", () => {
@@ -59,5 +59,17 @@ describe("releasableDeposit", () => {
     expect(releasableDeposit(52000, 0)).toBe(52000);
     expect(releasableDeposit(80000, 50000)).toBe(30000);
     expect(releasableDeposit(50000, 66000)).toBe(0);
+  });
+});
+
+describe("exitStartKind", () => {
+  it("takes notice on contracts still to be closed, expired ones included", () => {
+    for (const s of ["active", "renewal_in_progress", "expired"]) expect(exitStartKind(s)).toBe("notice");
+  });
+  it("only releases the deposit on a terminated contract", () => {
+    expect(exitStartKind("terminated")).toBe("release");
+  });
+  it("offers nothing before activation or after renewal", () => {
+    for (const s of ["draft", "sent", "viewed", "accepted", "rejected", "renewed"]) expect(exitStartKind(s)).toBeNull();
   });
 });

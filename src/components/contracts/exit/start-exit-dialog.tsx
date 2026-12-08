@@ -20,16 +20,18 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onStarted: () => void;
+  /** Set for a contract already terminated: no dates to record, only the deposit to settle. */
+  releaseOnly?: boolean;
 }
 
-export function StartExitDialog({ contractId, contractNumber, endDate, lockInMonths, noticePeriodMonths, open, onOpenChange, onStarted }: Props) {
+export function StartExitDialog({ contractId, contractNumber, endDate, lockInMonths, noticePeriodMonths, open, onOpenChange, onStarted, releaseOnly }: Props) {
   const today = istDateOf(new Date());
   const [noticeOn, setNoticeOn] = useState(today);
   const [lastDay, setLastDay] = useState(today);
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const early = !!lastDay && isEarlyExit(lastDay, endDate);
+  const early = !releaseOnly && !!lastDay && isEarlyExit(lastDay, endDate);
   const noticeDays = noticeOn && lastDay && lastDay >= noticeOn ? daysBetween(noticeOn, lastDay) : null;
 
   const submit = async () => {
@@ -38,11 +40,11 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
     const res = await fetch(`/api/contracts/${contractId}/exit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notice_received_on: noticeOn, last_day: lastDay, reason: reason.trim() }),
+      body: JSON.stringify({ ...(!releaseOnly && { notice_received_on: noticeOn, last_day: lastDay }), reason: reason.trim() }),
     });
     setSaving(false);
     if (res.ok) {
-      toast.success("Exit started. The team has been notified.");
+      toast.success(releaseOnly ? "Opened. Follow the steps to release the deposit." : "Exit started. The team has been notified.");
       setReason("");
       onOpenChange(false);
       onStarted();
@@ -56,13 +58,15 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Start exit for {contractNumber}</DialogTitle>
+          <DialogTitle>{releaseOnly ? "Release deposit" : "Start exit"} for {contractNumber}</DialogTitle>
           <DialogDescription>
-            Records the customer&apos;s notice. Door access and seats stay on until you complete the exit.
+            {releaseOnly
+              ? "This contract is already terminated. This opens its exit so charges can be settled and the deposit released. No money moves until an admin approves."
+              : "Records the customer's notice. Door access and seats stay on until you complete the exit."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          {!releaseOnly && <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="exit-notice">Notice received on</Label>
               <Input id="exit-notice" type="date" value={noticeOn} onChange={(e) => setNoticeOn(e.target.value)} />
@@ -71,7 +75,7 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
               <Label htmlFor="exit-last">Last day</Label>
               <Input id="exit-last" type="date" min={noticeOn} value={lastDay} onChange={(e) => setLastDay(e.target.value)} />
             </div>
-          </div>
+          </div>}
           <div className="space-y-1.5">
             <Label htmlFor="exit-reason">Reason (internal)</Label>
             <Textarea id="exit-reason" rows={2} placeholder="Relocating to own office" value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -85,14 +89,14 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            The customer is not contacted. An exit notice goes to all CRM users for their information.
+            The customer is not contacted.{releaseOnly ? "" : " An exit notice goes to all CRM users for their information."}
           </p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button onClick={submit} disabled={saving || !lastDay || !noticeOn}>
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Start exit and notify team
+            {releaseOnly ? "Continue" : "Start exit and notify team"}
           </Button>
         </DialogFooter>
       </DialogContent>

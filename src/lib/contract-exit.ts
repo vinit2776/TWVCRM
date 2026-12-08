@@ -20,6 +20,17 @@ export const EXIT_CHARGE_ROLES = ["admin", "manager", "sales_rep", "floor_manage
 /** Who may complete (terminate) an exit or cancel one. */
 export const EXIT_COMPLETE_ROLES = ["admin", "manager"] as const;
 
+/**
+ * How an exit can be opened on a contract in this status. "notice": the contract
+ * is still to be closed, so the exit records dates and is completed later
+ * (expired ones included). "release": it is already terminated, so the exit
+ * opens as completed and only settles the charges and the deposit.
+ */
+export function exitStartKind(status: string): "notice" | "release" | null {
+  if (["active", "renewal_in_progress", "expired"].includes(status)) return "notice";
+  return status === "terminated" ? "release" : null;
+}
+
 const DAY_MS = 86_400_000;
 const IST_OFFSET_MS = 5.5 * 3_600_000;
 
