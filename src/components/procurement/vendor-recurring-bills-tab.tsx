@@ -21,7 +21,7 @@ import {
   RECURRING_BILL_RULE_DEFAULT_TOLERANCE_PERCENT,
   RECURRING_BILL_RULE_DEFAULT_MAX_AUTO_APPROVE_AMOUNT,
 } from "@/lib/constants";
-import type { RecurringBillRule, VendorBill } from "@/types";
+import type { RecurringBillRule, VendorBill, VendorBillingAccount } from "@/types";
 
 const BILLING_CYCLES = ["monthly", "quarterly", "yearly"] as const;
 const BILLING_CYCLE_LABELS: Record<string, string> = {
@@ -34,6 +34,7 @@ export function VendorRecurringBillsTab({ vendorId, isAdmin }: { vendorId: strin
   const [rules, setRules] = useState<RecurringBillRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [eligibleBills, setEligibleBills] = useState<VendorBill[]>([]);
+  const [accounts, setAccounts] = useState<VendorBillingAccount[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyRuleId, setBusyRuleId] = useState<string | null>(null);
@@ -48,10 +49,12 @@ export function VendorRecurringBillsTab({ vendorId, isAdmin }: { vendorId: strin
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
-    const [rulesRes, billsRes] = await Promise.all([
+    const [rulesRes, billsRes, accountsRes] = await Promise.all([
       fetch(`/api/procurement/vendors/${vendorId}/recurring-bill-rules`),
       fetch(`/api/procurement/bills?vendor_id=${vendorId}&approval_status=approved&limit=50`),
+      fetch(`/api/procurement/vendors/${vendorId}/billing-accounts`),
     ]);
+    if (accountsRes.ok) setAccounts((await accountsRes.json()).data ?? []);
     if (rulesRes.ok) setRules((await rulesRes.json()).data ?? []);
     if (billsRes.ok) setEligibleBills((await billsRes.json()).data ?? []);
     setLoading(false);
@@ -61,7 +64,12 @@ export function VendorRecurringBillsTab({ vendorId, isAdmin }: { vendorId: strin
     fetchAll();
   }, [fetchAll]);
 
-  const hasActiveRule = rules.some((r) => r.status === "active");
+  const hasActiveRule = rules.some((r) => r.status === "active" && !r.account_id);
+  const byAccount = accounts.length > 0;
+  const accountName = (id?: string | null) => {
+    const a = accounts.find((x) => x.id === id);
+    return a ? `${a.account_number} · ${a.label}` : null;
+  };
 
   async function handleCreate() {
     if (!anchorBillId) {
@@ -121,17 +129,18 @@ export function VendorRecurringBillsTab({ vendorId, isAdmin }: { vendorId: strin
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <p className="text-sm text-muted-foreground max-w-2xl">
-          Pre-approve this vendor&apos;s recurring invoices so future bills skip manual approval, within the limits
-          you set below.
+          {byAccount
+            ? "This vendor is pre-approved account by account. To pre-approve an account, tick the option when approving one of its bills. A rule for the whole vendor no longer applies."
+            : "Pre-approve this vendor's recurring invoices so future bills skip manual approval, within the limits you set below."}
         </p>
-        {isAdmin && !hasActiveRule && eligibleBills.length > 0 && (
+        {isAdmin && !byAccount && !hasActiveRule && eligibleBills.length > 0 && (
           <Button size="sm" onClick={() => setShowForm((s) => !s)}>
             <Plus className="h-4 w-4 mr-1.5" /> New rule
           </Button>
         )}
       </div>
 
-      {isAdmin && !hasActiveRule && eligibleBills.length === 0 && (
+      {isAdmin && !byAccount && !hasActiveRule && eligibleBills.length === 0 && (
         <Card className="border-dashed">
           <CardContent className="py-6 text-sm text-muted-foreground text-center">
             This vendor has no manually-approved bill yet. A recurring rule can only be set up once at least one real
@@ -245,8 +254,11 @@ export function VendorRecurringBillsTab({ vendorId, isAdmin }: { vendorId: strin
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-medium text-sm">
-                      {PROCUREMENT_DEPARTMENT_LABELS[rule.department] ?? rule.department}
+                      {accountName(rule.account_id) ?? PROCUREMENT_DEPARTMENT_LABELS[rule.department] ?? rule.department}
                     </span>
+                    {byAccount && !rule.account_id && (
+                      <Badge variant="outline" className="text-xs">Whole vendor, not in use</Badge>
+                    )}
                     <Badge className={RECURRING_BILL_RULE_STATUS_COLORS[rule.status]}>
                       {RECURRING_BILL_RULE_STATUS_LABELS[rule.status]}
                     </Badge>
