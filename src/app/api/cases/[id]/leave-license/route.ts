@@ -134,6 +134,7 @@ export async function POST(
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  const previousVariables = previousAgreement?.variables as Record<string, unknown> | null | undefined;
 
   const freshVariables = mergeLeaveLicenseVariables({
     agreementNumber: "",
@@ -155,15 +156,12 @@ export async function POST(
     locationAddress,
     purpose: caseData.purpose,
     rate: caseData.rate,
-    tenureMonths: caseData.tenure_months || 12,
-    startDate: caseData.start_date || new Date().toISOString(),
+    tenureMonths: caseData.tenure_months || Number(previousVariables?.tenure_months) || 12,
+    startDate: caseData.start_date || (previousVariables?.start_date as string | undefined) || new Date().toISOString(),
     securityDeposit: caseData.security_deposit || 0,
     renewalEscalationPercentage: caseData.renewal_escalation_percentage ?? 0,
   });
-  const variables = carryOverLeaveLicenseVariables(
-    freshVariables,
-    previousAgreement?.variables as Record<string, unknown> | null,
-  );
+  const variables = carryOverLeaveLicenseVariables(freshVariables, previousVariables);
 
   // Generate PDF
   // The case's approved special clause (if any) prints in every agreement generated for it.
