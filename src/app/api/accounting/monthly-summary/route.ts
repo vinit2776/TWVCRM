@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
-import { invoicePosition } from "@/lib/invoice-receipts";
+import { invoicePosition, rowStatementRank } from "@/lib/invoice-receipts";
 
 export const maxDuration = 30;
 
@@ -72,7 +72,7 @@ export async function GET(request: NextRequest) {
     { data: generalPayments },
     { data: usageCharges },
     { data: postedBookings },
-    { data: billingStatements },
+    billingStatementsRes,
     { data: walkinPayments },
     { data: priorPayments },
     { data: priorUsages },
@@ -138,7 +138,7 @@ export async function GET(request: NextRequest) {
     hasContracts
       ? adminSupabase
           .from("billing_statements")
-          .select("id, contract_id, status, statement_number, total_amount, fixed_amount, usage_amount, booking_usage_amount, finalized_at, proforma_sent_at, proforma_viewed_at, gst_invoice_viewed_at, gst_invoice_number, payment_status, accounted, accounted_at, razorpay_payment_link_url, emailed_at, issuance_channel, lifecycle_stage, tally_invoice_number, tally_credit_note_number, tally_last_error, tally_delivered_at, finalized_by_user:users!billing_statements_finalized_by_fkey(full_name), proforma_sent_by_user:users!billing_statements_proforma_sent_by_fkey(full_name), gst_generated_by_user:users!billing_statements_gst_generated_by_fkey(full_name), accounted_by_user:users!billing_statements_accounted_by_fkey(full_name), billing_payments(id, amount, tds_amount, payment_date, payment_mode, payment_reference, razorpay_payment_id, recorded_by_user:users!billing_payments_recorded_by_fkey(full_name))")
+          .select("id, contract_id, status, statement_number, total_amount, fixed_amount, usage_amount, booking_usage_amount, finalized_at, proforma_sent_at, proforma_viewed_at, gst_invoice_viewed_at, gst_invoice_number, payment_status, accounted, accounted_at, razorpay_payment_link_url, emailed_at, issuance_channel, lifecycle_stage, tally_invoice_number, tally_credit_note_number, tally_last_error, tally_delivered_at, finalized_by_user:users!billing_statements_finalized_by_fkey(full_name), proforma_sent_by_user:users!billing_statements_proforma_sent_by_fkey(full_name), gst_generated_by_user:users!billing_statements_gst_generated_by_fkey(full_name), accounted_by, billing_payments(id, amount, tds_amount, payment_date, payment_mode, payment_reference, razorpay_payment_id, recorded_by_user:users!billing_payments_recorded_by_fkey(full_name))")
           .in("contract_id", contractIds)
           .gte("period_start", periodStart)
           .lte("period_start", periodEnd)
@@ -222,13 +222,40 @@ export async function GET(request: NextRequest) {
     priorBillingPmts = data || [];
   }
 
+  // Without its statements every contract would read as uninvoiced and unpaid.
+  if ("error" in billingStatementsRes && billingStatementsRes.error) {
+    console.error("[accounting/monthly-summary] statements:", billingStatementsRes.error.message);
+    return NextResponse.json({ error: "Could not load billing statements" }, { status: 500 });
+  }
+  const billingStatements = billingStatementsRes.data;
+
+  // accounted_by is a plain text column (no foreign key to embed through) and
+  // holds either a user id or an auth id.
+  const accountedByIds = [...new Set((billingStatements || []).map((st) => st.accounted_by).filter(Boolean))];
+  const accountedByName = new Map<string, string>();
+  if (accountedByIds.length > 0) {
+    const list = accountedByIds.join(",");
+    const { data: accountants } = await adminSupabase
+      .from("users")
+      .select("id, auth_id, full_name")
+      .or(`id.in.(${list}),auth_id.in.(${list})`);
+    for (const u of accountants || []) {
+      accountedByName.set(u.id, u.full_name);
+      if (u.auth_id) accountedByName.set(u.auth_id, u.full_name);
+    }
+  }
+
   const allPaymentsThisMonth = [...(contractPayments || []), ...(generalPayments || [])];
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const statementByContract: Record<string, any> = {};
-  (billingStatements || []).forEach((s) => {
-    if (s.contract_id) statementByContract[s.contract_id] = s;
-  });
+  [...(billingStatements || [])]
+    .sort((a, b) => rowStatementRank(a) - rowStatementRank(b))
+    .forEach((s) => {
+      if (!s.contract_id || rowStatementRank(s) === 0) return;
+      const name = s.accounted_by ? accountedByName.get(s.accounted_by) : undefined;
+      statementByContract[s.contract_id] = { ...s, accounted_by_user: name ? { full_name: name } : null };
+    });
 
   // ── Carry-forward computation ──────────────────────────────────────
   //

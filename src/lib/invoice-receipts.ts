@@ -35,6 +35,16 @@ export function invoicePosition(statements: InvoiceWithPayments[]) {
   return { count: issued.length, billed: round(billed), paid: round(paid), balance: round(balance) };
 }
 
+/**
+ * Which of a month's statements a contract row shows (highest wins): an issued
+ * one still owing, so it can be paid from the row, then a settled one, then a
+ * draft. Voided and discarded ones (0) are never shown.
+ */
+export function rowStatementRank(s: { status: string; payment_status?: string | null }): number {
+  if (isIssued(s)) return s.payment_status === "paid" ? 2 : 3;
+  return s.status === "draft" ? 1 : 0;
+}
+
 export interface RevenueStatement {
   created_via?: string | null;
   contract_id?: string | null;
