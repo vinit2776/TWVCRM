@@ -18,6 +18,7 @@ export interface ExitGuideFacts {
     transfer_amount: number;
     kept_amount: number;
     owed_amount: number;
+    owed_invoice_reference?: string | null;
   } | null;
 }
 
@@ -30,6 +31,8 @@ export interface ExitStep {
   help: string;
   who: string;
   state: "done" | "current" | "later";
+  /** Show the help even when this is not the current step. */
+  showHelp: boolean;
 }
 
 export function exitGuide(f: ExitGuideFacts): ExitStep[] {
@@ -37,14 +40,19 @@ export function exitGuide(f: ExitGuideFacts): ExitStep[] {
   const sent = !!s;
   const approved = !!s && ["approved", "paid", "closed"].includes(s.status);
 
-  const finishParts = [
+  // Only things the CRM can tell are finished hold the last step open. Applying
+  // the deposit to a new contract is advice: there may not be one.
+  const pending = [
     s && s.refund_amount > 0 && s.status !== "paid" && `Accounts pays the ${formatCurrency(s.refund_amount)} refund and records it.`,
-    s && s.transfer_amount > 0 && "Open the other customer's new contract and press Apply pooled deposit.",
-    s && s.kept_amount > 0 && "Open this customer's new contract and press Apply pooled deposit.",
-    s && s.owed_amount > 0 && `Raise an invoice for the ${formatCurrency(s.owed_amount)} still owed.`,
+    s && s.owed_amount > 0 && !s.owed_invoice_reference && `Raise an invoice for the ${formatCurrency(s.owed_amount)} still owed.`,
   ].filter(Boolean);
+  const advice = [
+    s && s.transfer_amount > 0 && "On the other customer's new contract, press Apply pooled deposit.",
+    s && s.kept_amount > 0 && "If this customer has a new contract, press Apply pooled deposit on it.",
+  ].filter(Boolean);
+  const finishHelp = [...pending, ...advice].join(" ") || "Nothing else to do.";
 
-  const steps: (Omit<ExitStep, "state"> & { done: boolean })[] = [
+  const steps: (Omit<ExitStep, "state" | "showHelp"> & { done: boolean })[] = [
     {
       key: "complete",
       title: "Complete the exit",
@@ -92,8 +100,8 @@ export function exitGuide(f: ExitGuideFacts): ExitStep[] {
       key: "finish",
       title: "Finish",
       who: s && s.refund_amount > 0 ? "Accounts" : "Sales",
-      done: approved && finishParts.length === 0,
-      help: finishParts.length ? finishParts.join(" ") : "The refund, any new contract and any amount still owed are handled here.",
+      done: approved && pending.length === 0,
+      help: finishHelp,
     },
   ];
 
@@ -101,5 +109,6 @@ export function exitGuide(f: ExitGuideFacts): ExitStep[] {
   return steps.map(({ done, ...step }, i) => ({
     ...step,
     state: i === currentIndex ? "current" : done ? "done" : "later",
+    showHelp: i === currentIndex || (step.key === "finish" && approved),
   }));
 }

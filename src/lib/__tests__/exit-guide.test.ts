@@ -17,7 +17,13 @@ describe("exitGuide", () => {
     expect(current({ unpaidInvoices: 39067 })).toBe("dues");
     expect(current({})).toBe("release");
     expect(current({ settlement: sent })).toBe("approve");
-    expect(current({ settlement: { ...sent, status: "closed" } })).toBe("finish");
+    expect(current({ settlement: { ...sent, status: "approved", refund_amount: 100 } })).toBe("finish");
+  });
+
+  it("ticks every step once nothing the CRM tracks is left, and still says what to do next", () => {
+    const steps = exitGuide({ ...facts, settlement: { ...sent, status: "closed" } });
+    expect(steps.every((s) => s.state === "done")).toBe(true);
+    expect(steps.at(-1)).toMatchObject({ showHelp: true, help: expect.stringContaining("Apply pooled deposit") });
   });
 
   it("goes back to the release step when the admin returns it", () => {

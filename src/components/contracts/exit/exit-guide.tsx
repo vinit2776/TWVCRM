@@ -44,7 +44,7 @@ export function ExitGuide({ view, lastDayArrived }: { view: ExitView & { settlem
                   <p className={`text-sm font-medium ${step.state === "later" ? "text-muted-foreground" : ""}`}>
                     {step.title} <span className="text-xs font-normal text-muted-foreground">· {step.who}</span>
                   </p>
-                  {current && (
+                  {step.showHelp && (
                     <p className="text-xs text-slate-700">
                       {step.help}
                       {anchor && <> <a href={`#${anchor}`} className="font-medium underline">Go there</a></>}
