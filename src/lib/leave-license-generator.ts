@@ -436,7 +436,8 @@ export function generateLeaveLicensePdf(
     ["Licensed Premises", `${variables.location_name}, ${variables.property_address}`],
     ["Purpose", variables.purpose_label],
     ["License Fee", quotesInvoice ? `As per ${invoiceCitation}` : `${variables.rate_formatted} + applicable GST`],
-    ["Security Deposit", variables.security_deposit_formatted],
+    // Virtual offices usually take no deposit, so don't print a zero one.
+    ...(variables.security_deposit > 0 ? [["Security Deposit", variables.security_deposit_formatted]] : []),
   ];
 
   leaveStampPage();
