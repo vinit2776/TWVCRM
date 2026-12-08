@@ -1,7 +1,7 @@
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { sendPushToProcurementRoles } from "@/lib/push";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
@@ -10,7 +10,19 @@ import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules
 import { z } from "zod";
 import { checkTieInvoiceToCycle } from "@/lib/procurement/tie-invoice";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
+import { billPayableCeiling, deductionSnapshot, deductionsBlockApproval } from "@/lib/procurement/bill-deductions";
 import { poStatusAfterWithdraw } from "@/lib/procurement/po-status-after-withdraw";
+import {
+  approvalAfterAmountChange,
+  billEditLockReason,
+  canEditBill,
+  classifyAmountChange,
+} from "@/lib/procurement/bill-edit-rules";
+import {
+  checkBillAmountAgainstPo,
+  countStandingPayments, editedStamp,
+  replyOnOpenBillQueries,
+} from "@/lib/procurement/bill-edit-server";
 
 const BANK_MODES = ["bank_transfer", "neft", "rtgs", "imps", "cheque"] as const;
 
@@ -150,9 +162,9 @@ const patchBillSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     /**
-     * Corrects a wrong invoice upload (wrong file, misread number/date/amount) on an
-     * in-progress bill. Allowed any time before payment approval — once approved the
-     * amount has already been sent to Finance, so it locks.
+     * Corrects a wrong invoice upload (wrong file, misread number/date/amount) at any
+     * point before a payment is recorded — including approved-but-unpaid. Once a
+     * payment stands the bill is locked (admin Correct menu only).
      */
     action: z.literal("edit_invoice_details"),
     invoice_number: z.string().nullish(),
@@ -161,8 +173,16 @@ const patchBillSchema = z.discriminatedUnion("action", [
     total_amount: z.number().positive("Total amount must be greater than 0"),
     notes: z.string().nullish(),
     invoice_file_url: z.string().url().nullish(),
+    /** Required when the bill is already approved — shown to Accounts and on the query thread. */
+    reason: z.string().trim().max(500).nullish(),
   }),
 ]);
+
+// Once approved, the amount on an electricity-linked bill is the sum of its meter lines and the customer
+// bills are calculated from those same lines, so changing only the total would leave both on the old
+// figures. Before approval corrections stay open.
+const ELECTRICITY_AMOUNT_LOCKED =
+  "This bill comes from an electricity bill, so its amount follows the meter lines. Change the lines on the Electricity page instead; if the bill is already approved, an admin has to un-approve it first (Correct menu).";
 
 export async function GET(
   _request: NextRequest,
@@ -180,7 +200,7 @@ export async function GET(
     .from("vendor_bills")
     .select(
       `*, procurement_vendors(id, name, contact_name, contact_phone),
-       purchase_orders(id, po_number, status, po_type, tolerance_percent, advance_status, advance_amount, advance_payment_mode, advance_payment_reference, advance_payment_date),
+       purchase_orders(id, po_number, status, po_type, tolerance_percent, total_ordered_amount, unit_cost_per_cycle, advance_status, advance_amount, advance_payment_mode, advance_payment_reference, advance_payment_date),
        approver:users!vendor_bills_approved_by_fkey(id, full_name),
        vendor_bill_payments(id, amount, payment_mode, payment_reference, payment_date, notes, created_at, reversed_at, reversal_reason, recorder:users!vendor_bill_payments_recorded_by_fkey(id, full_name)),
        vendor_bill_batch_changes(id, changed_at, old_batch_type, new_batch_type, old_batch_date, new_batch_date, reason, changer:users!vendor_bill_batch_changes_changed_by_fkey(id, full_name)),
@@ -311,14 +331,16 @@ export async function PATCH(
       // Approved ceiling = approved base + GST. This will exceed total_amount — that is correct.
       const gstAmount = Number(bill.gst_amount ?? 0);
       const totalAmount = Number(bill.total_amount ?? 0);
+      // Accepted deductions (credit notes, discounts, damage recoveries) lower it — snapshotted at approval.
       const approvedBase = Number(bill.approved_amount ?? totalAmount);
-      const approvedCeiling = approvedBase + gstAmount;
+      const deductionsTotal = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+      const approvedCeiling = billPayableCeiling(bill);
       const alreadyPaid = Number(bill.amount_paid ?? 0);
       const remainingApproved = approvedCeiling - alreadyPaid;
 
       if (parsed.data.amount > remainingApproved + 0.01) {
-        const ceilingLabel = gstAmount > 0
-          ? `₹${approvedBase.toFixed(2)} (base) + ₹${gstAmount.toFixed(2)} (GST) = ₹${approvedCeiling.toFixed(2)}`
+        const ceilingLabel = gstAmount > 0 || deductionsTotal > 0
+          ? `₹${approvedBase.toFixed(2)} (base) + ₹${gstAmount.toFixed(2)} (GST)${deductionsTotal > 0 ? ` − ₹${deductionsTotal.toFixed(2)} (accepted deductions)` : ""} = ₹${approvedCeiling.toFixed(2)}`
           : `₹${approvedCeiling.toFixed(2)}`;
         return NextResponse.json(
           { error: `Payment of ₹${parsed.data.amount} exceeds the approved balance of ₹${remainingApproved.toFixed(2)}. Approved ceiling: ${ceilingLabel}.` },
@@ -387,20 +409,16 @@ export async function PATCH(
         });
       }
 
-      // Debit the selected petty cash book when paying in cash (overdraft allowed)
+      // Debit the selected petty cash book when paying in cash (overdraft allowed). One locked
+      // step that also writes the book's ledger row, so the statement shows this payment.
       if (parsed.data.payment_mode === "cash" && parsed.data.petty_cash_book_id) {
-        const { data: pcBook } = await supabase
-          .from("petty_cash_books")
-          .select("id, current_balance")
-          .eq("id", parsed.data.petty_cash_book_id)
-          .single();
-        if (pcBook) {
-          const newBalance = Number(pcBook.current_balance) - parsed.data.amount;
-          await supabase
-            .from("petty_cash_books")
-            .update({ current_balance: newBalance })
-            .eq("id", parsed.data.petty_cash_book_id);
-        }
+        const { error: debitErr } = await createAdminClient().rpc("pc_debit_book", {
+          p_book_id: parsed.data.petty_cash_book_id,
+          p_amount: parsed.data.amount,
+          p_user_id: dbUser.id,
+          p_note: `Vendor bill paid in cash${parsed.data.payment_reference ? ` — ref ${parsed.data.payment_reference}` : ""}`,
+        });
+        if (debitErr) console.error("petty cash debit failed for vendor payment", paymentRow?.id, debitErr.message);
       }
 
       updatePayload = {
@@ -534,6 +552,7 @@ export async function PATCH(
         approval_code: null,
         approved_amount: null,
         approved_amount_note: null,
+        deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
         approved_amount_reason: null,
         payment_batch_type: null,
         payment_batch_date: null,
@@ -567,6 +586,23 @@ export async function PATCH(
           { error: "Only pending bills can be approved" },
           { status: 422 }
         );
+      }
+
+      // Every discount / credit-note claim must be decided first, so none slips through unseen.
+      const { data: billDeductions } = await supabase
+        .from("vendor_bill_deductions")
+        .select("kind, status, claimed_amount, claimed_gst, accepted_amount, accepted_gst")
+        .eq("bill_id", id)
+        .in("status", ["claimed", "accepted"]);
+      const deductionRows = (billDeductions ?? []).map((d) => ({
+        kind: d.kind, status: d.status,
+        claimed_amount: Number(d.claimed_amount), claimed_gst: Number(d.claimed_gst),
+        accepted_amount: d.accepted_amount == null ? null : Number(d.accepted_amount),
+        accepted_gst: d.accepted_gst == null ? null : Number(d.accepted_gst),
+      }));
+      const deductionBlock = deductionsBlockApproval(deductionRows);
+      if (deductionBlock) {
+        return NextResponse.json({ error: deductionBlock, code: "DEDUCTIONS_UNDECIDED" }, { status: 422 });
       }
 
       // A bill outside its PO's price tolerance needs the admin to confirm they saw the variance.
@@ -679,6 +715,8 @@ export async function PATCH(
         payment_batch_assigned_by: dbUser.id,
         payment_batch_assigned_at: approveNow,
         base_amount: totalAmt,
+        // What was accepted now lowers the payable ceiling; decisions are locked from here on.
+        ...deductionSnapshot(deductionRows),
         ...(bill.out_of_tolerance
           ? { tolerance_acknowledged_by: dbUser.id, tolerance_acknowledged_at: approveNow }
           : {}),
@@ -906,6 +944,10 @@ export async function PATCH(
       }
       if (bill.payment_status === "paid") {
         return NextResponse.json({ error: "This bill is already fully paid — the amount can no longer be corrected" }, { status: 422 });
+      }
+
+      if (bill.electricity_bill_id) {
+        return NextResponse.json({ error: ELECTRICITY_AMOUNT_LOCKED }, { status: 422 });
       }
 
       const correctedTotal = parsed.data.total_amount;
@@ -1180,34 +1222,26 @@ export async function PATCH(
     case "update_amount_and_resubmit": {
       // Lets a rejected bill have its (pre-GST) total_amount corrected and routed back
       // to approval. Any procurement role can do this (no requester-only gate).
+      if (!canEditBill({ role: dbUser.role, userId: dbUser.id, createdBy: bill.created_by })) {
+        return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      }
       if (bill.approval_status !== "rejected") {
         return NextResponse.json(
           { error: "Only rejected bills can be edited and resubmitted" },
           { status: 422 }
         );
       }
+      if (bill.electricity_bill_id) {
+        return NextResponse.json(
+          { error: "This bill comes from an electricity bill. Correct its lines on the Electricity page — changing only the total would leave the lines and customer bills on the old figures." },
+          { status: 422 },
+        );
+      }
       const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
 
-      // Re-validate against PO ceiling (mirrors creation rule). Skip when there is no PO.
-      if (bill.po_id) {
-        const { data: linkedPo } = await supabase
-          .from("purchase_orders")
-          .select("po_type, total_amount, unit_cost_per_cycle")
-          .eq("id", bill.po_id)
-          .single();
-        if (linkedPo) {
-          const ceiling = linkedPo.po_type === "service" && linkedPo.unit_cost_per_cycle
-            ? Number(linkedPo.unit_cost_per_cycle)
-            : Number(linkedPo.total_amount ?? 0);
-          if (ceiling > 0 && newTotal > ceiling) {
-            return NextResponse.json(
-              {
-                error: `Corrected amount (₹${newTotal.toLocaleString("en-IN")}) cannot exceed the ${linkedPo.po_type === "service" ? "cycle cost" : "PO value"} (₹${ceiling.toLocaleString("en-IN")})`,
-              },
-              { status: 422 }
-            );
-          }
-        }
+      const ceilingCheck = await checkBillAmountAgainstPo(supabase, bill, newTotal);
+      if (!ceilingCheck.ok) {
+        return NextResponse.json({ error: ceilingCheck.error }, { status: 422 });
       }
 
       // Clear stale GST fields — the previously-set GST (if any) was relative to the
@@ -1215,6 +1249,11 @@ export async function PATCH(
       // gst_set_at IS NULL; numeric gst columns are NOT NULL with default 0 in the
       // DB, so we reset them to 0 (not null) to avoid a constraint violation.
       updatePayload = {
+        ...editedStamp(
+          bill,
+          dbUser.id,
+          `amount ₹${Number(bill.total_amount).toLocaleString("en-IN")} → ₹${newTotal.toLocaleString("en-IN")} (pre-GST), resubmitted`
+        ),
         total_amount: newTotal,
         approval_status: "pending",
         approved_by: null,
@@ -1222,6 +1261,7 @@ export async function PATCH(
         approval_code: null,
         approved_amount: null,
         approved_amount_note: null,
+        deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
         rejection_reason: null,
         rejection_outcome: null,
         payment_batch_type: null,
@@ -1248,39 +1288,40 @@ export async function PATCH(
     }
 
     case "edit_invoice_details": {
-      // Same roles that can upload/create a bill in the first place.
-      if (!["admin", "manager", "office_admin"].includes(dbUser.role)) {
+      // The bill's creator (any role), office_admin, manager and admin. Not accounts —
+      // they pay the bill and raise a query when something looks wrong.
+      if (!canEditBill({ role: dbUser.role, userId: dbUser.id, createdBy: bill.created_by })) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
       }
-      if (bill.approval_status === "approved") {
+      const lockReason = billEditLockReason({
+        approvalStatus: bill.approval_status,
+        standingPaymentCount: await countStandingPayments(supabase, id),
+        paymentStatus: bill.payment_status,
+        chequeSigned: !!bill.cheque_signed_at,
+      });
+      if (lockReason) {
+        return NextResponse.json({ error: lockReason }, { status: 422 });
+      }
+
+      const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
+      const oldTotal = Number(bill.total_amount ?? 0);
+      if (bill.electricity_bill_id && bill.approval_status === "approved" && Math.abs(newTotal - oldTotal) >= 0.01) {
+        return NextResponse.json({ error: ELECTRICITY_AMOUNT_LOCKED }, { status: 422 });
+      }
+      const amountChange = classifyAmountChange(oldTotal, newTotal);
+      const wasApproved = bill.approval_status === "approved";
+      const changeReason = parsed.data.reason?.trim() || null;
+      if (wasApproved && (!changeReason || changeReason.length < 5)) {
         return NextResponse.json(
-          { error: "This invoice has already been approved for payment and can no longer be edited." },
+          { error: "This bill is already approved. Add a short reason for the correction (it is shown to Accounts)." },
           { status: 422 }
         );
       }
 
-      const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
-
-      // Re-validate against PO ceiling (mirrors creation rule). Skip when there is no PO.
-      if (bill.po_id) {
-        const { data: linkedPo } = await supabase
-          .from("purchase_orders")
-          .select("po_type, total_amount, unit_cost_per_cycle")
-          .eq("id", bill.po_id)
-          .single();
-        if (linkedPo) {
-          const ceiling = linkedPo.po_type === "service" && linkedPo.unit_cost_per_cycle
-            ? Number(linkedPo.unit_cost_per_cycle)
-            : Number(linkedPo.total_amount ?? 0);
-          if (ceiling > 0 && newTotal > ceiling) {
-            return NextResponse.json(
-              {
-                error: `Corrected amount (₹${newTotal.toLocaleString("en-IN")}) cannot exceed the ${linkedPo.po_type === "service" ? "cycle cost" : "PO value"} (₹${ceiling.toLocaleString("en-IN")})`,
-              },
-              { status: 422 }
-            );
-          }
-        }
+      // Re-validate against the PO (value or cycle cost, plus price tolerance). Skip when there is no PO.
+      const ceilingCheck = await checkBillAmountAgainstPo(supabase, bill, newTotal);
+      if (!ceilingCheck.ok) {
+        return NextResponse.json({ error: ceilingCheck.error }, { status: 422 });
       }
 
       // Duplicate invoice-number guard (mirrors creation), excluding this bill itself.
@@ -1304,6 +1345,9 @@ export async function PATCH(
       // A corrected upload on a previously rejected bill re-enters the approval
       // queue — otherwise it would sit "rejected" forever with nobody to review it.
       const wasRejected = bill.approval_status === "rejected";
+      // An approved bill whose amount goes UP needs the approver to look again;
+      // lowered or unchanged keeps the approval (the approver agreed to pay at least this much).
+      const resetsApproval = wasRejected || approvalAfterAmountChange(bill.approval_status, amountChange) === "reset";
 
       // A new file was actually uploaded (not just re-saving the same one) —
       // flag it so the vendor_bill_documents "invoice" row gets updated too,
@@ -1311,6 +1355,27 @@ export async function PATCH(
       if (parsed.data.invoice_file_url && parsed.data.invoice_file_url !== bill.invoice_file_url) {
         syncedInvoiceFileUrl = parsed.data.invoice_file_url;
       }
+
+      // The base amount changed, so GST that was captured against the old one is
+      // stale and must be re-entered. numeric gst columns are NOT NULL default 0.
+      const clearGst = {
+        gst_rate: 0,
+        gst_amount: 0,
+        gst_set_by: null,
+        gst_set_at: null,
+        gst_zero_confirmed: false,
+        gst_zero_confirmed_by: null,
+      };
+      const tolerance = ceilingCheck.outcome;
+      const toleranceFacts = tolerance.kind === "ok"
+        ? { variance_amount: null, variance_percent: null, out_of_tolerance: false }
+        : { variance_amount: tolerance.varianceAmount, variance_percent: tolerance.variancePercent, out_of_tolerance: tolerance.kind === "exception" };
+
+      const oldApproved = bill.approved_amount === null || bill.approved_amount === undefined ? null : Number(bill.approved_amount);
+      // A full approval follows the corrected figure; a partial one never exceeds it.
+      const keptApprovedAmount = oldApproved === null
+        ? null
+        : Math.abs(oldApproved - oldTotal) < 0.01 ? newTotal : Math.min(oldApproved, newTotal);
 
       updatePayload = {
         invoice_number: trimmedInvoiceNumber,
@@ -1320,7 +1385,9 @@ export async function PATCH(
         base_amount: newTotal,
         invoice_file_url: parsed.data.invoice_file_url ?? bill.invoice_file_url,
         notes: parsed.data.notes ?? null,
-        ...(wasRejected
+        ...(amountChange !== "unchanged" ? { ...clearGst, ...toleranceFacts } : {}),
+        ...(wasApproved && !resetsApproval ? { approved_amount: keptApprovedAmount } : {}),
+        ...(resetsApproval
           ? {
               approval_status: "pending",
               approved_by: null,
@@ -1328,30 +1395,93 @@ export async function PATCH(
               approval_code: null,
               approved_amount: null,
               approved_amount_note: null,
+              deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
+              approved_amount_reason: null,
               rejection_reason: null,
               rejection_outcome: null,
               payment_batch_type: null,
               payment_batch_date: null,
               payment_batch_assigned_by: null,
               payment_batch_assigned_at: null,
-              gst_rate: 0,
-              gst_amount: 0,
-              gst_set_by: null,
-              gst_set_at: null,
-              gst_zero_confirmed: false,
-              gst_zero_confirmed_by: null,
+              payment_hold_status: "none",
+              ...clearGst,
             }
           : {}),
       };
 
-      if (wasRejected) {
+      if (changeReason) {
+        extraAuditChanges.correction_reason = { old: null, new: changeReason };
+      }
+      if (wasApproved) {
+        extraAuditChanges.correction_after_approval = {
+          old: oldTotal,
+          new: resetsApproval ? `${newTotal} (sent back for re-approval)` : newTotal,
+        };
+      }
+
+      const changedBits: string[] = [];
+      if (amountChange !== "unchanged") {
+        changedBits.push(`amount ₹${oldTotal.toLocaleString("en-IN")} → ₹${newTotal.toLocaleString("en-IN")} (pre-GST)`);
+      }
+      if ((trimmedInvoiceNumber ?? null) !== (bill.invoice_number ?? null)) changedBits.push("invoice number");
+      if (parsed.data.invoice_date !== bill.invoice_date) changedBits.push("invoice date");
+      if ((parsed.data.due_date ?? null) !== (bill.due_date ?? null)) changedBits.push("due date");
+      if (syncedInvoiceFileUrl) changedBits.push("invoice file");
+      const summary = changedBits.length > 0 ? changedBits.join(", ") : "details re-saved";
+      if (changedBits.length > 0) Object.assign(updatePayload, editedStamp(bill, dbUser.id, summary));
+
+      if (resetsApproval) {
+        // Goods PO: approval had moved it to invoice_approved; put it back (mirrors unapprove).
+        if (wasApproved && bill.po_id) {
+          const { data: linkedPo } = await supabase
+            .from("purchase_orders")
+            .select("po_type, status")
+            .eq("id", bill.po_id)
+            .single();
+          if (linkedPo?.po_type !== "service" && linkedPo?.status === "invoice_approved") {
+            await supabase.from("purchase_orders").update({ status: "invoice_received" }).eq("id", bill.po_id);
+          }
+        }
         sendPushToProcurementRoles({
-          title: "Invoice corrected — needs re-approval",
+          title: wasApproved ? "Bill amount raised — needs re-approval" : "Invoice corrected — needs re-approval",
           body: `${bill.bill_number} corrected and resubmitted for approval`,
           url: `/procurement/bills/${id}`,
           tag: `bill-approval-${id}`,
         }).catch((err) => console.error("[push] resubmit notification failed:", err));
       }
+
+      afterBillUpdate = async () => {
+        if (wasApproved && changedBits.length > 0) {
+          // Accounts pay from this bill, so tell them it moved under them.
+          const { data: accountsUsers } = await supabase
+            .from("users")
+            .select("id")
+            .eq("role", "accounts")
+            .eq("is_active", true);
+          if (accountsUsers && accountsUsers.length > 0) {
+            await supabase.from("notifications").insert(
+              accountsUsers
+                .filter((u: { id: string }) => u.id !== dbUser.id)
+                .map((u: { id: string }) => ({
+                  user_id: u.id,
+                  type: "bill_corrected",
+                  title: resetsApproval ? "Approved bill raised — back for approval" : "Approved bill corrected",
+                  body: `${bill.bill_number}: ${summary}${changeReason ? ` — ${changeReason}` : ""}`,
+                  url: `/accounting/vendor-payments/${id}`,
+                  entity_type: "vendor_bill",
+                  entity_id: id,
+                }))
+            );
+          }
+        }
+        if (changedBits.length > 0) {
+          await replyOnOpenBillQueries({
+            billId: id,
+            author: { id: dbUser.id, role: dbUser.role, full_name: dbUser.full_name },
+            message: `Corrected ${bill.bill_number}: ${summary}.${changeReason ? ` Reason: ${changeReason.replace(/[.\s]+$/, "")}.` : ""}${resetsApproval && wasApproved ? " The amount went up, so it is back with the approver." : ""}`,
+          });
+        }
+      };
 
       break;
     }
@@ -1365,6 +1495,22 @@ export async function PATCH(
     .single();
 
   if (updateError) return NextResponse.json({ error: updateError.message }, { status: 500 });
+
+  // A rejected landlord bill means the customer bills computed from it are wrong too. Put the
+  // electricity bill back to draft (and drop the unsent customer bills) so it is recalculated
+  // once corrected. The RPC leaves anything already handed off to accounts untouched.
+  if (parsed.data.action === "reject" && bill.electricity_bill_id) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: resetResult, error: resetErr } = await (createAdminClient() as any).rpc(
+      "reset_electricity_bill_for_rejected_vendor_bill",
+      { p_vendor_bill_id: id },
+    );
+    if (resetErr) {
+      console.error(`[bills/${id}] electricity reset after reject failed:`, resetErr.message);
+    } else if (resetResult?.reset) {
+      extraAuditChanges.electricity_bill_reset = { old: null, new: resetResult.electricity_bill_id };
+    }
+  }
 
   if (afterBillUpdate) {
     await (afterBillUpdate as () => Promise<void>)();

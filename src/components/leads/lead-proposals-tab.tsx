@@ -1,7 +1,8 @@
 "use client";
 
+import { canCancelInvoice as canCancelInvoiceRole } from "@/lib/invoice-cancel";
 import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, FileText, Receipt, MoreHorizontal, Download, Mail, Send, CheckCircle2, XCircle, Eye, CreditCard, Copy, Ban, Loader2, Pencil, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,6 +39,7 @@ import {
 } from "@/lib/constants";
 import { formatDate, formatDateTime, formatCurrency } from "@/lib/utils";
 import { toast } from "sonner";
+import { adhocProformaPdfBase64, downloadAdhocProformaPdf } from "@/lib/adhoc-proforma-client";
 import type { Proposal, ProformaInvoice, Lead } from "@/types";
 import { pushTrailEntry } from "@/lib/nav-trail";
 
@@ -116,6 +118,22 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
   const [invoices, setInvoices] = useState<(ProformaInvoice & { lead?: Lead })[]>([]);
   const [loading, setLoading] = useState(true);
   const [proposalFormOpen, setProposalFormOpen] = useState(false);
+  // Opened from a hand-over job's button (?newProposal=1&job=<id>): the new proposal form opens by itself
+  // once, with the job's note as the title, and the new proposal is tied to the job.
+  const searchParams = useSearchParams();
+  const jobId = searchParams.get("job") ?? undefined;
+  const [jobTitle, setJobTitle] = useState<string | undefined>();
+  const [autoOpened, setAutoOpened] = useState(false);
+  useEffect(() => {
+    if (autoOpened || searchParams.get("newProposal") !== "1") return;
+    setAutoOpened(true);
+    setProposalFormOpen(true);
+    if (!jobId) return;
+    fetch("/api/leads/jobs")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setJobTitle((j?.data as { id: string; brief?: { proposal_kind?: string | null } | null }[] | undefined)?.find((t) => t.id === jobId)?.brief?.proposal_kind || undefined))
+      .catch(() => {});
+  }, [autoOpened, searchParams, jobId]);
   const [editingProposal, setEditingProposal] = useState<(Proposal & { lead?: Lead }) | null>(null);
   const [invoiceFormOpen, setInvoiceFormOpen] = useState(false);
   const [viewInvoice, setViewInvoice] = useState<(ProformaInvoice & { lead?: Lead }) | null>(null);
@@ -135,14 +153,14 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
   // Lead info for PDF generation
   const [lead, setLead] = useState<Lead | null>(null);
 
-  // Cancelling an invoice is restricted to admin/manager/accounts server-side
+  // Cancelling an invoice is restricted to admin/manager server-side
   // (api/invoices/[id]/cancel) — mirror that here so the action isn't offered
   // to roles that would only get a 403.
   const [userRole, setUserRole] = useState<string | null>(null);
   useEffect(() => {
     fetch("/api/me").then((r) => r.json()).then((j) => setUserRole(j.role ?? null)).catch(() => {});
   }, []);
-  const canCancelInvoice = ["admin", "manager", "accounts"].includes(userRole ?? "");
+  const canCancelInvoice = canCancelInvoiceRole(userRole);
 
   // Newest non-terminal proposal — where the deposit link lives. Proposals
   // come back newest-first, so this is just the first one that isn't
@@ -193,9 +211,11 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
 
   // ── Download Invoice PDF ──
   const handleDownloadInvoicePDF = async (inv: ProformaInvoice) => {
-    const { generateInvoicePDF } = await import("@/lib/pdf-generator");
-    const doc = generateInvoicePDF(inv, lead || undefined);
-    doc.save(`${inv.invoice_number}.pdf`);
+    try {
+      await downloadAdhocProformaPdf(inv.id, inv.invoice_number);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to download the PDF");
+    }
   };
 
   // ── Email Proposal ──
@@ -227,11 +247,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
       leadEmail: lead?.email || undefined,
       leadPhone: lead?.phone || lead?.mobile || undefined,
       defaultCc: lead?.billing_emails || undefined,
-      generatePDF: async () => {
-        const { generateInvoicePDF } = await import("@/lib/pdf-generator");
-        const doc = generateInvoicePDF(inv, lead || undefined);
-        return doc.output("datauristring").split(",")[1];
-      },
+      generatePDF: () => adhocProformaPdfBase64(inv.id),
     });
     setEmailDialogOpen(true);
   };
@@ -682,6 +698,8 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
         onSuccess={handleSuccess}
         proposalId={editingProposal?.id}
         initialProposal={editingProposal ?? undefined}
+        handoverJobId={jobId}
+        startingTitle={jobTitle}
       />
       <InvoiceForm
         leadId={leadId}

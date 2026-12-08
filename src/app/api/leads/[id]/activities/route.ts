@@ -5,6 +5,10 @@ import { autoUpdateLeadStatus } from "@/lib/auto-status";
 import { logAudit } from "@/lib/audit";
 import { createReminderEvent } from "@/lib/google-calendar";
 import { istLocalToUtcIso } from "@/lib/utils";
+import { followUpClosedRows } from "@/lib/follow-up-closed-note";
+import { completeHandoverJobsForActivity } from "@/lib/handover-finish-server";
+import { syncTourCalendar } from "@/lib/tour-calendar-server";
+import { LEAD_HANDLER_ROLES } from "@/lib/constants";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -88,10 +92,12 @@ export async function POST(
     .eq("auth_id", user.id)
     .single();
 
+  const { closes_open_follow_ups, ...activityFields } = result.data;
+
   const { data, error } = await supabase
     .from("activities")
     .insert({
-      ...result.data,
+      ...activityFields,
       created_by: dbUser?.id,
     })
     .select("*, creator:users!activities_created_by_fkey(*)")
@@ -99,6 +105,70 @@ export async function POST(
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  // A tour with a host goes on the host's calendar (and the accompanier's, once tagged).
+  if (result.data.type === "tour") await syncTourCalendar(await createAdminClient(), data.id);
+
+  // A call or tour logged by the person a hand-over job was given to finishes that job.
+  if (dbUser?.id) {
+    await completeHandoverJobsForActivity(await createAdminClient(), {
+      leadId: id,
+      userId: dbUser.id,
+      activityType: result.data.type,
+      callOutcome: result.data.call_outcome,
+      activityCreatedAt: data.created_at,
+    }).catch((e) => console.error("[handover] finish failed:", e));
+  }
+
+  // A contact logged from the list or the lead page deals with what was already pending: close the
+  // older open follow-ups so the lead doesn't keep showing "overdue" for something just handled.
+  if (closes_open_follow_ups) {
+    const now = new Date().toISOString();
+    // What is overdue or due today is always handled by this contact. When it also sets a new next
+    // step, that replaces the older ones too, so the lead has one next step and not two; a tour
+    // booked for a later day is the exception, because the call doesn't change it.
+    const istToday = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const endOfToday = `${istToday}T23:59:59.999+05:30`;
+    const open = supabase
+      .from("activities")
+      .update({
+        is_follow_up_done: true,
+        follow_up_actioned_by: dbUser?.id ?? null,
+        follow_up_actioned_at: now,
+        updated_at: now,
+      })
+      .eq("lead_id", id)
+      .eq("is_follow_up_done", false)
+      .not("follow_up_date", "is", null)
+      .neq("id", data.id);
+    const { data: closed, error: closeError } = await (result.data.follow_up_date
+      ? open.or(`follow_up_date.lte.${endOfToday},type.neq.tour`)
+      : open.lte("follow_up_date", endOfToday)
+    ).select("id, follow_up_date, follow_up_notes, subject");
+
+    if (closeError) {
+      console.error("closing earlier follow-ups failed", closeError.code, closeError.message);
+    } else if (closed && closed.length > 0) {
+      const { error: noteError } = await supabase.from("activities").insert(
+        followUpClosedRows({
+          leadId: id,
+          closed,
+          createdBy: dbUser?.id,
+          replacedBy: result.data.subject || "this contact",
+        })
+      );
+      if (noteError) console.error("follow-up closed note failed", noteError.code, noteError.message);
+    }
+    if (!closeError && closed && closed.length > 0 && dbUser?.id) {
+      logAudit(supabase, {
+        entityType: "lead",
+        entityId: id,
+        action: "update",
+        performedBy: dbUser.id,
+        changes: { follow_ups_closed_by_contact: { old: closed.length, new: data.id } },
+      });
+    }
   }
 
   // Auto-claim: whoever logs an activity takes over every OPEN enquiry on this lead.
@@ -141,9 +211,73 @@ export async function POST(
 
     const { data: oldLead } = await supabase
       .from("leads")
-      .select("first_name, last_name, company")
+      .select("first_name, last_name, company, assigned_to, archived_at")
       .eq("id", id)
       .single();
+
+    // The person who works an enquiry owns the lead. Without this, a lead that someone has called
+    // still reads "Unassigned" and belongs to nobody if they go on leave. Only for a real contact
+    // (not a bare note), only when nobody handles it yet, and only for roles that can handle leads.
+    const { data: me } = await supabase.from("users").select("role, full_name").eq("id", dbUser.id).single();
+    if (
+      result.data.type !== "note" &&
+      oldLead &&
+      !oldLead.assigned_to &&
+      !oldLead.archived_at &&
+      me &&
+      (LEAD_HANDLER_ROLES as readonly string[]).includes(me.role)
+    ) {
+      const { count: openCount } = await admin
+        .from("lead_enquiries")
+        .select("id", { count: "exact", head: true })
+        .eq("lead_id", id)
+        .is("resolved_at", null);
+      if ((openCount ?? 0) > 0) {
+        // Compare-and-set: if someone claimed it a moment ago, leave theirs.
+        const { data: taken } = await admin
+          .from("leads")
+          .update({ assigned_to: dbUser.id })
+          .eq("id", id)
+          .is("assigned_to", null)
+          .select("id")
+          .maybeSingle();
+        if (taken) {
+          const { error: claimNoteError } = await supabase.from("activities").insert({
+            lead_id: id,
+            type: "note",
+            subject: "Claimed",
+            description: `${me.full_name} took this lead`,
+            created_by: dbUser.id,
+          });
+          if (claimNoteError) console.error("[activities] claim note failed", claimNoteError.code, claimNoteError.message);
+          logAudit(supabase, {
+            entityType: "lead",
+            entityId: id,
+            action: "update",
+            performedBy: dbUser.id,
+            changes: { assigned_to: { old: null, new: dbUser.id } },
+          });
+        }
+      }
+    }
+
+    // One next step, whichever screen it was set on: a follow-up set on the lead also becomes the
+    // open enquiry's "Next:" line, so the enquiry card never says something the lead doesn't.
+    if (result.data.follow_up_date && result.data.type !== "tour") {
+      const day = new Date(new Date(result.data.follow_up_date).getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      const stepText = (result.data.follow_up_notes || result.data.subject || "Follow up").slice(0, 500);
+      const { error: mirrorError } = await admin
+        .from("lead_enquiries")
+        .update({
+          next_step: stepText,
+          follow_up_at: `${day}T00:00:00+05:30`,
+          next_step_by: dbUser.id,
+          next_step_at: new Date().toISOString(),
+        })
+        .eq("lead_id", id)
+        .is("resolved_at", null);
+      if (mirrorError) console.error("[activities] enquiry next step mirror failed", mirrorError.code, mirrorError.message);
+    }
 
     if (result.data.follow_up_date && dbUser.email) {
       const leadName =

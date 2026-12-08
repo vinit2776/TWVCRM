@@ -31,6 +31,7 @@ export type WidgetId =
   | "member_health"
   | "lead_funnel"
   | "schedule"
+  | "arrivals"
   // New (Tier 3: strategic)
   | "source_roi"
   | "aggregator_performance"
@@ -42,7 +43,9 @@ export type WidgetId =
   | "network"
   | "week_in_review"
   | "quick_charge"
-  | "accounts_overview";
+  | "accounts_overview"
+  | "accounts_work_queue"
+  | "it_work_queue";
 
 // ─── Widget metadata registry ──────────────────────────────────────────────
 
@@ -77,6 +80,7 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
   member_health:          { id: "member_health",          title: "Member Health" },
   lead_funnel:            { id: "lead_funnel",            title: "Lead Funnel" },
   schedule:               { id: "schedule",               title: "Today's Schedule" },
+  arrivals:               { id: "arrivals",               title: "Arrivals today" },
   source_roi:             { id: "source_roi",             title: "Source ROI" },
   aggregator_performance: { id: "aggregator_performance", title: "Aggregator Performance" },
   procurement_spend:      { id: "procurement_spend",      title: "Procurement Spend" },
@@ -88,6 +92,8 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
   week_in_review:         { id: "week_in_review",         title: "Last 7 Days" },
   quick_charge:           { id: "quick_charge",           title: "Log a Charge" },
   accounts_overview:      { id: "accounts_overview",      title: "Accounts Overview" },
+  accounts_work_queue:    { id: "accounts_work_queue",    title: "Accounts Work Queue" },
+  it_work_queue:          { id: "it_work_queue",          title: "IT Work Queue" },
 };
 
 // ─── Role → widget order ───────────────────────────────────────────────────
@@ -111,6 +117,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "quick_charge",
     "kpi_stats",
     "mtd_bookings",
+    "arrivals",
     "schedule",
     "renewal_pipeline",
     "occupancy",
@@ -128,6 +135,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "live_enquiries",
     "next_steps",
     "quick_charge",
+    "arrivals",
     "schedule",
     "lead_funnel",
     "kpi_stats",
@@ -139,6 +147,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "quick_charge",
     "live_enquiries",
     "next_steps",
+    "arrivals",
     "schedule",
     "booking_summary",
     "mtd_bookings",
@@ -150,11 +159,12 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
   //
   // Deliberately a single widget. The previous nine were inherited from the
   // admin/sales set — MTD totals, ROI, renewal pipeline — none of which is
-  // accounts work. AccountsOverviewWidget answers the two questions this role
-  // actually opens the dashboard for: what is queued on me, and where does the
-  // money stand.
+  // accounts work. AccountsWorkQueueWidget is the desk itself: one colour-coded
+  // queue of everything waiting on accounts, most late first, each row opening
+  // the item. accounts_overview (queued counts plus outstanding/payables) is
+  // still a valid widget id, just no longer in this role's default set.
   accounts: [
-    "accounts_overview",
+    "accounts_work_queue",
   ],
 
   // FMS: Facility Manager
@@ -175,16 +185,31 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "booking_summary",
   ],
 
+  // Coordinator: sales-rep view plus the day-to-day ops and procurement signals.
+  // No finance widgets, matching the role's no-accounts rule.
+  coordinator: [
+    "schedule",
+    "live_enquiries",
+    "quick_charge",
+    "mtd_bookings",
+    "booking_summary",
+    "procurement_summary",
+    "sla_risk",
+    "followups",
+  ],
+
   // IT Manager
+  // The work queue replaces My next steps: it carries the same IT-owned onboarding
+  // steps plus tickets and tasks, with lateness. Network and SLA risk stay for health.
   it_manager: [
-    "next_steps",
+    "it_work_queue",
     "network",
     "sla_risk",
   ],
 
   // IT Technician
   it_technician: [
-    "next_steps",
+    "it_work_queue",
     "network",
     "sla_risk",
   ],

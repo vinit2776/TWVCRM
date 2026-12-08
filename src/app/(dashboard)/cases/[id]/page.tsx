@@ -50,6 +50,7 @@ import { formatDate, formatCurrency } from "@/lib/utils";
 import { caseDisplayName } from "@/lib/case-workflow";
 import { caseExpiry } from "@/lib/case-expiry";
 import { StartRenewalDialog } from "@/components/cases/start-renewal-dialog";
+import { PartnerRenewalDialog } from "@/components/cases/partner-renewal-dialog";
 import {
   Dialog,
   DialogContent,
@@ -70,15 +71,18 @@ export default function CaseDetailPage({
   const router = useRouter();
   // The Renewals desk links straight to the Renewal tab, and can open Start renewal.
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get("tab") === "renewal" ? "renewal" : "overview";
+  const tabParam = searchParams.get("tab") ?? "";
+  const initialTab = ["renewal", "agreement", "proposal"].includes(tabParam) ? tabParam : "overview";
   const { data: caseData, loading, refetch } = useCase(id);
   const { user } = useCurrentUser();
   // Special clause not yet approved: neither agreement may be sent, signed or stamped.
   const clauseGate = specialClauseGate(caseData?.special_clause_status);
+  const caseAddress = [caseData?.client_address, caseData?.client_city, caseData?.client_state, caseData?.client_pincode].filter(Boolean).join(", ");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [startRenewalOpen, setStartRenewalOpen] = useState(searchParams.get("start_renewal") === "1");
+  const [partnerRenewalOpen, setPartnerRenewalOpen] = useState(searchParams.get("partner_renewal") === "1");
   // Bumped after a renewal starts so the Renewal tab reloads its history.
   const [renewalVersion, setRenewalVersion] = useState(0);
 
@@ -122,7 +126,9 @@ export default function CaseDetailPage({
     );
   }
 
-  const aggregator = caseData.aggregator as { id: string; name: string; company_name?: string; code: string } | null;
+  const aggregator = caseData.aggregator as { id: string; name: string; company_name?: string; code: string; billing_method?: string | null } | null;
+  // A postpaid partner is invoiced monthly, so its renewal is a confirmation, not a bill.
+  const isPostpaidPartner = !!aggregator && aggregator.billing_method === "postpaid";
 
   return (
     <div className="space-y-6">
@@ -224,15 +230,25 @@ export default function CaseDetailPage({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setStartRenewalOpen(true)}
+              onClick={() => (isPostpaidPartner ? setPartnerRenewalOpen(true) : setStartRenewalOpen(true))}
               className="bg-background"
             >
               <Send className="mr-1.5 h-3.5 w-3.5" />
-              Start renewal
+              {isPostpaidPartner ? "Confirm partner renewal" : "Start renewal"}
             </Button>
           </div>
         );
       })()}
+
+      <PartnerRenewalDialog
+        caseId={id}
+        open={partnerRenewalOpen}
+        onClose={() => setPartnerRenewalOpen(false)}
+        onDone={() => {
+          refetch();
+          setRenewalVersion((v) => v + 1);
+        }}
+      />
 
       <StartRenewalDialog
         caseId={id}
@@ -502,11 +518,11 @@ export default function CaseDetailPage({
         </TabsContent>
 
         <TabsContent value="proposal" className="mt-4">
-          <CaseAgreementTab caseId={id} clauseGate={clauseGate} />
+          <CaseAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} />
         </TabsContent>
 
         <TabsContent value="agreement" className="mt-4">
-          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} />
+          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} />
         </TabsContent>
 
         <TabsContent value="billing" className="mt-4">

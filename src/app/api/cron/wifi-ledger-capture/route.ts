@@ -5,8 +5,10 @@ import { withCronHealth } from "@/lib/cron-ping";
 
 // Hourly. Copies each UniFi-managed center's hourly Wi-Fi usage into our own
 // ledger before the console ages it out (it keeps hourly figures for about 7
-// days). Read-only against UniFi; writes only wifi_client_hourly and
-// wifi_site_hourly; sends nothing to anyone.
+// days). Read-only against UniFi; writes only wifi_client_hourly, wifi_site_hourly
+// and the daily tables; sends nothing to anyone. The investigation records
+// (sessions, device assignments, public IP) have their own run, wifi-investigation-capture,
+// so a long back-fill there can never time this one out.
 export const maxDuration = 60;
 
 async function handler(request: NextRequest) {

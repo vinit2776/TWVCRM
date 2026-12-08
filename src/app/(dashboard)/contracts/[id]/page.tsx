@@ -26,6 +26,7 @@ import {
   Pencil,
   Stamp,
   CalendarPlus,
+  Scale,
   Minus,
   Plus,
   Link2,
@@ -43,6 +44,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { ContractVouchersSection } from "@/components/contracts/contract-vouchers-section";
 import { ContractMembersAccessSection } from "@/components/contracts/contract-members-access-section";
+import { ContractPeopleAccessSection } from "@/components/contracts/contract-people-access-section";
 import { ContractFacilitiesSection } from "@/components/contracts/contract-facilities-section";
 import { ContractQuotasSection } from "@/components/contracts/contract-quotas-section";
 import { ContractAddonsSection } from "@/components/contracts/contract-addons-section";
@@ -50,17 +52,24 @@ import { ContractRatePhasesSection } from "@/components/contracts/contract-rate-
 import { ContractDocumentsTab } from "@/components/contracts/contract-documents-tab";
 import { ContractElectricityTab } from "@/components/contracts/contract-electricity-tab";
 import { ContractBillingSection } from "@/components/accounting/contract-billing-section";
+import { EscalationApprovalActions } from "@/components/contracts/escalation-approval-actions";
 import { ContractMoratoriumSection } from "@/components/contracts/contract-moratorium-section";
 import { ContractDepositSection } from "@/components/contracts/contract-deposit-section";
+import { partialDepositState, partialDepositWarning } from "@/lib/deposit-activation";
+import { canAcceptProrataShortfall, prorataShortfallWarning, PRORATA_SHORTFALL_REASON_MIN_LENGTH } from "@/lib/prorata-shortfall";
+import type { ProrataShortfall } from "@/lib/prorata-shortfall-server";
 import { ContractDepositAdjustmentsSection } from "@/components/contracts/contract-deposit-adjustments-section";
 import { ContractDepositTopupsSection } from "@/components/contracts/contract-deposit-topups-section";
 import { ContractInvoicesSection } from "@/components/contracts/contract-invoices-section";
 import { ContractAttributedInvoicesSection } from "@/components/contracts/contract-attributed-invoices-section";
+import { ContractProposalCommercialsSection } from "@/components/contracts/contract-proposal-commercials-section";
 import { ContractAccessLogsSection } from "@/components/contracts/contract-access-logs-section";
 import { ContractBookingsSection } from "@/components/contracts/contract-bookings-section";
 import { ContractServiceUsageSection } from "@/components/contracts/contract-service-usage-section";
 import { EmailDocumentDialog } from "@/components/shared/email-document-dialog";
 import { SpecialClauseCard, SpecialClauseBadge } from "@/components/contracts/special-clause-card";
+import { NocHeaderBadges, NocPanel, NocSidebarCard } from "@/components/contracts/noc-card";
+import { AddendumCard, AddendumSidebarCard } from "@/components/contracts/addendum-card";
 import { specialClauseGate } from "@/lib/special-clause/gate";
 import { AgreementDocumentHistory } from "@/components/agreements/agreement-document-history";
 import {
@@ -85,7 +94,8 @@ import {
   CONTRACT_PRE_ACTIVATION_STATUSES,
   canWithdrawContract,
 } from "@/lib/constants";
-import { formatDate, formatCurrency } from "@/lib/utils";
+import { formatDate, formatDateTime, formatCurrency } from "@/lib/utils";
+import { computePhaseBoundaries } from "@/lib/rate-phase-dates";
 import { ContractLifecycle } from "@/components/contracts/contract-lifecycle";
 import { JourneyPanel } from "@/components/journey/journey-panel";
 import {
@@ -100,6 +110,8 @@ import { ExitCard } from "@/components/contracts/exit/exit-card";
 import { useExit } from "@/components/contracts/exit/use-exit";
 import { EXIT_START_ROLES } from "@/lib/contract-exit";
 import { ContractExtendDialog } from "@/components/contracts/contract-extend-dialog";
+import { ContractPricingSplitDialog } from "@/components/contracts/contract-pricing-split-dialog";
+import { pricingCorrectionBlocker } from "@/lib/contract-pricing-split";
 import { InvoiceCustomerWizard } from "@/components/contracts/invoice-customer-wizard";
 import { canUseInvoiceWizard } from "@/lib/invoice-wizard-availability";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
@@ -110,6 +122,7 @@ import { toast } from "sonner";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { SeatOccupantsPanel } from "@/components/spaces/seat-occupants-panel";
 import { ContractChainStrip } from "@/components/contracts/contract-chain-strip";
+import { ContractAutoRenewalCard } from "@/components/contracts/contract-auto-renewal-card";
 import { ContractProrataSection } from "@/components/contracts/contract-prorata-section";
 import { QueryButton } from "@/components/queries/query-button";
 import { useLeegalityEnabled } from "@/hooks/use-leegality-enabled";
@@ -179,6 +192,7 @@ export default function ContractDetailPage({
   const [copiedLessee, setCopiedLessee] = useState(false);
   const [renewDialogOpen, setRenewDialogOpen] = useState(false);
   const [extendDialogOpen, setExtendDialogOpen] = useState(false);
+  const [pricingSplitOpen, setPricingSplitOpen] = useState(false);
   const [invoiceWizardOpen, setInvoiceWizardOpen] = useState(false);
   const [addonOpenSignal, setAddonOpenSignal] = useState(0);
   const [depositOpenSignal, setDepositOpenSignal] = useState(0);
@@ -197,6 +211,9 @@ export default function ContractDetailPage({
 
   const { user } = useCurrentUser();
   const userRole = user?.role ?? null;
+  // Bumped when the People & Access panel changes something so the voucher and
+  // door-access detail sections below it reload their own data.
+  const [accessVersion, setAccessVersion] = useState(0);
   // Special clause not yet approved: nothing leaves the building, previews are watermarked.
   const clauseGate = specialClauseGate(contract?.special_clause_status);
   const { enabled: leegalityEnabled } = useLeegalityEnabled();
@@ -225,12 +242,31 @@ export default function ContractDetailPage({
   const [applyingPool, setApplyingPool] = useState(false);
   const poolDepositApplied = Number(contract?.deposit_pool_applied_amount || 0);
   const canApplyPooledDeposit = ["admin", "manager", "sales_rep"].includes(userRole ?? "");
+  // Deposit taken in parts: how much of the required amount is in, shown while the proposal's deposit is still pending.
+  const [depositParts, setDepositParts] = useState<{ paid: number; required: number; balance: number } | null>(null);
+  const partsProposalId: string | null = linkedProposal?.deposit_payment_status === "pending" ? linkedProposal.id : null;
+  useEffect(() => {
+    if (!partsProposalId) { setDepositParts(null); return; }
+    let cancelled = false;
+    fetch(`/api/proposals/${partsProposalId}/deposit-instalments`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.data) return;
+        const pos = json.data.position;
+        setDepositParts(pos.paid > 0 ? { paid: pos.paid, required: pos.required, balance: pos.balance } : null);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [partsProposalId]);
+  // More than half of a deposit collected in parts is in: the contract may activate with a pending-balance warning.
+  const depositPartialOk = !!depositParts && partialDepositState(depositParts.required, depositParts.paid).allowsActivation;
   const depositGateBlocked =
     contract?.status === "accepted" &&
     !contract.deposit_carried_from &&
     !!contract.proposal_id &&
     !!linkedProposal &&
     Number(linkedProposal.security_deposit_months || 0) > 0 &&
+    !(depositPartialOk && !(linkedProposal.deposit_claimed_by_contract_id && linkedProposal.deposit_claimed_by_contract_id !== contract.id)) &&
     (linkedProposal.deposit_payment_status !== "paid" ||
       (!!linkedProposal.deposit_claimed_by_contract_id && linkedProposal.deposit_claimed_by_contract_id !== contract.id));
   useEffect(() => {
@@ -265,6 +301,25 @@ export default function ContractDetailPage({
       .catch(() => { if (!cancelled) setPoolShortfall(null); });
     return () => { cancelled = true; };
   }, [poolDepositApplied, contract?.lead_id]);
+  // The customer's deposit shortfall is Required − Available across their live
+  // contracts (deposit-summary), not the contract's own rate-increase top-up
+  // (deposit_shortfall), which assumed the parent's deposit was fully collected.
+  const contractIsLive = contract?.status === "active" || contract?.status === "renewal_in_progress";
+  const [leadDepositShortfall, setLeadDepositShortfall] = useState<number | null>(null);
+  const [depositTick, setDepositTick] = useState(0);
+  const [commercialsTick, setCommercialsTick] = useState(0);
+  useEffect(() => {
+    if (!contractIsLive || !contract?.lead_id) { setLeadDepositShortfall(null); return; }
+    let cancelled = false;
+    fetch(`/api/leads/${contract.lead_id}/deposit-summary`)
+      .then((r) => r.json())
+      .then((j) => { if (!cancelled) setLeadDepositShortfall(j.data?.total_shortfall ?? null); })
+      .catch(() => { if (!cancelled) setLeadDepositShortfall(null); });
+    return () => { cancelled = true; };
+  }, [contractIsLive, contract?.lead_id, contract?.deposit_shortfall, depositTick]);
+  const effectiveDepositShortfall = contractIsLive && leadDepositShortfall !== null
+    ? leadDepositShortfall
+    : contract?.deposit_shortfall;
   const poolUncovered = contract
     ? Math.max(0, Number(contract.security_deposit_amount || 0) - poolDepositApplied)
     : 0;
@@ -294,10 +349,36 @@ export default function ContractDetailPage({
   };
   const [deferredActivateOpen, setDeferredActivateOpen] = useState(false);
   const [spaceWarningOpen, setSpaceWarningOpen] = useState(false);
-  const [pendingActivateArgs, setPendingActivateArgs] = useState<{ overrideReason?: string } | null>(null);
+  const [pendingActivateArgs, setPendingActivateArgs] = useState<{ overrideReason?: string; ackPartial?: boolean; shortfallAck?: { reason: string } } | null>(null);
+  // The proposal's first invoice is part-paid within the agreed bands: activation needs an acknowledgement.
+  const prorataShortfall = (contract?.prorata_shortfall ?? null) as ProrataShortfall | null;
+  const [shortfallOpen, setShortfallOpen] = useState(false);
+  const [shortfallReason, setShortfallReason] = useState("");
+  const [partialDepositOpen, setPartialDepositOpen] = useState(false);
 
   // Assigned spaces
   const [spaceAllocations, setSpaceAllocations] = useState<ContractSpaceAllocation[]>([]);
+
+  // A pending escalation request can exist without the contract's own status
+  // flag being set, so look the request up directly instead of trusting the flag.
+  const [pendingEscalationId, setPendingEscalationId] = useState<string | null>(null);
+  const [escalationRefresh, setEscalationRefresh] = useState(0);
+  useEffect(() => {
+    if (!contract?.is_renewal) { setPendingEscalationId(null); return; }
+    let cancelled = false;
+    fetch(`/api/approval-requests?status=pending&entity_type=contract&entity_id=${contract.id}&limit=10`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled) return;
+        const req = (json?.data ?? []).find((x: { approval_type: string }) =>
+          ["escalation_reduction", "escalation_waiver"].includes(x.approval_type));
+        setPendingEscalationId(req?.id ?? null);
+      })
+      .catch(() => { if (!cancelled) setPendingEscalationId(null); });
+    return () => { cancelled = true; };
+  }, [contract?.id, contract?.is_renewal, escalationRefresh]);
+  const escalationApprovalStatus = contract?.escalation_approval_status ?? (pendingEscalationId ? "pending" : null);
+  const escalationApprovalId = contract?.escalation_approval_id ?? pendingEscalationId;
 
   const handleSpaceAllocationsChange = useCallback((allocs: ContractSpaceAllocation[]) => {
     setSpaceAllocations(allocs);
@@ -391,21 +472,57 @@ export default function ContractDetailPage({
   };
 
   /** Wraps activation to check space allocation first */
-  const attemptActivation = (overrideReason?: string) => {
+  const activationExtras = (ackPartial?: boolean, shortfallAck?: { reason: string }) => ({
+    ...(ackPartial ? { acknowledge_partial_deposit: true } : {}),
+    ...(shortfallAck ? { acknowledge_prorata_shortfall: true, ...(shortfallAck.reason ? { prorata_shortfall_reason: shortfallAck.reason } : {}) } : {}),
+  });
+
+  const attemptActivation = (overrideReason?: string, ackPartial = false, shortfallAck?: { reason: string }) => {
+    // The first invoice is a little short: the balance stays in Receivables, but the person activating must accept that.
+    if (prorataShortfall && !overrideReason && !shortfallAck) {
+      setPendingActivateArgs({ overrideReason, ackPartial });
+      setShortfallReason("");
+      setShortfallOpen(true);
+      return;
+    }
+    // The deposit is only part-paid (over half): the person activating must see and accept that.
+    if (depositPartialOk && !overrideReason && !ackPartial) {
+      setPendingActivateArgs({ overrideReason, shortfallAck });
+      setPartialDepositOpen(true);
+      return;
+    }
     const validation = validateSpaceAllocation(spaceAllocations, contract?.seats ?? 1);
     if (validation.isUnderAllocated) {
       // Show warning but still allow activation
-      setPendingActivateArgs({ overrideReason });
+      setPendingActivateArgs({ overrideReason, ackPartial, shortfallAck });
       setSpaceWarningOpen(true);
       return;
     }
-    handleStatusUpdate("active", overrideReason);
+    handleStatusUpdate("active", overrideReason, activationExtras(ackPartial, shortfallAck));
   };
 
   const confirmActivationWithSpaceWarning = () => {
     setSpaceWarningOpen(false);
-    handleStatusUpdate("active", pendingActivateArgs?.overrideReason);
+    handleStatusUpdate(
+      "active",
+      pendingActivateArgs?.overrideReason,
+      activationExtras(pendingActivateArgs?.ackPartial, pendingActivateArgs?.shortfallAck),
+    );
     setPendingActivateArgs(null);
+  };
+
+  const confirmPartialDepositActivation = () => {
+    setPartialDepositOpen(false);
+    attemptActivation(pendingActivateArgs?.overrideReason, true, pendingActivateArgs?.shortfallAck);
+  };
+
+  const confirmProrataShortfallActivation = () => {
+    if (prorataShortfall?.tier === "wide" && shortfallReason.trim().length < PRORATA_SHORTFALL_REASON_MIN_LENGTH) {
+      toast.error(`Say why this can start now (at least ${PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters)`);
+      return;
+    }
+    setShortfallOpen(false);
+    attemptActivation(pendingActivateArgs?.overrideReason, pendingActivateArgs?.ackPartial ?? false, { reason: shortfallReason.trim() });
   };
 
   // Withdraw = terminating a contract that never reached activation. Same
@@ -420,9 +537,9 @@ export default function ContractDetailPage({
     !!contract?.leegality_document_id &&
     !["COMPLETED", "EXPIRED", "CANCELLED"].includes(contract.leegality_status || "");
 
-  const handleStatusUpdate = async (newStatus: string, paymentOverrideReason?: string) => {
+  const handleStatusUpdate = async (newStatus: string, paymentOverrideReason?: string, extra?: Record<string, unknown>) => {
     setStatusUpdating(true);
-    const payload: Record<string, unknown> = { status: newStatus };
+    const payload: Record<string, unknown> = { status: newStatus, ...extra };
     if (paymentOverrideReason) payload.payment_override_reason = paymentOverrideReason;
 
     const res = await fetch(`/api/contracts/${id}`, {
@@ -1047,6 +1164,22 @@ export default function ContractDetailPage({
 
   return (
     <div className="space-y-6">
+      {/* Deposit still pending: shown to everyone who opens the contract until the last part is paid */}
+      {depositParts && depositParts.balance > 0 && contract.status !== "draft" && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="contract-deposit-pending-banner">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <p className="font-semibold">Security deposit pending</p>
+            <p className="text-xs">
+              {partialDepositWarning(partialDepositState(depositParts.required, depositParts.paid))}
+              {linkedProposal && (
+                <> <Link href={`/proposals/${linkedProposal.id}`} className="font-medium underline">Collect the next part on the proposal</Link>.</>
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         {/* shrink-0 + nowrap: the wide action-button group beside this must
@@ -1063,6 +1196,7 @@ export default function ContractDetailPage({
                 {CONTRACT_STATUS_LABELS[contractDisplayStatus(contract)]}
               </Badge>
               <SpecialClauseBadge status={contract.special_clause_status} />
+              <NocHeaderBadges contractId={id} />
               {contract.signed_document && (
                 <Badge className="bg-green-100 text-green-700 border-green-200">
                   <CheckCircle2 className="h-3 w-3 mr-1" /> Signed
@@ -1214,8 +1348,11 @@ export default function ContractDetailPage({
                 && inv.attribution_purpose !== ACTIVATION_UNBLOCKING_PURPOSE
                 && inv.attribution_purpose !== "security_deposit"
             );
+            // A part-paid first invoice inside the agreed bands (see prorata-shortfall.ts) also opens the gate
+            // for a role allowed to accept it; the balance stays in Receivables.
+            const shortfallOk = !!prorataShortfall && canAcceptProrataShortfall(prorataShortfall.tier, userRole);
             const proposalPaid = isRenewal
-              || (!!contract.proposal_id && (linkedProposal?.payment_status === "paid" || !!paidProrataInvoice));
+              || (!!contract.proposal_id && (linkedProposal?.payment_status === "paid" || !!paidProrataInvoice || shortfallOk));
             const depositRequired = linkedProposal ? Number(linkedProposal.security_deposit_months || 0) > 0 : false;
             // A proposal's collected deposit belongs to whichever contract first
             // claims it at activation (see contracts/[id]/route.ts) — if a
@@ -1224,7 +1361,8 @@ export default function ContractDetailPage({
             const depositClaimedByOther = !!linkedProposal?.deposit_claimed_by_contract_id
               && linkedProposal.deposit_claimed_by_contract_id !== contract.id;
             const depositPaid = isRenewal || !depositRequired || poolDepositApplied > 0
-              || (!!contract.proposal_id && linkedProposal?.deposit_payment_status === "paid" && !depositClaimedByOther);
+              || (!!contract.proposal_id && linkedProposal?.deposit_payment_status === "paid" && !depositClaimedByOther)
+              || (depositPartialOk && !depositClaimedByOther);
             const kycComplete = kycStatus.total === 0 || kycStatus.allSatisfied;
             // A mid-month renewal can't activate until its pro-rata invoice is
             // sent (or admin-waived) — nothing else bills the partial first
@@ -1268,6 +1406,12 @@ export default function ContractDetailPage({
                     {!proposalMissing && !proposalPaid && (
                       <div>
                         <p>• Proposal payment collected</p>
+                        {prorataShortfall && !shortfallOk && (
+                          <p className="mt-1 pl-3 text-amber-800">
+                            {prorataShortfallWarning(prorataShortfall)} This is more than a small shortfall, so an admin or manager has to activate it
+                            {" "}(or collect the balance of {formatCurrency(prorataShortfall.balance)} in Receivables).
+                          </p>
+                        )}
                         {!linkedUnpaidProrataInvoice && paidInvoiceTaggedElsewhere && (
                           <p className="mt-1 pl-3 text-amber-800">
                             <span className="font-mono">{paidInvoiceTaggedElsewhere.invoice_number}</span>
@@ -1538,9 +1682,9 @@ export default function ContractDetailPage({
                 </Link>
               </div>
               {contract.deposit_carried_from && (
-                Number(contract.deposit_shortfall || 0) > 0 ? (
+                Number(effectiveDepositShortfall || 0) > 0 ? (
                   <Badge variant="secondary" className="bg-amber-100 text-amber-700 text-[10px] shrink-0">
-                    Deposit shortfall: {formatCurrency(Number(contract.deposit_shortfall || 0))}
+                    Deposit shortfall: {formatCurrency(Number(effectiveDepositShortfall || 0))}
                   </Badge>
                 ) : (
                   <Badge variant="secondary" className="bg-green-100 text-green-700 text-[10px] shrink-0">
@@ -1702,6 +1846,11 @@ export default function ContractDetailPage({
                         {formatCurrency(Number(linkedProposal?.security_deposit_amount || securityDeposit))}
                       </p>
                       <p className="text-[10px] text-amber-600 mt-0.5">Pending</p>
+                      {depositParts && linkedProposal && (
+                        <Link href={`/proposals/${linkedProposal.id}#security-deposit`} className="block text-[10px] text-amber-700 underline mt-0.5">
+                          Partly paid: {formatCurrency(depositParts.paid)} of {formatCurrency(depositParts.required)} received · {formatCurrency(depositParts.balance)} still to collect
+                        </Link>
+                      )}
                     </>
                   )}
                   {poolDepositApplied > 0 && (
@@ -1709,9 +1858,9 @@ export default function ContractDetailPage({
                       ✓ {formatCurrency(poolDepositApplied)} applied from customer&apos;s pooled deposit
                     </p>
                   )}
-                  {contract.deposit_shortfall != null && contract.deposit_shortfall > 0 && (
+                  {effectiveDepositShortfall != null && effectiveDepositShortfall > 0 && (
                     <p className="text-[10px] text-amber-600 mt-0.5">
-                      Shortfall: {formatCurrency(contract.deposit_shortfall)}
+                      Shortfall: {formatCurrency(effectiveDepositShortfall)}
                     </p>
                   )}
                 </div>
@@ -1723,17 +1872,6 @@ export default function ContractDetailPage({
             </CardContent>
           </Card>
 
-          {/* Recurring Add-ons */}
-          <div id="section-addons" className="scroll-mt-4">
-          <ContractAddonsSection
-            contractId={id}
-            contractStartDate={contract.start_date}
-            contractEndDate={contract.end_date}
-            taxPercentage={contract.tax_percentage ?? 18}
-            openAddSignal={addonOpenSignal}
-          />
-          </div>
-
           {/* Tiered Rate Schedule — only editable pre-activation, mirrors the
               API's own lock gate (same statuses as quota locking). */}
           <ContractRatePhasesSection
@@ -1744,9 +1882,18 @@ export default function ContractDetailPage({
             phaseStartDate={contract.phase_start_date || contract.start_date}
             canEdit={
               ["admin", "manager", "sales_rep"].includes(userRole ?? "") &&
+              !contract.escalation_cycle_months &&
               !(CONTRACT_QUOTA_LOCKED_STATUSES as readonly string[]).includes(contract.status)
             }
             onPhasesUpdated={() => fetchContract(false)}
+          />
+
+          {/* Deposit + first invoice collected through the proposal, before activation */}
+          <ContractProposalCommercialsSection
+            contractId={id}
+            proposal={linkedProposal ?? contract.proposal}
+            contract={contract}
+            refreshKey={commercialsTick}
           />
 
           {/* Security Deposit Snapshot — renders pre-activation off the linked
@@ -1754,11 +1901,12 @@ export default function ContractDetailPage({
               even when no proposal is (or ever was) linked. */}
           {(linkedProposal || (CONTRACT_QUOTA_LOCKED_STATUSES as readonly string[]).includes(contract.status)) && (
             <ContractDepositSection
+              key={depositTick}
               proposal={linkedProposal}
               contract={contract}
               depositCarriedFrom={contract.deposit_carried_from}
               leadId={contract.lead_id || undefined}
-              depositShortfall={contract.deposit_shortfall}
+              depositShortfall={effectiveDepositShortfall}
             />
           )}
 
@@ -1767,8 +1915,8 @@ export default function ContractDetailPage({
           <ContractDepositTopupsSection
             contractId={id}
             currentUserRole={userRole ?? ""}
-            depositShortfall={contract.deposit_shortfall}
-            onShortfallCollected={() => fetchContract(false)}
+            depositShortfall={effectiveDepositShortfall}
+            onShortfallCollected={() => { fetchContract(false); setDepositTick((t) => t + 1); }}
             openCollectSignal={depositOpenSignal}
           />
           </div>
@@ -1785,10 +1933,7 @@ export default function ContractDetailPage({
             contractId={id}
             billingMode={contract.billing_mode}
             contractStatus={contract.status}
-            proposalId={contract.proposal_id}
-            proposalNumber={contract.proposal?.proposal_number}
-            prorataPaymentStatus={contract.proposal?.payment_status}
-            prorataPaymentReceivedAt={contract.proposal?.payment_received_at}
+            proposalId={contract.proposal_id ?? undefined}
             billingCycle={contract.billing_cycle}
             nextBillingDate={contract.next_billing_date}
             startDate={contract.start_date}
@@ -1802,7 +1947,7 @@ export default function ContractDetailPage({
           <ContractAttributedInvoicesSection
             contractId={id}
             currentUserRole={userRole ?? ""}
-            onAttributionChanged={() => fetchContract(false)}
+            onAttributionChanged={() => { fetchContract(false); setCommercialsTick((t) => t + 1); }}
           />
 
           {/* Agreement Details Card */}
@@ -1937,9 +2082,30 @@ export default function ContractDetailPage({
           {/* Line Items Table */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Line Items</CardTitle>
+              <CardTitle className="text-base flex flex-wrap items-center gap-2">
+                Monthly billable
+                <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-800">
+                  {contract.escalation_cycle_months && (contract.rate_phases?.length ?? 0) > 1
+                    ? `escalates ${Number(contract.escalation_percentage ?? 10)}% every ${contract.escalation_cycle_months} months`
+                    : `escalates ${Number(contract.escalation_percentage ?? 10)}% on renewal`}
+                </span>
+              </CardTitle>
             </CardHeader>
             <CardContent>
+              {contract.escalation_cycle_months && (contract.rate_phases?.length ?? 0) > 1 && (() => {
+                const steps = (contract.rate_phases ?? [])
+                  .slice()
+                  .sort((a, b) => a.phase_order - b.phase_order);
+                const boundaries = computePhaseBoundaries(contract.phase_start_date || contract.start_date, steps);
+                const today = new Date().toISOString().slice(0, 10);
+                const next = boundaries.find((b) => b.start > today);
+                return (
+                  <p className="mb-3 text-xs text-muted-foreground">
+                    The fee steps every {contract.escalation_cycle_months} months on the schedule below (set in the agreement, so it can&apos;t be edited by hand).
+                    {next ? ` Next step: ${formatCurrency(next.rate)} + GST from ${formatDate(next.start)}.` : " No further steps in this term."}
+                  </p>
+                );
+              })()}
               <div className="rounded-md border overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -1948,6 +2114,9 @@ export default function ContractDetailPage({
                       <th className="px-4 py-3 text-right font-medium">Qty</th>
                       <th className="px-4 py-3 text-right font-medium">Unit Price</th>
                       <th className="px-4 py-3 text-right font-medium">Total</th>
+                      {contract.items.some((i) => i.escalates !== undefined) && (
+                        <th className="px-4 py-3 text-right font-medium">On renewal</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -1957,6 +2126,11 @@ export default function ContractDetailPage({
                         <td className="px-4 py-3 text-right">{item.quantity}</td>
                         <td className="px-4 py-3 text-right">{formatCurrency(item.unit_price)}</td>
                         <td className="px-4 py-3 text-right font-medium">{formatCurrency(item.total)}</td>
+                        {contract.items.some((i) => i.escalates !== undefined) && (
+                          <td className="px-4 py-3 text-right text-xs text-muted-foreground">
+                            {item.escalates === false ? "Stays fixed" : "Escalates"}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -1964,6 +2138,23 @@ export default function ContractDetailPage({
               </div>
             </CardContent>
           </Card>
+
+          {/* Recurring Add-ons: kept with the monthly fee they sit beside, but never
+              escalated; each has its own dates and can be paused or ended. */}
+          <div id="section-addons" className="scroll-mt-4">
+          <ContractAddonsSection
+            contractId={id}
+            leadId={contract.lead_id}
+            contractStartDate={contract.start_date}
+            contractEndDate={contract.end_date}
+            taxPercentage={contract.tax_percentage ?? 18}
+            monthlyFee={Number(contract.subtotal ?? 0)}
+            canEndBilling={["admin", "manager", "sales_rep"].includes(userRole ?? "")}
+            openAddSignal={addonOpenSignal}
+          />
+          </div>
+
+          <NocPanel contractId={id} userRole={userRole} />
 
           {/* Agreement document history — old executed versions stay
               visible/downloadable after a reupload (e.g. customer name
@@ -1975,6 +2166,11 @@ export default function ContractDetailPage({
             hasExistingDocument={!!contract.signed_document}
             onChanged={fetchContract}
           />
+
+          {/* Addenda sit right under the signed agreement they amend. */}
+          {["active", "renewal_in_progress", "accepted", "sent", "viewed"].includes(contract.status) && (
+            <AddendumCard contractId={id} userRole={userRole} onChanged={() => fetchContract(false)} />
+          )}
 
           {/* Terms & Conditions */}
           {contract.terms_and_conditions && (
@@ -1991,12 +2187,23 @@ export default function ContractDetailPage({
           {/* Contract Contacts — each contract can have its own set of
               contact persons (finance, occupant, signatory, etc.) */}
           <ContractContactsPanel
+            key={`contacts-${accessVersion}`}
             contractId={id}
             leadId={contract.lead_id || undefined}
           />
 
+          {/* People & Access: the one place people are added and access is tracked.
+              The voucher and door-access sections below stay as per-person detail. */}
+          <ContractPeopleAccessSection
+            contractId={id}
+            contractStatus={contract.status}
+            signedDocumentId={contract.signed_document_id}
+            onChanged={() => setAccessVersion((v) => v + 1)}
+          />
+
           {/* Vouchers Section */}
           <ContractVouchersSection
+            key={`vouchers-${accessVersion}`}
             contractId={id}
             seats={contract.seats}
             contractStatus={contract.status}
@@ -2012,9 +2219,11 @@ export default function ContractDetailPage({
 
           {/* Members & Access Control (lifecycle steps shown inline per member) */}
           <ContractMembersAccessSection
+            key={`members-${accessVersion}`}
             contractId={id}
             seats={contract.seats}
             contractStatus={contract.status}
+            allowAdd={false}
           />
 
           {/* ── Quota sections ──────────────────────────────────────────────
@@ -2089,6 +2298,67 @@ export default function ContractDetailPage({
 
         {/* Sidebar */}
         <div className="space-y-4">
+          {/* Escalation approval status — on any renewal, whatever its status */}
+          {contract.is_renewal && escalationApprovalStatus && (
+            <div className={`rounded-md border px-3 py-2 text-xs space-y-1 ${
+              escalationApprovalStatus === "pending"
+                ? "border-purple-200 bg-purple-50 text-purple-800"
+                : escalationApprovalStatus === "approved"
+                  ? "border-green-200 bg-green-50 text-green-800"
+                  : "border-red-200 bg-red-50 text-red-800"
+            }`}>
+              <p className="font-semibold flex items-center gap-1">
+                {escalationApprovalStatus === "pending" && "⏳ Escalation Approval Pending"}
+                {escalationApprovalStatus === "approved" && "✓ Escalation Approved"}
+                {escalationApprovalStatus === "rejected" && "✗ Escalation Rejected"}
+              </p>
+              <p>
+                {escalationApprovalStatus === "pending" && "The reduced/waived escalation rate is awaiting admin approval. The contract cannot be activated until approved."}
+                {escalationApprovalStatus === "approved" && "The negotiated escalation rate has been approved by admin."}
+                {escalationApprovalStatus === "rejected" && "The proposed escalation was rejected. The rate has been reverted to the default escalation."}
+              </p>
+              {escalationApprovalStatus !== "pending" && contract.escalation_decision?.acted_at && (
+                <p className="opacity-80">
+                  {escalationApprovalStatus === "approved" ? "Approved" : "Rejected"}
+                  {contract.escalation_decision.acted_by_name ? ` by ${contract.escalation_decision.acted_by_name}` : ""}
+                  {` on ${formatDateTime(contract.escalation_decision.acted_at)}`}
+                </p>
+              )}
+              {escalationApprovalStatus === "pending" &&
+                escalationApprovalId &&
+                ["admin", "manager"].includes(userRole ?? "") && (
+                  <EscalationApprovalActions
+                    approvalId={escalationApprovalId}
+                    onActed={() => { setEscalationRefresh((n) => n + 1); fetchContract(false); }}
+                  />
+                )}
+            </div>
+          )}
+
+          {["active", "renewal_in_progress"].includes(contract.status) && (
+            <ContractAutoRenewalCard
+              contractId={contract.id}
+              contractNumber={contract.contract_number}
+              endDate={contract.end_date}
+              userRole={userRole}
+              onStartExit={() => setStartExitOpen(true)}
+              exitInProgress={!!exitView}
+            />
+          )}
+
+          {/* An accepted renewal awaiting activation has no Renewal card, but still needs the pricing correction */}
+          {!["active", "expired", "renewal_in_progress", "renewed"].includes(contract.status) &&
+            pricingCorrectionBlocker(contract) === null && userRole === "admin" && (
+            <Card>
+              <CardContent className="pt-6">
+                <Button size="sm" variant="outline" className="w-full" onClick={() => setPricingSplitOpen(true)}>
+                  <Scale className="mr-1.5 h-3.5 w-3.5" />
+                  Edit pricing split
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Renewal Card — pinned to top of sidebar for active/expired/renewal_in_progress/renewed contracts */}
           {["active", "expired", "renewal_in_progress", "renewed"].includes(contract.status) && (
             <Card>
@@ -2120,30 +2390,8 @@ export default function ContractDetailPage({
                   </div>
                 )}
 
-                {/* Escalation approval status — on renewal drafts */}
-                {contract.is_renewal && contract.escalation_approval_status && (
-                  <div className={`rounded-md border px-3 py-2 text-xs space-y-1 ${
-                    contract.escalation_approval_status === "pending"
-                      ? "border-purple-200 bg-purple-50 text-purple-800"
-                      : contract.escalation_approval_status === "approved"
-                        ? "border-green-200 bg-green-50 text-green-800"
-                        : "border-red-200 bg-red-50 text-red-800"
-                  }`}>
-                    <p className="font-semibold flex items-center gap-1">
-                      {contract.escalation_approval_status === "pending" && "⏳ Escalation Approval Pending"}
-                      {contract.escalation_approval_status === "approved" && "✓ Escalation Approved"}
-                      {contract.escalation_approval_status === "rejected" && "✗ Escalation Rejected"}
-                    </p>
-                    <p>
-                      {contract.escalation_approval_status === "pending" && "The reduced/waived escalation rate is awaiting admin approval. The contract cannot be activated until approved."}
-                      {contract.escalation_approval_status === "approved" && "The negotiated escalation rate has been approved by admin."}
-                      {contract.escalation_approval_status === "rejected" && "The proposed escalation was rejected. The rate has been reverted to the default escalation."}
-                    </p>
-                  </div>
-                )}
-
                 {/* Escalation waiver — admin only, on renewal drafts */}
-                {contract.is_renewal && contract.status === "draft" && !contract.escalation_approval_status && (
+                {contract.is_renewal && contract.status === "draft" && !escalationApprovalStatus && (
                   <EscalationWaiverSection
                     contractId={contract.id}
                     escalationWaived={contract.escalation_waived || false}
@@ -2171,11 +2419,11 @@ export default function ContractDetailPage({
                     <span className="text-xs text-green-700">Pooled with customer</span>
                   </div>
                 )}
-                {contract.deposit_shortfall != null && contract.deposit_shortfall > 0 && (
+                {effectiveDepositShortfall != null && effectiveDepositShortfall > 0 && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground text-xs">Deposit Shortfall</span>
                     <span className="text-xs text-amber-700 font-medium">
-                      {formatCurrency(contract.deposit_shortfall)}
+                      {formatCurrency(effectiveDepositShortfall)}
                     </span>
                   </div>
                 )}
@@ -2194,6 +2442,13 @@ export default function ContractDetailPage({
                     <span className="text-muted-foreground text-xs">Extended</span>
                     <span className="text-xs">{contract.days_extended} / 60 days</span>
                   </div>
+                )}
+
+                {pricingCorrectionBlocker(contract) === null && userRole === "admin" && (
+                  <Button size="sm" variant="outline" className="w-full" onClick={() => setPricingSplitOpen(true)}>
+                    <Scale className="mr-1.5 h-3.5 w-3.5" />
+                    Edit pricing split
+                  </Button>
                 )}
 
                 {/* Action buttons — only for active/expired, not already renewed or declined */}
@@ -2521,6 +2776,16 @@ export default function ContractDetailPage({
               )}
             </CardContent>
           </Card>
+
+          {/* Addenda entry point sits beside the signed contract it amends; the full panel opens in the main column. */}
+          {["active", "renewal_in_progress", "accepted", "sent", "viewed"].includes(contract.status) && (
+            <AddendumSidebarCard contractId={id} userRole={userRole} />
+          )}
+
+          {/* NOC service entry point sits beside the signed contract; the opened NOC shows in the main column. */}
+          {["active", "renewal_in_progress", "accepted", "sent", "viewed"].includes(contract.status) && (
+            <NocSidebarCard contractId={id} userRole={userRole} />
+          )}
 
           {/* E-Signing Card — shown when Leegality signing has been initiated */}
           {contract.leegality_document_id && (
@@ -2862,6 +3127,71 @@ export default function ContractDetailPage({
             >
               {statusUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Activate Anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Part-paid first invoice: confirm activating with the balance still to collect */}
+      <Dialog open={shortfallOpen} onOpenChange={setShortfallOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Activate with a small balance pending?
+            </DialogTitle>
+            <DialogDescription>
+              The first invoice is almost fully paid. The contract can start now; the balance stays open in Receivables and keeps being followed up until it is paid.
+            </DialogDescription>
+          </DialogHeader>
+          {prorataShortfall && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+              {prorataShortfallWarning(prorataShortfall)}
+            </div>
+          )}
+          {prorataShortfall?.tier === "wide" && (
+            <div>
+              <Label htmlFor="shortfall-reason">Why can this start now, and who agreed? <span className="text-destructive">*</span></Label>
+              <Textarea
+                id="shortfall-reason"
+                value={shortfallReason}
+                onChange={(e) => setShortfallReason(e.target.value)}
+                placeholder="e.g. Customer moving in Monday; balance promised by Friday"
+                className="mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">Kept in the audit trail. At least {PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters.</p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShortfallOpen(false)}>Go Back</Button>
+            <Button className="bg-amber-600 hover:bg-amber-700 text-white" onClick={confirmProrataShortfallActivation}>
+              Activate anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Part-paid deposit: confirm activating with the balance still pending */}
+      <Dialog open={partialDepositOpen} onOpenChange={setPartialDepositOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Activate with the deposit pending?
+            </DialogTitle>
+            <DialogDescription>
+              More than half of the deposit is in, so this contract can start now. The rest must still be collected.
+            </DialogDescription>
+          </DialogHeader>
+          {depositParts && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+              {partialDepositWarning(partialDepositState(depositParts.required, depositParts.paid))}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPartialDepositOpen(false)}>Go Back</Button>
+            <Button className="bg-amber-600 hover:bg-amber-700 text-white" onClick={confirmPartialDepositActivation}>
+              Activate anyway
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3238,11 +3568,18 @@ export default function ContractDetailPage({
         leadId={contract.lead_id}
         userRole={userRole}
         contractStatus={contractDisplayStatus(contract)}
-        depositShortfall={contract.deposit_shortfall}
+        depositShortfall={effectiveDepositShortfall}
         locationId={contract.location_id}
         onOpenAddon={() => setAddonOpenSignal((n) => n + 1)}
         onOpenDeposit={() => setDepositOpenSignal((n) => n + 1)}
         customerName={contract.lead ? (contract.lead.company || `${contract.lead.first_name} ${contract.lead.last_name}`) : null}
+      />
+
+      <ContractPricingSplitDialog
+        open={pricingSplitOpen}
+        onOpenChange={setPricingSplitOpen}
+        contract={contract}
+        onSuccess={() => fetchContract(false)}
       />
 
       {/* Extend Dialog */}

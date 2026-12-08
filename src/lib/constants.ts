@@ -128,6 +128,8 @@ export const LEAD_SOURCES = [
   "google_ads",
   "direct_walkin",
   "whatsapp",
+  "website",
+  "inbound_call",
   "referral",
   "cold_call",
   "aggregator",
@@ -138,6 +140,8 @@ export const LEAD_SOURCE_LABELS: Record<string, string> = {
   google_ads: "Google Ads",
   direct_walkin: "Direct/Walk-in",
   whatsapp: "WhatsApp",
+  website: "Website",
+  inbound_call: "Inbound call",
   referral: "Referral",
   cold_call: "Cold Call",
   aggregator: "Aggregator",
@@ -163,6 +167,17 @@ export const WORKSPACE_TYPE_LABELS: Record<string, string> = {
   virtual_office: "Virtual Office",
   managed: "Managed",
   enterprise: "Enterprise",
+};
+
+/** Things a caller asks for beyond the desk itself; kept on the lead so a proposal can price them. */
+export const LEAD_EXTRAS = ["parking", "access_24x7", "gst_invoice", "meeting_room_hours", "pantry"] as const;
+
+export const LEAD_EXTRA_LABELS: Record<string, string> = {
+  parking: "Parking",
+  access_24x7: "24x7 access",
+  gst_invoice: "GST invoice",
+  meeting_room_hours: "Meeting room hours",
+  pantry: "Pantry",
 };
 
 export const ACTIVITY_TYPES = ["call", "meeting", "note", "email", "tour"] as const;
@@ -315,7 +330,7 @@ export function canOverrideBookingFacility(role: string | null | undefined): boo
   return !!role && (BOOKING_FACILITY_OVERRIDE_ROLES as readonly string[]).includes(role);
 }
 
-export const USER_ROLES = ["admin", "manager", "sales_rep", "floor_manager", "accounts", "fms", "office_admin"] as const;
+export const USER_ROLES = ["admin", "manager", "sales_rep", "floor_manager", "accounts", "fms", "office_admin", "coordinator"] as const;
 
 export const USER_ROLE_LABELS: Record<string, string> = {
   admin: "Admin",
@@ -325,6 +340,7 @@ export const USER_ROLE_LABELS: Record<string, string> = {
   accounts: "Accounts",
   fms: "Facility Manager",
   office_admin: "Office Administrator",
+  coordinator: "Coordinator",
   it_team: "IT Team",
   it_manager: "IT Manager",
   it_technician: "IT Technician",
@@ -1864,6 +1880,48 @@ export const PROCUREMENT_APPROVAL_THRESHOLDS = {
 // accepted or changed by the approver, inherited by the PO. Goods POs only.
 export const PRICE_TOLERANCE_OPTIONS = [0, 5, 10] as const;
 export const PRICE_TOLERANCE_MAX_PERCENT = 10;
+
+/** Vendor bill deductions (migration 00757): permanent reductions of what we owe on a bill. */
+export const BILL_DEDUCTION_KINDS = ["credit_note", "discount", "damage_recovery"] as const;
+export type BillDeductionKind = (typeof BILL_DEDUCTION_KINDS)[number];
+export const BILL_DEDUCTION_KIND_LABELS: Record<BillDeductionKind, string> = {
+  credit_note: "Credit note",
+  discount: "Discount",
+  damage_recovery: "Damage recovery",
+};
+
+export const BILL_DEDUCTION_REASONS = [
+  "defective_material",
+  "property_damage",
+  "short_supply",
+  "rate_correction",
+  "negotiated_discount",
+  "other",
+] as const;
+export type BillDeductionReason = (typeof BILL_DEDUCTION_REASONS)[number];
+export const BILL_DEDUCTION_REASON_LABELS: Record<BillDeductionReason, string> = {
+  defective_material: "Defective / wrong material",
+  property_damage: "Damage to our property",
+  short_supply: "Short supply",
+  rate_correction: "Rate / price correction",
+  negotiated_discount: "Negotiated discount",
+  other: "Other",
+};
+
+export const BILL_DEDUCTION_STATUSES = ["claimed", "accepted", "rejected", "withdrawn"] as const;
+export type BillDeductionStatus = (typeof BILL_DEDUCTION_STATUSES)[number];
+export const BILL_DEDUCTION_STATUS_LABELS: Record<BillDeductionStatus, string> = {
+  claimed: "Awaiting decision",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+};
+export const BILL_DEDUCTION_STATUS_COLORS: Record<BillDeductionStatus, string> = {
+  claimed: "bg-amber-100 text-amber-800",
+  accepted: "bg-green-100 text-green-800",
+  rejected: "bg-red-100 text-red-800",
+  withdrawn: "bg-gray-100 text-gray-700",
+};
 export const PRICE_TOLERANCE_REASONS = [
   "Quantity not final",
   "Market rate varies",
@@ -2168,6 +2226,7 @@ export const BILL_PAYMENT_MODE_LABELS: Record<string, string> = {
   cash: "Cash",
   upi: "UPI",
   bank_transfer: "Bank Transfer",
+  advance: "PO advance",
 };
 
 // Bill Approval
@@ -2844,3 +2903,46 @@ export const CHARGE_HOLD_ALLOWED_ROLES = ["admin", "manager"];
 // enforces.
 export const USAGE_CHARGE_REVIEW_REQUIRED_AFTER_DAYS = 60;
 
+
+/**
+ * Reasons offered on the one-tap "Not interested" action in the Leads list. Each maps onto the
+ * lead's existing lost reason (reports keep one vocabulary), except Junk, which is a status of its
+ * own and hides the lead from the pipeline.
+ */
+/** Why a lead was marked junk (leads.junk_reason). */
+export const JUNK_REASONS = ["job_seeker", "vendor_or_pitch", "spam_or_test", "wrong_number", "duplicate", "other"] as const;
+export type JunkReason = (typeof JUNK_REASONS)[number];
+
+export const JUNK_REASON_LABELS: Record<JunkReason, string> = {
+  job_seeker: "Job seeker",
+  vendor_or_pitch: "Vendor or sales pitch",
+  spam_or_test: "Spam or test",
+  wrong_number: "Wrong number",
+  duplicate: "Duplicate",
+  other: "Other",
+};
+
+export const NOT_INTERESTED_REASONS = ["junk", "price", "location", "space", "other"] as const;
+export type NotInterestedReason = (typeof NOT_INTERESTED_REASONS)[number];
+
+export const NOT_INTERESTED_REASON_LABELS: Record<NotInterestedReason, string> = {
+  junk: "Junk",
+  price: "Price",
+  location: "Location",
+  space: "Space",
+  other: "Other",
+};
+
+/** The lost reason each Not interested reason is stored as. Junk has none: it sets status `junk`. */
+export const NOT_INTERESTED_TO_LOST_REASON: Record<Exclude<NotInterestedReason, "junk">, string> = {
+  price: "budget",
+  location: "location",
+  space: "requirements_not_met",
+  other: "other",
+};
+
+/** Why a call got no answer, as picked on the one-tap "No answer" action. */
+export const NO_ANSWER_REASONS = ["Switched off", "No response", "Not reachable (no incoming)"] as const;
+
+/** Roles that can handle (own) a lead: follow-ups, reminders and tour alerts go to this person. */
+export const LEAD_HANDLER_ROLES = ["admin", "manager", "sales_rep"] as const;

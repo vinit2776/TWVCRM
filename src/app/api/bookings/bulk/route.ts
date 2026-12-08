@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
     .eq("auth_id", user.id)
     .single();
 
-  if (!dbUser || !["admin", "manager", "floor_manager", "sales_rep", "accounts", "fms", "office_admin"].includes(dbUser.role)) {
+  if (!dbUser || !["admin", "manager", "floor_manager", "sales_rep", "accounts", "fms", "office_admin", "coordinator"].includes(dbUser.role)) {
     return NextResponse.json({ error: "Insufficient permissions" }, { status: 403 });
   }
 
@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
             bookingDate: booking.booking_date,
             startTime: booking.start_time,
             endTime: booking.end_time,
-          });
+          }, { prepaid: { trigger: "cancel", actorId: dbUser.id } });
 
           results.push({ id: bookingId, success: true });
           break;

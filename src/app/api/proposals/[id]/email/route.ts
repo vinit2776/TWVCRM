@@ -4,6 +4,7 @@ import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logEmailActivity } from "@/lib/audit";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
+import { completeHandoverTasksForProposal } from "@/lib/handover-proposal-server";
 
 // Allow larger request bodies for PDF attachments (default is 4.5MB)
 export const maxDuration = 30; // seconds
@@ -210,7 +211,9 @@ export async function POST(
         <p style="color: #015E65; font-size: 13px; font-weight: 700; margin: 20px 0 8px; letter-spacing: 0.3px;">PROPOSAL SUMMARY</p>
         <table style="border-collapse: collapse; width: 100%; background: #f0faf5; border-radius: 6px; margin-bottom: 20px;">
           <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Proposal</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">${proposal.proposal_number}</td></tr>
-          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Monthly Rental</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month + GST</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Monthly Rental (excl. GST)</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${(Number(proposal.subtotal) - Number(proposal.discount_amount || 0)).toLocaleString("en-IN")}/month</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">GST (${Number(proposal.tax_percentage)}%)</td><td style="padding: 10px 16px; color: #333; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.tax_amount).toLocaleString("en-IN")}/month</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Total Monthly (incl. GST)</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month</td></tr>
           ${hasDeposit ? `<tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Security Deposit</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${depositAmount.toLocaleString("en-IN")} (${depositMonths} month${depositMonths > 1 ? "s" : ""}, refundable)</td></tr>` : ""}
           ${proposal.valid_until ? `<tr><td style="padding: 10px 16px; color: #666;">Valid Until</td><td style="padding: 10px 16px; color: #333;">${new Date(proposal.valid_until).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "long", day: "numeric" })}</td></tr>` : ""}
         </table>
@@ -283,6 +286,8 @@ export async function POST(
     const sentUpdate: Record<string, unknown> = { status: "sent", sent_at: new Date().toISOString() };
     if (pdfStoragePath) sentUpdate.pdf_storage_path = pdfStoragePath;
     await supabase.from("proposals").update(sentUpdate).eq("id", id);
+    // A "send a proposal" job handed over for this proposal finishes now that it has gone out.
+    await completeHandoverTasksForProposal(createAdminClient(), id, sender?.id ?? null, proposal.proposal_number).catch((e) => console.error("[handover] finish failed:", e));
 
     // Log email activity
     if (proposal.lead_id && sender?.id) {

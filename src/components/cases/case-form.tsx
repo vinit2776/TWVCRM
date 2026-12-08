@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { createCaseSchema, type CreateCaseInput } from "@/lib/validations";
+import { toast } from "sonner";
 import {
   VO_PURPOSES,
   VO_PURPOSE_LABELS,
@@ -73,7 +74,10 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       represented_by_name: caseData?.represented_by_name || "",
       represented_by_designation: caseData?.represented_by_designation || "",
       represented_by_id_type: caseData?.represented_by_id_type || "pan",
-      represented_by_id_number: caseData?.represented_by_id_number || "",
+      // The API returns a stored Aadhaar masked; leave the box empty and show
+      // the mask as a placeholder so a save can't write it back.
+      represented_by_id_number:
+        caseData?.represented_by_id_type === "aadhaar" ? "" : caseData?.represented_by_id_number || "",
       rate: caseData?.rate || undefined,
       tenure_months: caseData?.tenure_months || 12,
       renewal_escalation_percentage: caseData?.renewal_escalation_percentage ?? 0,
@@ -103,10 +107,29 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
     return d.toISOString().split("T")[0];
   })();
 
+  // Only some fields print their error inline, so a failure on any other
+  // field would make Save do nothing with no message anywhere.
+  const onInvalid = (formErrors: FieldErrors<CreateCaseInput>) => {
+    const [field, error] = Object.entries(formErrors)[0] ?? [];
+    const message = (error as { message?: string } | undefined)?.message;
+    toast.error(
+      field
+        ? `Could not save — ${field.replace(/_/g, " ")}: ${message ?? "invalid value"}`
+        : "Could not save — please check the form for errors.",
+    );
+  };
+
   const onFormSubmit = async (data: CreateCaseInput) => {
     setSubmitting(true);
     try {
-      await onSubmit(data);
+      // Editing: an empty ID box means "keep the stored number". Drop the pair
+      // so neither the number nor a changed type reaches the server alone.
+      const payload = { ...data };
+      if (caseData && !payload.represented_by_id_number) {
+        delete payload.represented_by_id_number;
+        delete payload.represented_by_id_type;
+      }
+      await onSubmit(payload);
     } catch {
       // error handled by parent
     } finally {
@@ -115,7 +138,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit(onFormSubmit)} onKeyDown={preventEnterSubmit} className="space-y-6">
+    <form onSubmit={handleSubmit(onFormSubmit, onInvalid)} onKeyDown={preventEnterSubmit} className="space-y-6">
       {/* Aggregator + Purpose */}
       <Card>
         <CardHeader>
@@ -326,7 +349,13 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                     representedByIdType === "aadhaar" ? val.replace(/\D/g, "") : val.toUpperCase()
                   );
                 }}
-                placeholder={representedByIdType === "aadhaar" ? "12-digit Aadhaar number" : "e.g. ABCDE1234F"}
+                placeholder={
+                  representedByIdType === "aadhaar"
+                    ? caseData?.represented_by_id_type === "aadhaar" && caseData.represented_by_id_number
+                      ? `${caseData.represented_by_id_number} — type a new number to replace`
+                      : "12-digit Aadhaar number"
+                    : "e.g. ABCDE1234F"
+                }
                 maxLength={representedByIdType === "aadhaar" ? 12 : 10}
                 inputMode={representedByIdType === "aadhaar" ? "numeric" : "text"}
               />

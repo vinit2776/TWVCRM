@@ -8,6 +8,10 @@ import { logAudit } from "@/lib/audit";
 import { getProrataPaidDate } from "@/lib/proposals";
 import { firstBillingAnchor } from "@/lib/billing-months";
 import { commitmentEndDate, resolveContractCommitment } from "@/lib/contract-commitment";
+import { seedContractAddons } from "@/lib/recurring-addons";
+import { syncCyclePhases, CYCLE_FIXED_LINES_ERROR } from "@/lib/escalation-cycle-server";
+import { hasFixedLines } from "@/lib/line-item-escalation";
+import type { ProposalAddon } from "@/types";
 
 export async function GET(request: NextRequest) {
   const supabase = await createClient();
@@ -222,6 +226,15 @@ export async function POST(request: NextRequest) {
   // so June and July were never billed).
   const nextBillingDateYmd = firstBillingAnchor(resolvedStartDateStr);
 
+  // In-term fee steps: what the proposal offered unless the form changed it.
+  // A cycle steps one combined fee, so it can't sit beside a fixed line.
+  const escalationCycle = d.escalation_cycle_months !== undefined
+    ? d.escalation_cycle_months
+    : (proposal.escalation_cycle_months ?? null);
+  if (escalationCycle && hasFixedLines(items as Array<{ escalates?: boolean }>)) {
+    return NextResponse.json({ error: CYCLE_FIXED_LINES_ERROR }, { status: 400 });
+  }
+
   const { data, error } = await supabase
     .from("contracts")
     .insert({
@@ -259,6 +272,7 @@ export async function POST(request: NextRequest) {
       complimentary_services: d.complimentary_services,
       security_deposit_months: d.security_deposit_months,
       escalation_percentage: d.escalation_percentage,
+      escalation_cycle_months: escalationCycle,
       notice_period_months: commitment.values.notice_period_months,
       lock_in_months: commitment.values.lock_in_months,
       ...(commitment.overridden && {
@@ -277,6 +291,21 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  // Write the stepped fees (contract_rate_phases) that billing and the agreement read.
+  if (data && escalationCycle) {
+    const admin = createAdminClient();
+    const cycleSync = await syncCyclePhases(admin, data.id as string);
+    if (!cycleSync.ok) {
+      // A draft without its stepped fees would bill the flat rate: take it back
+      // out rather than leave it to be sent.
+      await admin.from("contracts").delete().eq("id", data.id as string);
+      return NextResponse.json(
+        { error: `The contract was not created because its escalation schedule could not be written: ${cycleSync.error}` },
+        { status: 500 }
+      );
+    }
+  }
 
   if (data && dbUser?.id) {
     logAudit(supabase, {
@@ -368,6 +397,37 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // ── Recurring add-ons from the proposal → contract_addons ─────────────────
+  // Each runs the full term (start to end date); billing prorates and bills them
+  // from there. They are not in items/subtotal, so they never escalate and never
+  // count toward the security deposit. A failure must not lose the contract, but
+  // it is reported so the add-ons are not silently left unbilled.
+  let recurringAddonsError: string | null = null;
+  if (data) {
+    const seeds = seedContractAddons(
+      proposal.recurring_addons as ProposalAddon[] | null,
+      data.id,
+      resolvedStartDateStr,
+      endDateStr,
+      dbUser?.id ?? null
+    );
+    if (seeds.length > 0) {
+      const { error: seedError } = await createAdminClient().from("contract_addons").insert(seeds);
+      if (seedError) {
+        console.error("[contracts] Failed to seed contract_addons from proposal:", seedError.message);
+        recurringAddonsError = seedError.message;
+      } else if (dbUser?.id) {
+        logAudit(supabase, {
+          entityType: "contract",
+          entityId: data.id,
+          action: "update",
+          performedBy: dbUser.id,
+          changes: { addons_added_from_proposal: { old: null, new: seeds.map((a) => `${a.description} (${a.amount})`).join(", ") } },
+        });
+      }
+    }
+  }
+
   // ── Optional special clause ───────────────────────────────────────────────
   // Submitted after the contract exists so the revision has a real contract_id.
   // A failure here must not lose the contract; the author can resubmit from its page.
@@ -388,7 +448,12 @@ export async function POST(request: NextRequest) {
   }
 
   return NextResponse.json(
-    { data, special_clause_status: specialClauseStatus, special_clause_error: specialClauseError },
+    {
+      data,
+      special_clause_status: specialClauseStatus,
+      special_clause_error: specialClauseError,
+      recurring_addons_error: recurringAddonsError,
+    },
     { status: 201 },
   );
 }

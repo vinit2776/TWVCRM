@@ -40,8 +40,27 @@ const ACK_WORD = "(?:ok|okay|k|kk|thanks?|thank you|thankyou|thx|ty|yes|no|hi+|h
 const ACK_RE = new RegExp(`^(?:${ACK_WORD}[\\s,!.]*)+$`, "i");
 // A complaint from a booking-only customer needs a negative cue as well ("is wifi included?" is a
 // question, "wifi not working" is a complaint).
+/** "ok", "thanks", a thumbs-up: a message that asks for nothing and needs no reply. */
+export function isQuietAcknowledgement(text: string): boolean {
+  return ACK_RE.test(text.trim());
+}
+
 const NEGATIVE_CUE_RE =
   /\b(not|n't|broken|problem|issue|complain\w*|leak\w*|dirty|noise|noisy|refund|wrong|stopped|down|failed|damag\w*|bad|worst|poor|overcharg\w*)\b/i;
+// Bank-transfer and accounts talk ("UTR shared on mail", "amount transferred"): a customer or a vendor
+// settling a payment, not a prospect.
+const PAYMENT_RE =
+  /\b(utr|neft|rtgs|imps|upi ref\w*|transaction (?:id|ref\w*|details?)|transferred|remittance|payment (?:done|made|details?|screenshot|receipt|status|confirmation)|paid|tds|cheque|receipts?|invoices?|statement of account)\b/i;
+
+/** The held messages are all accounts talk and none of them asks about space, price or a visit.
+ *  Only used to label and sort the Possible leads tray: it never hides or discards a message, so a
+ *  real enquiry that happens to mention a payment still sits in the tray one tap from "It's a lead". */
+export function looksLikePaymentChatter(texts: string[]): boolean {
+  const joined = texts.filter(Boolean);
+  if (joined.length === 0) return false;
+  return joined.some((t) => PAYMENT_RE.test(t)) && !joined.some((t) => ENQUIRY_RE.test(t) || STRONG_ENQUIRY_RE.test(t));
+}
+
 const NON_TEXT_TYPES = new Set(["sticker", "reaction"]);
 
 const count = (re: RegExp, s: string) => (s.match(re) ?? []).length;

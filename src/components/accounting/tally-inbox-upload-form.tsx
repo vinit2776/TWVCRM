@@ -12,15 +12,26 @@
  */
 
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Upload, Loader2, AlertCircle, Sparkles, Eye } from "lucide-react";
-import { formatCurrency, preventEnterSubmit } from "@/lib/utils";
-import { isRealCompanyName, leadAddress, voBillParty, type InboxRow, type ExtractResponse, type AutofillSource } from "@/lib/tally-handoff";
+import { formatCurrency, formatDate, preventEnterSubmit } from "@/lib/utils";
+import { hasBillingPeriod, isInvoiceDateOffPeriod } from "@/lib/invoice-date-period";
+import { sameInvoiceNumber } from "@/lib/invoice-number";
+import { buildGstInvoiceEmail, buildUploadEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
+import { CustomerEmailPreview, type CustomerEmailPreviewData } from "@/components/accounting/customer-email-preview";
+import { InvoiceReasonStamp } from "@/components/accounting/invoice-reason-stamp";
+import { invoiceReasonFor } from "@/lib/invoice-reason";
+import { invoicePeriodMismatch } from "@/lib/invoice-period-text";
+import { AccountsNote } from "@/components/accounting/accounts-note";
+import { accountsNoteFor, isRealCompanyName, leadAddress, voBillParty, type InboxRow, type ExtractResponse, type AutofillSource } from "@/lib/tally-handoff";
 import { ReimbursementSupportingDocuments } from "@/components/procurement/reimbursement-supporting-documents";
 
 interface Props {
   row: InboxRow;
   onUploaded: () => void;
   onCancel: () => void;
+  /** Correct the live upload (wrong invoice / period) before it has been sent. */
+  replace?: boolean;
 }
 
 // billing_statements.statement_type has more values than the narrow
@@ -36,7 +47,11 @@ function usageLineLabel(statementType: string | null): string {
   }
 }
 
-export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
+function formatMonthLabel(ym: string): string {
+  return new Date(`${ym}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = false }: Props) {
   const lead = row.contract?.lead ?? row.proposal?.lead ?? row.invoice?.lead;
   // Virtual Office statements have no lead — the buyer is the case's bill_to
   // party (the aggregator, for partner-billed cases) or the statement's own
@@ -44,6 +59,9 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
   // Tally against a B-series number while the row itself said IRN required.
   const voParty = voBillParty(row);
   const customerGstin = lead?.gst_number || voParty?.gstin || null;
+  // A reimbursement has no billing period: don't show, check or print one.
+  const periodStart = hasBillingPeriod(row.line_items?.statement_type) ? row.period_start : null;
+  const periodEnd = hasBillingPeriod(row.line_items?.statement_type) ? row.period_end : null;
   const customerHasGstin = !!customerGstin;
   const customerAddress = leadAddress(lead ?? null) || voParty?.address || null;
   const expectedSeries = customerHasGstin ? "SDIPL-REG" : "SDIPL-UNREG";
@@ -59,6 +77,79 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
   const [invoiceAmount, setInvoiceAmount] = useState(String(row.statement_total_amount));
   const [partyNameOnInvoice, setPartyNameOnInvoice] = useState("");
   const [nameOverride, setNameOverride] = useState(false);
+  const [dateOverride, setDateOverride] = useState(false);
+  const [invoicePeriodMonths, setInvoicePeriodMonths] = useState<string[]>([]);
+  const [periodOverride, setPeriodOverride] = useState(false);
+  // Null = nothing read yet / could not tell. Set from the extract response.
+  const [nameFoundOnPdf, setNameFoundOnPdf] = useState<boolean | null>(null);
+  const [gstinFoundOnPdf, setGstinFoundOnPdf] = useState<boolean | null>(null);
+  const [textReadable, setTextReadable] = useState(true);
+  const [isTaxInvoice, setIsTaxInvoice] = useState<boolean | null>(null);
+  const [pdfNameOverride, setPdfNameOverride] = useState(false);
+  const [gstinOverride, setGstinOverride] = useState(false);
+  const [unverifiedOverride, setUnverifiedOverride] = useState(false);
+  // Replacing an invoice the customer already has takes two steps by the same
+  // user: fill in + give a reason, then retype the old invoice number to confirm.
+  const replaceSent = replace && row.handoff_state !== "ready_to_send";
+  const oldInvoiceNumber = row.latest_upload?.tally_invoice_number ?? "";
+  const [replaceReason, setReplaceReason] = useState("");
+  const [confirmStep, setConfirmStep] = useState(false);
+  // Unpaid uploads email the customer the moment they are saved, so they get a review step first.
+  const [sendStep, setSendStep] = useState(false);
+  const [confirmNumber, setConfirmNumber] = useState("");
+  const [confirmTick, setConfirmTick] = useState(false);
+  // What the customer will be emailed on replace — same builder as the resend route.
+  const customerRecipients = Array.from(new Set(
+    [lead?.email, ...(lead?.billing_emails ?? [])].filter((e): e is string => !!e),
+  ));
+  const contractRef = row.contract?.contract_number ?? row.proposal?.proposal_number ?? row.invoice?.invoice_number ?? "";
+  const ccRecipients = customerRecipients.slice(1);
+  const attachmentName = gstInvoiceFilename(invoiceNumber.trim() || "invoice");
+  const newNumber = invoiceNumber.trim() || "(new invoice number)";
+  // The resend route puts every recipient in To, so the preview does the same.
+  const resendPreview: CustomerEmailPreviewData = {
+    to: customerRecipients,
+    attachmentName,
+    ...buildGstInvoiceEmail({
+      partyName,
+      invoiceNumber: newNumber,
+      totalDisplay: formatCurrency(row.statement_total_amount),
+      contractNumber: contractRef,
+      isReceipt: row.payment_status === "paid",
+      isReplacement: true,
+    }),
+  };
+  // An unpaid upload emails the customer on the spot (payment link included);
+  // a paid one waits for the Send step, which has its own preview.
+  const uploadEmailsNow = row.payment_status !== "paid" && !replaceSent;
+  const uploadPreview: CustomerEmailPreviewData = {
+    to: customerRecipients.slice(0, 1),
+    cc: ccRecipients,
+    attachmentName,
+    ...buildUploadEmail({
+      customerName: partyName,
+      periodLabel: periodStart
+        ? new Date(periodStart + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" })
+        : null,
+      invoiceNumber: newNumber,
+      refLabel: row.contract ? "Contract" : row.proposal ? "Proposal Ref" : "Invoice",
+      contractNumber: contractRef,
+      invoiceDateFormatted: invoiceDate
+        ? new Date(invoiceDate + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" })
+        : "",
+      amountFormatted: Math.round(row.statement_total_amount).toLocaleString("en-IN", { maximumFractionDigits: 0 }),
+      payLinkUrl: "[payment link created when sent]",
+    }),
+    note: "The Pay Now link and UPI details are filled in when the email goes out. The attachment is the file you chose above.",
+  };
+  // Either number confirms: the one being uploaded (what people naturally type) or the one replaced.
+  const numberMatches = sameInvoiceNumber(confirmNumber, invoiceNumber) || sameInvoiceNumber(confirmNumber, oldInvoiceNumber);
+  const confirmOk = confirmTick && numberMatches;
+  // Why "Confirm and replace" is still disabled, shown next to it so it never fails silently.
+  const confirmHints = [
+    ...(!numberMatches ? [`Type the invoice number ${invoiceNumber.trim() || "you are uploading"} in the box above.`] : []),
+    ...(!confirmTick ? ["Tick the acknowledgement box."] : []),
+  ];
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -80,6 +171,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
     try {
       const fd = new FormData();
       fd.append("file", file);
+      fd.append("party", JSON.stringify({ names: [partyName], gstin: customerGstin }));
       const res = await fetch(`/api/billing-statements/${row.statement_id}/extract-gst-invoice`, {
         method: "POST",
         body: fd,
@@ -91,6 +183,15 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
       }
       const data = (await res.json()) as ExtractResponse;
       setPoNumberFound(data.po_number_found);
+      setInvoicePeriodMonths(data.invoice_period_months ?? []);
+      setPeriodOverride(false);
+      setNameFoundOnPdf(data.party_name_found ?? null);
+      setGstinFoundOnPdf(data.party_gstin_found ?? null);
+      setTextReadable(data.text_readable ?? true);
+      setIsTaxInvoice(data.is_tax_invoice ?? null);
+      setPdfNameOverride(false);
+      setGstinOverride(false);
+      setUnverifiedOverride(false);
       const filled = new Set<string>();
       if (data.fields.invoice_number) {
         setInvoiceNumber(data.fields.invoice_number);
@@ -129,6 +230,11 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
     return invoiceName.length > 0 && invoiceName !== crmName;
   }, [partyNameOnInvoice, partyName]);
 
+  const pdfNameMismatch = nameFoundOnPdf === false;
+  const gstinMismatch = gstinFoundOnPdf === false;
+  // Images are never text-parsed; an unreadable PDF is the same situation.
+  const unverifiable = !!pdfFile && (pdfFile.type !== "application/pdf" || !textReadable);
+
   const validation = useMemo(() => {
     const errors: string[] = [];
     if (!invoiceNumber.trim()) errors.push("Tally invoice number is required.");
@@ -151,8 +257,22 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
     }
     if (!pdfFile) errors.push("Invoice PDF is required.");
     if (nameMismatch && !nameOverride) errors.push("Party name mismatch — tick 'Proceed anyway' below to override.");
+    if (isInvoiceDateOffPeriod(invoiceDate, periodStart, periodEnd) && !dateOverride) {
+      errors.push("Invoice date is outside the billing period — confirm it below.");
+    }
+    if (invoicePeriodMismatch(invoicePeriodMonths, periodStart, periodEnd) && !periodOverride) {
+      errors.push("The period on the invoice does not match this statement — confirm it below.");
+    }
+    if (pdfNameMismatch && !pdfNameOverride) errors.push("The customer name on the invoice does not match the CRM — confirm it below.");
+    if (gstinMismatch && !gstinOverride) errors.push("The customer GSTIN is not on the invoice — confirm it below.");
+    if (unverifiable && !unverifiedOverride) errors.push("This file can't be read automatically — confirm you checked it below.");
+    if (isTaxInvoice === false) errors.push("This file is not a GST tax invoice — attach the invoice PDF.");
+    if (replaceSent && replaceReason.trim().length < 10) errors.push("Give a reason (at least 10 characters) for replacing the sent invoice.");
     return errors;
-  }, [invoiceNumber, irn, invoiceDate, invoiceAmount, pdfFile, customerHasGstin, expectedPrefix, row.statement_total_amount, nameMismatch, nameOverride]);
+  }, [invoiceNumber, irn, invoiceDate, invoiceAmount, pdfFile, customerHasGstin, expectedPrefix, row.statement_total_amount, nameMismatch, nameOverride, dateOverride, invoicePeriodMonths, periodOverride, periodStart, periodEnd, pdfNameMismatch, pdfNameOverride, gstinMismatch, gstinOverride, unverifiable, unverifiedOverride, replaceSent, replaceReason, isTaxInvoice]);
+
+  const dateOffPeriod = isInvoiceDateOffPeriod(invoiceDate, periodStart, periodEnd);
+  const periodMismatch = invoicePeriodMismatch(invoicePeriodMonths, periodStart, periodEnd);
 
   const canSubmit = validation.length === 0 && !submitting;
 
@@ -186,6 +306,9 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit || !pdfFile) return;
+    if (uploadEmailsNow && !sendStep) { setSendStep(true); return; }
+    if (replaceSent && !confirmStep) { setConfirmStep(true); return; }
+    if (replaceSent && !confirmOk) return;
     setSubmitting(true);
     setServerError(null);
 
@@ -204,6 +327,13 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
           autofill_source: autofillSource ?? "manual",
           qr_payload: null,
           nic_signature_verified: false,
+          acknowledge_off_period_date: dateOffPeriod && dateOverride,
+          acknowledge_period_mismatch: periodMismatch && periodOverride,
+          acknowledge_party_name_mismatch: pdfNameMismatch && pdfNameOverride,
+          acknowledge_gstin_mismatch: gstinMismatch && gstinOverride,
+          acknowledge_unverified_document: unverifiable && unverifiedOverride,
+          ...(replace ? { replace: true } : {}),
+          ...(replaceSent ? { replace_reason: replaceReason.trim(), confirm_replace_number: confirmNumber.trim() } : {}),
         }),
       );
 
@@ -218,6 +348,21 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
       }
 
       const body = await res.json().catch(() => ({}));
+      if (body.needs_resend) {
+        // The corrected invoice is saved; now send it to the customer.
+        const resendRes = await fetch(`/api/billing-statements/${row.statement_id}/resend-gst-invoice`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ replacement: true }),
+        });
+        if (!resendRes.ok) {
+          const rb = await resendRes.json().catch(() => ({}));
+          setEmailWarning(`The corrected invoice is saved but the email to the customer failed: ${rb.error ?? `HTTP ${resendRes.status}`}. Use Resend email on this row.`);
+          setSubmitting(false);
+          return;
+        }
+        toast.success(`Invoice replaced. The customer (${customerRecipients.join(", ") || "on file"}) has been emailed the new attachment.`);
+      }
       if (body.email_warning) {
         setEmailWarning(body.email_warning);
         setSubmitting(false);
@@ -234,7 +379,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
   return (
     <form onSubmit={handleSubmit} onKeyDown={preventEnterSubmit} className="border-t bg-muted/30 p-4 space-y-3">
       <div className="text-sm">
-        <div className="font-medium">Upload Tally GST invoice</div>
+        <div className="font-medium flex items-center gap-2 flex-wrap">
+          {replace ? "Replace Tally GST invoice" : "Upload Tally GST invoice"}
+          <InvoiceReasonStamp reason={invoiceReasonFor(row)} />
+        </div>
+        {replace && (
+          <div className="text-xs text-amber-800 mt-0.5">
+            Replaces <span className="font-mono">{row.latest_upload?.tally_invoice_number}</span>. Use this when the wrong file was attached.
+            The earlier upload stays in the history as superseded. Nothing is changed in Tally.
+          </div>
+        )}
         <div className="text-xs text-muted-foreground mt-0.5">
           Customer: <span className="font-medium">{partyName}</span>
           {customerGstin ? ` · GSTIN ${customerGstin}` : " · (no GSTIN on file)"}
@@ -262,6 +416,10 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
             </span>
           </span>
         </div>
+      )}
+
+      {accountsNoteFor(row) && (
+        <div className="grid grid-cols-2"><AccountsNote note={accountsNoteFor(row)!} /></div>
       )}
 
       {/* Issuance context: everything accounts needs to re-create the invoice in Tally. */}
@@ -296,10 +454,10 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
               {row.invoice.internal_notes}
             </div>
           )}
-          {row.period_start && row.period_end && (
+          {periodStart && periodEnd && (
             <div className="md:col-span-2">
               <span className="text-muted-foreground">Period: </span>
-              {row.period_start} → {row.period_end}
+              {periodStart} → {periodEnd}
             </div>
           )}
           {row.tax.place_of_supply && (
@@ -537,7 +695,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
           <input
             type="date"
             value={invoiceDate}
-            onChange={(e) => setInvoiceDate(e.target.value)}
+            onChange={(e) => { setInvoiceDate(e.target.value); setDateOverride(false); }}
             className="w-full rounded border px-2 py-1.5 text-sm"
           />
         </label>
@@ -555,6 +713,98 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
           />
         </label>
       </div>
+
+      {periodMismatch && (
+        <div className="rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-900 space-y-2">
+          <p>
+            <strong>This invoice looks like it is for a different period.</strong> The PDF says it bills{" "}
+            {invoicePeriodMonths.map(formatMonthLabel).join(", ")}, but this statement covers{" "}
+            {formatDate(periodStart ?? "")} → {formatDate(periodEnd ?? "")}. Check you picked the
+            right Tally voucher for this customer and month.
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={periodOverride}
+              onChange={(e) => setPeriodOverride(e.target.checked)}
+            />
+            <span>The period is correct — proceed anyway</span>
+          </label>
+        </div>
+      )}
+
+      {dateOffPeriod && (
+        <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-2">
+          <p>
+            <strong>Invoice date does not fit the billing period.</strong> This invoice is dated{" "}
+            {formatDate(invoiceDate)} but covers {formatDate(periodStart ?? "")} → {formatDate(periodEnd ?? "")}.
+            Check the date on the Tally voucher before sending — it decides the GST month.
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={dateOverride}
+              onChange={(e) => setDateOverride(e.target.checked)}
+            />
+            <span>The invoice date is correct — proceed anyway</span>
+          </label>
+        </div>
+      )}
+
+      {isTaxInvoice === false && (
+        <div className="rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-900">
+          <strong>This doesn&apos;t look like a GST tax invoice.</strong> No Tally invoice number or &ldquo;Tax Invoice&rdquo;
+          heading was found in the file, so it may be a different document. Attach the invoice PDF to continue.
+        </div>
+      )}
+
+      {pdfNameMismatch && (
+        <div className="rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-900 space-y-2">
+          <p>
+            <strong>This invoice does not seem to be addressed to this customer.</strong> The CRM name is &ldquo;{partyName}&rdquo; but it was not found on the PDF. Check you picked the right Tally voucher.
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={pdfNameOverride}
+              onChange={(e) => setPdfNameOverride(e.target.checked)}
+            />
+            <span>The name is correct — proceed anyway</span>
+          </label>
+        </div>
+      )}
+
+      {gstinMismatch && (
+        <div className="rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-900 space-y-2">
+          <p>
+            <strong>Customer GSTIN not found on the invoice.</strong> The CRM has {customerGstin} but the PDF does not print it. A wrong GSTIN voids the customer&apos;s input tax credit.
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={gstinOverride}
+              onChange={(e) => setGstinOverride(e.target.checked)}
+            />
+            <span>The GSTIN is correct — proceed anyway</span>
+          </label>
+        </div>
+      )}
+
+      {unverifiable && (
+        <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-2">
+          <p>
+            <strong>This file can&apos;t be checked automatically.</strong> Images and scanned PDFs can&apos;t be read, so the customer name, GSTIN and billing period were not verified. Check them against the CRM yourself.
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={unverifiedOverride}
+              onChange={(e) => setUnverifiedOverride(e.target.checked)}
+            />
+            <span>I checked the name, GSTIN and period on the invoice — proceed anyway</span>
+          </label>
+        </div>
+      )}
 
       {/* Party name check — compare Tally invoice name against CRM record */}
       <label className="block text-xs">
@@ -602,6 +852,14 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
           onChange={(e) => {
             const f = e.target.files?.[0] ?? null;
             setPdfFile(f);
+            setSendStep(false);
+            setNameFoundOnPdf(null);
+            setGstinFoundOnPdf(null);
+            setTextReadable(true);
+            setIsTaxInvoice(null);
+            setPdfNameOverride(false);
+            setGstinOverride(false);
+            setUnverifiedOverride(false);
             if (f && f.type === "application/pdf") {
               void runAutofill(f);
             }
@@ -648,6 +906,61 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
         </div>
       )}
 
+      {replaceSent && (
+        <div className="rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-900 space-y-2">
+          <p>
+            <strong>The customer already has the file uploaded for {oldInvoiceNumber}.</strong> Replacing it emails
+            them the corrected file. Only the CRM record and the attached file change; nothing is changed in Tally.
+          </p>
+          <label className="block">
+            <span className="block mb-1">Why is it being replaced? (recorded in the audit trail)</span>
+            <textarea
+              value={replaceReason}
+              onChange={(e) => setReplaceReason(e.target.value)}
+              rows={2}
+              disabled={confirmStep}
+              className="w-full rounded border px-2 py-1.5 text-sm text-foreground"
+              placeholder="e.g. Uploaded the October invoice against the November statement"
+            />
+          </label>
+        </div>
+      )}
+
+      {replaceSent && confirmStep && (
+        <div className="rounded border-2 border-red-400 bg-red-50 p-3 text-xs text-red-900 space-y-2">
+          <div className="font-semibold">Step 2 of 2 — confirm</div>
+          <p>
+            You are replacing <span className="font-mono">{oldInvoiceNumber}</span> with{" "}
+            <span className="font-mono">{invoiceNumber.trim()}</span> for {partyName}, and emailing the customer the
+            new one. This is recorded against your user.
+          </p>
+          <div className="font-semibold text-red-900">The customer will be notified with the new attachment</div>
+          <CustomerEmailPreview preview={resendPreview} heading="Email the customer will receive" />
+          <label className="block">
+            <span className="block mb-1">Type the invoice number you are uploading, <span className="font-mono font-semibold">{invoiceNumber.trim()}</span>, to confirm</span>
+            <input
+              type="text"
+              value={confirmNumber}
+              onChange={(e) => setConfirmNumber(e.target.value)}
+              className="w-full rounded border px-2 py-1.5 text-sm font-mono text-foreground"
+              autoComplete="off"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+            {confirmNumber.trim() !== "" && (
+              <span className={`mt-1 block ${numberMatches ? "text-green-700" : "text-amber-800"}`}>
+                {numberMatches ? "✓ Matches" : "Doesn't match yet — type the invoice number shown above."}
+              </span>
+            )}
+          </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={confirmTick} onChange={(e) => setConfirmTick(e.target.checked)} className="mt-0.5" />
+            <span>I understand the customer will be emailed the corrected file and the earlier upload will be marked superseded.</span>
+          </label>
+        </div>
+      )}
+
       {emailWarning && (
         <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded p-2 flex items-start gap-1.5">
           <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" aria-hidden />
@@ -656,6 +969,27 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
             {emailWarning}
           </span>
         </div>
+      )}
+
+      {uploadEmailsNow && sendStep && (
+        <div className="rounded border-2 border-teal-300 bg-teal-50/50 p-3 text-xs space-y-2">
+          <div className="font-semibold text-foreground">Step 2 of 2 — check what the customer will receive</div>
+          <p className="text-muted-foreground">
+            Saving this invoice emails it to the customer straight away. Nothing has been sent yet.
+          </p>
+          <CustomerEmailPreview preview={uploadPreview} heading="Email sent when you confirm" />
+        </div>
+      )}
+      {!replace && row.payment_status === "paid" && (
+        <div className="text-xs text-muted-foreground">
+          Nothing is emailed on upload for a paid statement. You will see the customer email in the Send step before it goes out.
+        </div>
+      )}
+
+      {replaceSent && confirmStep && confirmHints.length > 0 && (
+        <ul className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded p-2 space-y-0.5">
+          {confirmHints.map((h) => <li key={h}>To continue: {h}</li>)}
+        </ul>
       )}
 
       <div className="flex items-center justify-end gap-2 pt-1">
@@ -667,13 +1001,33 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel }: Props) {
         >
           Cancel
         </button>
+        {uploadEmailsNow && sendStep && (
+          <button
+            type="button"
+            onClick={() => setSendStep(false)}
+            disabled={submitting}
+            className="px-3 py-1.5 text-xs rounded border hover:bg-muted disabled:opacity-50"
+          >
+            Back
+          </button>
+        )}
+        {replaceSent && confirmStep && (
+          <button
+            type="button"
+            onClick={() => { setConfirmStep(false); setConfirmNumber(""); setConfirmTick(false); }}
+            disabled={submitting}
+            className="px-3 py-1.5 text-xs rounded border hover:bg-muted disabled:opacity-50"
+          >
+            Back
+          </button>
+        )}
         <button
           type="submit"
-          disabled={!canSubmit}
+          disabled={!canSubmit || (replaceSent && confirmStep && !confirmOk)}
           className="px-3 py-1.5 text-xs rounded bg-foreground text-background hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
         >
           {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          {submitting ? "Uploading & sending…" : "Upload & Send"}
+          {submitting ? "Uploading & sending…" : replaceSent ? (confirmStep ? "Confirm and replace" : "Review replacement") : uploadEmailsNow ? (sendStep ? "Confirm and send" : "Review email") : replace ? "Replace invoice" : "Upload invoice"}
         </button>
       </div>
     </form>
