@@ -89,7 +89,16 @@ Separate piece of work: making the top bar approvals harder to miss.
 
 Rollback: revert the code; the columns can stay, or drop them with the SQL in the migration header.
 
-## 8. Open points
+## 8. Already paid (past payments)
+
+- `00796_task_spend_paid_earlier.sql`; API `/api/facility/issues/[id]/spend/paid` and `/spend/bill`; UI `task-spend-paid.tsx`.
+- A record only: no payment, vendor bill or petty cash entry is created.
+- Anyone who can raise on the ticket can enter it. It names the manager or admin who approved verbally (admin above the limit, never the person owed). If they enter it themselves it is confirmed; otherwise they confirm or deny with one click.
+- `created_at` and `approved_at` are set to the date paid so budgets count that month; `spend_recorded_at` keeps the entry time.
+- Money a staff member paid stays "To be repaid" until accounts or an admin records the repayment.
+- It cannot be ordered, edited or approved from Material Requests.
+
+## 9. Open points
 
 - Reminder timings above.
 - Whether a bill matching the approved amount still needs the bill approval (recommended: yes, one tap).

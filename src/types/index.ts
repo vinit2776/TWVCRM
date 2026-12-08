@@ -2622,6 +2622,7 @@ export interface PurchaseRequest {
   spend_po_suggested?: boolean;
   spend_po_required?: boolean | null;
   spend_after_work?: boolean;
+  spend_paid_on?: string | null;
   company_id: string;
   department: ProcurementDepartment;
   location_id?: string;
