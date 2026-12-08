@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { agreementFixes } from "@/lib/agreement-fixes";
 import { agreementAddressGate, ADDRESS_STALE_REASON } from "@/lib/agreement-address-gate";
 import { CHOOSE_PRINT_FORMAT } from "@/lib/agreement-dates";
@@ -29,5 +31,15 @@ describe("agreementFixes", () => {
   it("offers nothing for other errors", () => {
     expect(targets("Send failed")).toEqual([]);
     expect(targets(null)).toEqual([]);
+  });
+});
+
+// Another pull request merges the document and compliance tabs into one. Git joins
+// the two cleanly, so this catches a fix button pointing at a tab that is gone.
+describe("fix-button tabs", () => {
+  it("open through goToTab once the KYC tab exists", () => {
+    const page = readFileSync(join(process.cwd(), "src/app/(dashboard)/cases/[id]/page.tsx"), "utf8");
+    if (page.includes('TabsContent value="kyc"')) expect(page).toContain("onOpenTab={goToTab}");
+    else expect(page).toContain('TabsContent value="compliance"');
   });
 });
