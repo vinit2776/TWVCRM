@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { invoicePosition } from "@/lib/invoice-receipts";
 
 // GET — Export period summary data as JSON (client renders as PDF via html2canvas or similar)
 export async function GET(request: NextRequest) {
@@ -57,7 +58,7 @@ export async function GET(request: NextRequest) {
 
   // Fetch facility usages, contract payments, and usage charges in parallel
   // (facility usages and payments depend on period; usage charges depend on contractIds)
-  const [{ data: facilityUsages }, { data: payments }, { data: usageCharges }] = await Promise.all([
+  const [{ data: facilityUsages }, { data: payments }, { data: usageCharges }, { data: statements }] = await Promise.all([
     period
       ? adminSupabase
           .from("facility_usage_records")
@@ -79,6 +80,14 @@ export async function GET(request: NextRequest) {
           .gte("charge_date", periodStart)
           .lte("charge_date", periodEnd)
       : Promise.resolve({ data: [] }),
+    contractIds.length > 0
+      ? adminSupabase
+          .from("billing_statements")
+          .select("contract_id, status, total_amount, billing_payments(amount, tds_amount)")
+          .in("contract_id", contractIds)
+          .gte("period_start", periodStart)
+          .lte("period_start", periodEnd)
+      : Promise.resolve({ data: [] }),
   ]);
 
   // Build export data
@@ -94,8 +103,12 @@ export async function GET(request: NextRequest) {
     const facilityTotal = usages.reduce((s, u) => s + Number(u.total_charge), 0);
     const adhocTotal = adhoc.reduce((s, c) => s + Number(c.total), 0);
     const recurring = Number(contract.total_amount);
-    const totalCharges = recurring + facilityTotal + adhocTotal;
-    const totalPaid = pmts.reduce((s, p) => s + Number(p.amount), 0);
+    // Same rule as the Billing screen: issued invoices win over the estimate.
+    const invoiced = invoicePosition((statements || []).filter((s) => s.contract_id === contract.id));
+    const estimate = recurring + facilityTotal + adhocTotal;
+    const totalCharges = invoiced.count > 0 ? invoiced.billed : estimate;
+    const directPaid = pmts.reduce((s, p) => s + Number(p.amount), 0);
+    const totalPaid = invoiced.paid + directPaid;
 
     return {
       contract_number: contract.contract_number,
@@ -114,7 +127,7 @@ export async function GET(request: NextRequest) {
       ad_hoc_charges: adhocTotal,
       total_charges: totalCharges,
       payments: totalPaid,
-      outstanding: Math.max(0, totalCharges - totalPaid),
+      outstanding: Math.max(0, (invoiced.count > 0 ? invoiced.balance : estimate) - directPaid),
     };
   });
 
