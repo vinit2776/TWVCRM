@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
     contractIds.length > 0
       ? adminSupabase
           .from("billing_statements")
-          .select("id, contract_id, status, gst_invoice_number, gst_invoice_path, emailed_at, emailed_to, billing_payments(amount, tds_amount)")
+          .select("id, contract_id, status, total_amount, gst_invoice_number, gst_invoice_path, emailed_at, emailed_to, billing_payments(amount, tds_amount)")
           .in("contract_id", contractIds)
           .gte("period_start", periodStart)
           .lte("period_end", periodEnd)
