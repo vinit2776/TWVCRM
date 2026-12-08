@@ -10,7 +10,8 @@
  * customer?"
  *
  * Data source: GET /api/leads/[id]/billing-summary which aggregates
- * verified booking_payments + contract_payments. No client-side math.
+ * payments on the lead's contract and proposal statements plus verified
+ * booking payments. No client-side math.
  */
 
 import { useEffect, useState } from "react";
@@ -28,7 +29,7 @@ interface BillingSummary {
   avg_transaction: number;
   first_paid_at: string | null;
   last_paid_at: string | null;
-  by_source: { bookings: number; contracts: number };
+  by_source: { bookings: number; contracts: number; proposals: number };
   monthly: { month: string; amount: number }[];
 }
 
@@ -42,15 +43,16 @@ export function LeadBillingSnippet({ leadId }: Props) {
   const [period, setPeriod] = useState<Period>("lifetime");
   const [data, setData] = useState<BillingSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setLoading(true);
     fetch(`/api/leads/${leadId}/billing-summary?period=${period}`)
       .then((r) => r.json())
-      .then((j) => setData(j.data))
+      .then((j) => setData(j.data ?? null))
       .catch(() => setData(null))
       .finally(() => setLoading(false));
-  }, [leadId, period]);
+  }, [leadId, period, attempt]);
 
   // Format a YYYY-MM month key as "Apr 26" for the X-axis
   const formatMonthLabel = (monthKey: string): string => {
@@ -104,7 +106,14 @@ export function LeadBillingSnippet({ leadId }: Props) {
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             Loading…
           </div>
-        ) : !data || data.transaction_count === 0 ? (
+        ) : !data ? (
+          <p className="text-xs text-muted-foreground text-center py-4">
+            Couldn&apos;t load payments.{" "}
+            <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>
+              Try again
+            </button>
+          </p>
+        ) : data.transaction_count === 0 ? (
           <p className="text-xs text-muted-foreground italic text-center py-4">
             No payments recorded for this customer{period === "fy_current" ? ` in ${fyLabel}` : ""}.
           </p>
@@ -179,6 +188,9 @@ export function LeadBillingSnippet({ leadId }: Props) {
                 Bookings: <strong className="text-foreground">{formatCurrency(data.by_source.bookings)}</strong>
                 {data.by_source.contracts > 0 && (
                   <> · Contract: <strong className="text-foreground">{formatCurrency(data.by_source.contracts)}</strong></>
+                )}
+                {data.by_source.proposals > 0 && (
+                  <> · Proposal: <strong className="text-foreground">{formatCurrency(data.by_source.proposals)}</strong></>
                 )}
               </span>
               {data.first_paid_at && data.last_paid_at && (
