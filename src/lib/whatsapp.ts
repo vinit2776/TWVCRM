@@ -114,7 +114,7 @@ type DltTemplateKey = keyof typeof DLT_TEMPLATES;
  * Normalises a phone number to E.164 digits (no leading +).
  * Examples: "9876543210" → "919876543210", "+91 98765 43210" → "919876543210"
  */
-function normalisePhone(raw: string): string {
+export function normalisePhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
   if (digits.length === 10 && /^[6-9]/.test(digits)) return `91${digits}`;
   return digits;
@@ -781,10 +781,13 @@ export const messaging = {
     invoiceNumber: string,
     amount: string,
     dueDate: string,
-    statementId: string
+    entityId: string,
+    // The delivery webhook finds the customer through this, so it must name the
+    // table entityId belongs to.
+    entityType: "billing_statement" | "proposal" | "invoice" | "deposit_topup" = "billing_statement"
   ) {
     return sendTemplate(
-      { to, template: "payment_reminder", params: [invoiceNumber, amount, dueDate], entityType: "billing_statement", entityId: statementId },
+      { to, template: "payment_reminder", params: [invoiceNumber, amount, dueDate], entityType, entityId },
       { template: "payment_reminder", variables: [customerName, amount] }
     );
   },
