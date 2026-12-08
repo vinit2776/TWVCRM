@@ -139,7 +139,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     type: "deposit_transfer",
     title: "Deposit transfer awaiting approval",
     body: `${formatCurrency(parsed.data.amount)} to be moved between two customers.`,
-    url: `/leads/${fromLeadId}#security-deposit`,
+    url: `/leads/${fromLeadId}?tab=activities#security-deposit`,
     entityType: "lead",
     entityId: fromLeadId,
   });

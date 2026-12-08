@@ -97,7 +97,7 @@ export function DepositTransferSection({ leadId, position, open, onOpenChange, o
                 <span>
                   <strong className="tabular-nums">{formatCurrency(t.amount)}</strong>{" "}
                   {t.direction === "out" ? "to" : "from"}{" "}
-                  <Link href={`/leads/${t.other_lead_id}#security-deposit`} className="underline">{t.other_name}</Link>
+                  <Link href={`/leads/${t.other_lead_id}?tab=activities#security-deposit`} className="underline">{t.other_name}</Link>
                 </span>
                 <Badge variant="outline" className={`text-[10px] ${DEPOSIT_TRANSFER_STATUS_COLORS[t.status]}`}>
                   {DEPOSIT_TRANSFER_STATUS_LABELS[t.status]}
