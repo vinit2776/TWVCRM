@@ -45,6 +45,8 @@ export interface VoCaseForRenewal {
   // to the end client, including on the 51 cases billed to a partner.
   aggregator_id?: string | null;
   bill_to?: "aggregator" | "client" | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   aggregator?: {
     name?: string | null;
     billing_method?: string | null;

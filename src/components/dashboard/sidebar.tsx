@@ -196,6 +196,7 @@ const navSections: NavSection[] = [
     items: [
       { href: "/aggregators", label: "Aggregators", icon: Handshake, roles: [...LEGACY_ROLES, "coordinator"] },
       { href: "/cases",       label: "Cases",       icon: Briefcase, roles: [...LEGACY_ROLES, "coordinator"] },
+      { href: "/aggregators/invoices", label: "VO Invoices", icon: Receipt, roles: ["admin", "manager", "accounts", "sales_rep"] },
     ],
   },
   {

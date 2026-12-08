@@ -34,7 +34,30 @@ function esc(v: string): string {
   return v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-export function buildAgreementEmail(c: AgreementEmailCase): AgreementEmail {
+/** What the next step is depends on whether we have stamped it and how it is printed. */
+function instructions(context: { stamped?: boolean; printFormat?: string | null }): string[] {
+  const { stamped, printFormat } = context;
+  if (!stamped) {
+    return [
+      "Please review the attached document. Once you are satisfied with the terms, print it on stamp paper of the appropriate value, sign it, and return a scanned copy to us so we can complete execution.",
+      "The attached copy is watermarked as a draft until the agreement is executed. Do reply to this email if anything needs correcting before you print it.",
+    ];
+  }
+  const print = printFormat === "stamp"
+    ? "Please print page 1 on your stamp paper and the other pages on plain paper, sign it,"
+    : printFormat === "estamp"
+      ? "The e-stamp certificate is at the front of the file. Please print it, sign the agreement,"
+      : "Please print it, sign it,";
+  return [
+    "We have signed and sealed the attached agreement.",
+    `${print} and return a scanned copy to us so we can complete execution. Do reply to this email first if anything needs correcting.`,
+  ];
+}
+
+export function buildAgreementEmail(
+  c: AgreementEmailCase,
+  context: { stamped?: boolean; printFormat?: string | null } = {},
+): AgreementEmail {
   const routing = renewalRecipients(c);
   const to = routing.billing;
   const clientName = c.client_company_name || c.client_name;
@@ -65,15 +88,7 @@ export function buildAgreementEmail(c: AgreementEmailCase): AgreementEmail {
   <div style="padding:26px 28px;color:#374151;font-size:14px;line-height:1.65;">
     <p style="margin:0 0 14px;">${greeting}</p>
     <p style="margin:0 0 14px;">${opening}</p>
-    <p style="margin:0 0 14px;">
-      Please review the attached document. Once you are satisfied with the terms, print it on
-      stamp paper of the appropriate value, sign it, and return a scanned copy to us so we can
-      complete execution.
-    </p>
-    <p style="margin:0 0 14px;">
-      The attached copy is watermarked as a draft until the agreement is executed. Do reply to
-      this email if anything needs correcting before you print it.
-    </p>
+    ${instructions(context).map((p) => `<p style="margin:0 0 14px;">${p}</p>`).join("\n    ")}
     <p style="margin:18px 0 0;">Warm regards,<br/>The WorkVilla</p>
   </div>
 

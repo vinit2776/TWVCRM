@@ -1,14 +1,22 @@
+import { agreementNextSteps } from "@/lib/agreement-next-steps";
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
+import { applyExecutionDate } from "@/lib/agreement-dates";
+import { executedInvoiceWarning } from "@/lib/agreement-signing-gate";
+import { loadInvoiceFields } from "@/lib/case-invoice-ref";
+import { KYC_DOCUMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
+import { LL_MARK_EXECUTED_REFUSAL, isHalfSigned } from "@/lib/agreement-signature-state";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { previousAgreementDocumentId } from "@/lib/agreement-reset";
 import {
   mergeLeaveLicenseVariables,
-  generateLeaveLicensePdf,
 } from "@/lib/leave-license-generator";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { carryOverLeaveLicenseVariables } from "@/lib/leave-license-carry-over";
+
+const ENTITY_TYPE_NEEDED = "Set the entity type on the case before preparing the agreement.";
 
 /**
  * GET: Get Leave & License agreement details with signed PDF URL
@@ -59,9 +67,36 @@ export async function GET(
     pdfUrl = signedUrlData?.signedUrl || null;
   }
 
+  // An agreement executed before the payment rule existed (or by an
+  // override) may still have an unpaid case. Flag it on screen only; nothing
+  // is changed automatically.
+  const unpaidWarning =
+    agreement.status === "executed"
+      ? await checkVoExecutionPaymentGate(adminSupabase, caseId)
+      : null;
+
+  // A failed lookup must not stop the agreement being shown.
+  const invoiceWarning =
+    agreement.status === "executed"
+      ? await executedInvoiceWarning(adminSupabase, caseId, agreement).catch(() => null)
+      : null;
+
+  const { data: printCase } = await adminSupabase
+    .from("cases")
+    .select("agreement_print_format")
+    .eq("id", caseId)
+    .maybeSingle();
+
+  // Null means the checks could not be read, which is not the same as nothing outstanding.
+  const nextSteps = await agreementNextSteps(adminSupabase, caseId, agreement).catch(() => null);
+
   return NextResponse.json({
     data: agreement,
+    next_steps: nextSteps,
+    print_format: printCase?.agreement_print_format ?? null,
     pdf_url: pdfUrl,
+    unpaid_warning: unpaidWarning,
+    invoice_warning: invoiceWarning,
   });
 }
 
@@ -77,6 +112,24 @@ export async function POST(
 
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Regenerating would supersede an agreement the company has already stamped.
+  const { data: latestAgreement } = await supabase
+    .from("case_agreements")
+    .select("status, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
+    .eq("case_id", caseId)
+    .eq("type", "leave_license")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestAgreement && (latestAgreement.stamp_reference || isHalfSigned(latestAgreement))) {
+    return NextResponse.json(
+      { error: latestAgreement.status === "executed"
+        ? "This agreement is executed and carries the company stamp, so it can't be regenerated."
+        : "This agreement has already been signed by one side. Cancel our stamp, or add the other signature, before regenerating it." },
+      { status: 409 }
+    );
   }
 
   // Fetch the case with location data
@@ -124,6 +177,11 @@ export async function POST(
     .filter(Boolean)
     .join(", ");
 
+  // The agreement lists the papers for this kind of entity, so it must be known.
+  if (!KYC_DOCUMENTS[caseData.client_entity_type as string]) {
+    return NextResponse.json({ error: ENTITY_TYPE_NEEDED }, { status: 400 });
+  }
+
   // A regenerate keeps everything typed into the previous agreement; the case has no columns
   // for some of it (nature of business, witnesses, e-stamp value).
   const { data: previousAgreement } = await supabase
@@ -134,6 +192,7 @@ export async function POST(
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  const previousVariables = previousAgreement?.variables as Record<string, unknown> | null | undefined;
 
   const freshVariables = mergeLeaveLicenseVariables({
     agreementNumber: "",
@@ -155,26 +214,26 @@ export async function POST(
     locationAddress,
     purpose: caseData.purpose,
     rate: caseData.rate,
-    tenureMonths: caseData.tenure_months || 12,
-    startDate: caseData.start_date || new Date().toISOString(),
-    securityDeposit: caseData.security_deposit || 0,
+    tenureMonths: caseData.tenure_months || Number(previousVariables?.tenure_months) || 12,
+    startDate: caseData.start_date || (previousVariables?.start_date as string | undefined) || new Date().toISOString(),
+    securityDeposit: caseData.security_deposit ?? (Number(previousVariables?.security_deposit) || 0),
     renewalEscalationPercentage: caseData.renewal_escalation_percentage ?? 0,
   });
-  const variables = carryOverLeaveLicenseVariables(
-    freshVariables,
-    previousAgreement?.variables as Record<string, unknown> | null,
-  );
+  const variables = carryOverLeaveLicenseVariables(freshVariables, previousVariables);
+
+  applyExecutionDate(variables as unknown as Record<string, unknown>);
+
+  // Read after the carry-over so a previous agreement can't supply them.
+  Object.assign(variables, await loadInvoiceFields(supabase, caseId));
 
   // Generate PDF
   // The case's approved special clause (if any) prints in every agreement generated for it.
   (variables as { special_clause_text?: string | null }).special_clause_text =
     caseData.special_clause_status === "approved" ? caseData.special_clause_text : null;
 
-  const pdfDoc = generateLeaveLicensePdf(variables);
-  const pdfBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
-
   // Upload to storage (admin client for bucket RLS bypass)
   const adminSupabase = await createAdminClient();
+  const pdfBuffer = await renderLeaveLicensePdf(adminSupabase, variables);
   const storagePath = `case-agreements/${caseId}/${Date.now()}-leave-license.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage
@@ -284,9 +343,13 @@ export async function PUT(
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("id")
+    .select("id, role")
     .eq("auth_id", user.id)
     .single();
+
+  if (!dbUser || !["admin", "manager", "sales_rep", "office_admin"].includes(dbUser.role)) {
+    return NextResponse.json({ error: "Not authorized to edit the agreement" }, { status: 403 });
+  }
 
   const { data: existingAgreement, error: fetchErr } = await supabase
     .from("case_agreements")
@@ -300,6 +363,15 @@ export async function PUT(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
+  if (existingAgreement.stamp_reference || isHalfSigned(existingAgreement)) {
+    return NextResponse.json(
+      { error: existingAgreement.status === "executed"
+        ? "This agreement is executed and carries the company stamp, so it can't be edited."
+        : "This agreement has already been signed by one side, so it can't be edited." },
+      { status: 409 }
+    );
+  }
+
   if (!["draft", "internally_approved"].includes(existingAgreement.status)) {
     return NextResponse.json(
       { error: "Agreement can only be edited in draft or internally approved state" },
@@ -308,21 +380,34 @@ export async function PUT(
   }
 
   const existingVars = (existingAgreement.variables || {}) as Record<string, unknown>;
-  const mergedVars = { ...existingVars, ...updatedVars };
+  const mergedVars: Record<string, unknown> = { ...existingVars, ...updatedVars };
+  // Set only through print-settings, which checks them.
+  mergedVars.stamp_issue_date = existingVars.stamp_issue_date ?? null;
+  mergedVars.execution_date = existingVars.execution_date ?? null;
+  mergedVars.estamp_certificate_document_id = existingVars.estamp_certificate_document_id ?? null;
+  mergedVars.estamp_certificate_number = existingVars.estamp_certificate_number ?? null;
+  applyExecutionDate(mergedVars);
 
   // Keep the stored copy in step with the case's approved clause, so saving an edit
   // also repairs an agreement whose PDF fell behind (see agreementClauseGate).
+  // The escalation figure comes from the case too: renewal billing reads it there.
   {
-    const { data: kase } = await supabase.from("cases").select("special_clause_status, special_clause_text").eq("id", caseId).single();
+    const { data: kase } = await supabase.from("cases").select("special_clause_status, special_clause_text, renewal_escalation_percentage").eq("id", caseId).single();
+    if (kase) (mergedVars as Record<string, unknown>).renewal_escalation_percentage = Number(kase.renewal_escalation_percentage ?? 0);
     (mergedVars as Record<string, unknown>).special_clause_text =
       kase?.special_clause_status === "approved" ? kase.special_clause_text : null;
   }
 
-  // Regenerate PDF
-  const pdfDoc = generateLeaveLicensePdf(mergedVars as never);
-  const pdfBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
+  if (!KYC_DOCUMENTS[String((mergedVars as Record<string, unknown>).client_entity_type)]) {
+    return NextResponse.json({ error: ENTITY_TYPE_NEEDED }, { status: 400 });
+  }
 
+  // Server-owned: whatever the request sent for these is overwritten.
+  Object.assign(mergedVars, await loadInvoiceFields(supabase, caseId));
+
+  // Regenerate PDF
   const adminSupabase = await createAdminClient();
+  const pdfBuffer = await renderLeaveLicensePdf(adminSupabase, mergedVars);
   const storagePath = `case-agreements/${caseId}/${Date.now()}-leave-license.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage
@@ -357,6 +442,8 @@ export async function PUT(
     .from("case_agreements")
     .update({
       variables: mergedVars,
+      // The Valid From shown on the agreement follows the start date printed in it.
+      ...(typeof updatedVars.start_date === "string" && updatedVars.start_date ? { valid_from: updatedVars.start_date.slice(0, 10) } : {}),
       generated_document_id: docRecord?.id,
       status: "draft",
     })
@@ -445,7 +532,6 @@ export async function PATCH(
     send_to_client: ["internally_approved"],
     client_approved: ["sent_to_client"],
     initiate_signing: ["client_approved"],
-    mark_executed: ["signing", "client_approved"],
   };
 
   if (validTransitions[action] && !validTransitions[action].includes(currentAgreement.status)) {
@@ -456,13 +542,10 @@ export async function PATCH(
   }
 
   if (action === "mark_executed") {
-    const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-    if (gateError) {
-      return NextResponse.json({ error: gateError }, { status: 400 });
-    }
+    return NextResponse.json({ error: LL_MARK_EXECUTED_REFUSAL }, { status: 400 });
   }
 
-  if (["send_to_client", "initiate_signing", "mark_executed"].includes(action)) {
+  if (["send_to_client", "initiate_signing"].includes(action)) {
     const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
   }
@@ -491,14 +574,9 @@ export async function PATCH(
       updateData.status = "signing";
       break;
 
-    case "mark_executed":
-      updateData.status = "executed";
-      updateData.signed_at = new Date().toISOString();
-      break;
-
     default:
       return NextResponse.json(
-        { error: "Invalid action. Valid: approve_internally, send_to_client, client_approved, initiate_signing, mark_executed" },
+        { error: "Invalid action. Valid: approve_internally, send_to_client, client_approved, initiate_signing" },
         { status: 400 }
       );
   }

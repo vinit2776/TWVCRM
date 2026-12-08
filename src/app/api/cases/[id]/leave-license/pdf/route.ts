@@ -31,7 +31,7 @@ export async function GET(
   const { data: agreement } = await adminSupabase
     .from("case_agreements")
     .select(
-      "id, status, signed_document_id, stamp_reference, " +
+      "id, status, signed_document_id, stamp_reference, variables, " +
       "generated_document:documents!case_agreements_generated_document_id_fkey(file_path, file_name), " +
       "signed_document:documents!case_agreements_signed_document_id_fkey(file_path, file_name)"
     )
@@ -51,6 +51,7 @@ export async function GET(
     status: string | null;
     signed_document_id: string | null;
     stamp_reference: string | null;
+    variables: unknown;
     generated_document: { file_path: string; file_name: string } | { file_path: string; file_name: string }[] | null;
     signed_document: { file_path: string; file_name: string } | { file_path: string; file_name: string }[] | null;
   };
@@ -82,7 +83,7 @@ export async function GET(
 
   const { data: caseRow } = await adminSupabase
     .from("cases")
-    .select("id, aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+    .select("id, aggregator_id, billing_profile_id, payment_timing, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
     .eq("id", caseId)
     .maybeSingle();
 

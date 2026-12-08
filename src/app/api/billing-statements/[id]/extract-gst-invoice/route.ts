@@ -65,10 +65,12 @@ export async function POST(
 
   const { data: statement } = await adminClient
     .from("billing_statements")
-    .select("po_number")
+    .select("po_number, case:cases!billing_statements_case_id_fkey(case_number)")
     .eq("id", statementId)
     .maybeSingle();
   const expectedPoNumber = statement?.po_number ?? null;
+  // Virtual Office statements carry no PO number, so the same text search looks for the case number.
+  const caseNumber = (statement?.case as unknown as { case_number?: string } | null)?.case_number ?? null;
 
   // ── Parse multipart body ─────────────────────────────────────────────────
   let formData: FormData;
@@ -112,7 +114,7 @@ export async function POST(
   // Who the form says this invoice is for. Display-only here: the upload
   // route re-derives it from the database and enforces the result itself.
   const expectedParty = parsePartyField(formData.get("party"));
-  const parsed = await extractFromPdf(buffer, expectedPoNumber, expectedParty);
+  const parsed = await extractFromPdf(buffer, expectedPoNumber ?? caseNumber, expectedParty);
 
   // ── Layer 2: Bridge match cross-check ────────────────────────────────────
   // If we extracted an invoice number, see if the read-only bridge has
@@ -140,7 +142,8 @@ export async function POST(
     fields: parsed.fields,
     raw_text_snippet: parsed.raw_text_snippet,
     bridge_match: bridgeMatch,
-    po_number_found: parsed.po_number_found,
+    po_number_found: expectedPoNumber ? parsed.po_number_found : null,
+    case_number_found: !expectedPoNumber && caseNumber ? parsed.po_number_found : null,
     invoice_period_months: parsed.invoice_period_months,
     text_readable: parsed.text_readable,
     is_tax_invoice: parsed.is_tax_invoice,
