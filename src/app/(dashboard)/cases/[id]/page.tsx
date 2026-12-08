@@ -527,7 +527,7 @@ export default function CaseDetailPage({
         </TabsContent>
 
         <TabsContent value="agreement" className="mt-4">
-          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} onOpenTab={setActiveTab} />
+          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} onOpenTab={goToTab} />
         </TabsContent>
 
         <TabsContent value="billing" className="mt-4">
