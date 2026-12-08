@@ -1,6 +1,6 @@
 /**
  * A regenerated Leave & License agreement keeps everything that was typed into the previous one,
- * except what the case owns (client address, rate, term and start date) and fields left blank.
+ * except what the case owns (client address and commercial terms) and fields left blank.
  * The case row has no columns for some of those fields (nature of business, witnesses, e-stamp
  * value), and rebuilding from the case alone wiped them.
  *
@@ -19,8 +19,8 @@ const SYSTEM_KEYS = new Set([
   "address_reset_reason",
 ]);
 
-// The case is what gets billed, so the agreement follows it. A caller whose case has no term or
-// start date builds `fresh` from the previous agreement's instead.
+// The case is what gets billed, so the agreement follows it. A caller whose case has no term,
+// start date or deposit builds `fresh` from the previous agreement's instead.
 const TERM_KEYS = new Set([
   "rate",
   "rate_formatted",
@@ -29,6 +29,9 @@ const TERM_KEYS = new Set([
   "start_date_formatted",
   "end_date",
   "end_date_formatted",
+  "security_deposit",
+  "security_deposit_formatted",
+  "renewal_escalation_percentage",
 ]);
 
 // Refreshed from the case when the case address moved on since this agreement was generated.

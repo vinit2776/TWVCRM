@@ -31,7 +31,7 @@ describe("carryOverLeaveLicenseVariables", () => {
     expect((out as Record<string, unknown>).estamp_value).toBe(300);
   });
 
-  it("takes the rate, term and start date from the case", () => {
+  it("takes the commercial terms from the case, including a zero", () => {
     const terms = {
       rate: 1500,
       rate_formatted: "Rs. 1,500",
@@ -40,6 +40,9 @@ describe("carryOverLeaveLicenseVariables", () => {
       start_date_formatted: "1 January 2027",
       end_date: "2028-12-31T00:00:00.000Z",
       end_date_formatted: "31 December 2028",
+      security_deposit: 0,
+      security_deposit_formatted: "Rs. 0",
+      renewal_escalation_percentage: 0,
     };
     const out = carryOverLeaveLicenseVariables({ ...fresh, ...terms }, {
       rate: 1000,
@@ -49,6 +52,9 @@ describe("carryOverLeaveLicenseVariables", () => {
       start_date_formatted: "1 December 2026",
       end_date: "2027-11-30T00:00:00.000Z",
       end_date_formatted: "30 November 2027",
+      security_deposit: 5000,
+      security_deposit_formatted: "Rs. 5,000",
+      renewal_escalation_percentage: 5,
     });
     expect(out).toMatchObject(terms);
   });
