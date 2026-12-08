@@ -9,9 +9,10 @@
  * `admin` calls the pool RPC and reads top-ups.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { CONTRACT_QUOTA_LOCKED_STATUSES } from "@/lib/constants";
+import { CONTRACT_PRE_ACTIVATION_STATUSES, CONTRACT_QUOTA_LOCKED_STATUSES } from "@/lib/constants";
 import { contractDepositRequirement, depositShortfall } from "@/lib/deposit-requirement";
 import { buildDepositBreakdown } from "@/lib/deposit-breakdown";
+import { proposalHeldDeposits } from "@/lib/proposal-held-deposit";
 
 export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClient, leadId: string) {
   const { data: contracts, error } = await db
@@ -25,6 +26,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     return {
       lead_id: leadId, total_required: 0, deposit_collected: 0, committed: 0, available: 0,
       total_shortfall: 0, unavailable_reason: "no_deposit", contracts: [],
+      on_proposal: 0, collect_on_proposal: null,
       breakdown: buildDepositBreakdown({ contracts: [], excludedIds: new Set(), requiredFor: () => 0, paidTopups: [], committed: 0, available: 0 }),
     };
   }
@@ -111,12 +113,50 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     0
   );
 
-  const totalShortfall = depositShortfall(totalRequired, Number(balance.available || 0));
+  // Money received on a proposal that no contract records yet: not spendable
+  // pool money, but it must not be asked for a second time.
+  const proposalIds = Array.from(new Set(contracts.flatMap((c) => (c.proposal_id ? [c.proposal_id as string] : []))));
+  let held: ReturnType<typeof proposalHeldDeposits> = [];
+  if (proposalIds.length > 0) {
+    const [proposals, parts, refunds] = await Promise.all([
+      db.from("proposals")
+        .select("id, proposal_number, security_deposit_amount, deposit_payment_status, deposit_payment_amount, deposit_claimed_by_contract_id")
+        .in("id", proposalIds),
+      db.from("proposal_deposit_instalments")
+        .select("proposal_id, amount, paid_amount")
+        .eq("status", "paid")
+        .in("proposal_id", proposalIds),
+      db.from("proposal_deposit_refunds")
+        .select("proposal_id")
+        .eq("status", "paid")
+        .in("proposal_id", proposalIds),
+    ]);
+    const failed = proposals.error || parts.error || refunds.error;
+    if (failed) throw new Error(failed.message);
+    held = proposalHeldDeposits({
+      contracts,
+      proposals: proposals.data ?? [],
+      paidParts: parts.data ?? [],
+      refundedProposalIds: new Set((refunds.data ?? []).map((r) => r.proposal_id as string)),
+    });
+  }
+  const onProposal = held.reduce((sum, h) => sum + h.amount, 0);
+
+  const totalShortfall = depositShortfall(totalRequired, Number(balance.available || 0) + onProposal);
 
   // A top-up lands in the customer's pool whichever contract it is raised on,
   // so the pool's shortfall is attached to the newest live contract for the
   // Collect Now button.
   const collectOnId = [...contracts].reverse().find((c) => !excludedFromRequiredIds.has(c.id))?.id;
+
+  // Before activation the balance belongs on the proposal: a top-up raised on
+  // the contract would not count towards the proposal's deposit.
+  const collectOnProposal = held.find((h) => {
+    const c = contracts.find((x) => x.id === h.contract_id);
+    return !!c && totalShortfall > 0
+      && (CONTRACT_PRE_ACTIVATION_STATUSES as readonly string[]).includes(c.status)
+      && totalShortfall <= requiredFor(c) - h.amount;
+  });
 
   const breakdown = contracts.map((c) => ({
     contract_id: c.id,
@@ -125,7 +165,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     required: requiredFor(c),
     collected: c.deposit_payment_status === "paid"
       ? Number(c.deposit_payment_amount || c.security_deposit_amount || 0)
-      : 0,
+      : held.filter((h) => h.contract_id === c.id).reduce((sum, h) => sum + h.amount, 0),
     refunded: Number(c.deposit_refunded_amount || 0),
     shortfall: c.id === collectOnId ? totalShortfall : 0,
     is_renewal_child: !!c.deposit_carried_from,
@@ -148,6 +188,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     paidTopups: (topupRows ?? []).map((t) => ({ amount: Number(t.amount), category: String(t.category) })),
     committed: Number(balance.committed || 0),
     available: Number(balance.available || 0),
+    onProposal: held,
   });
 
   return {
@@ -156,6 +197,10 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     deposit_collected: balance.deposit_collected,
     committed: balance.committed,
     available: balance.available,
+    on_proposal: onProposal,
+    collect_on_proposal: collectOnProposal
+      ? { proposal_id: collectOnProposal.proposal_id, proposal_number: collectOnProposal.proposal_number }
+      : null,
     total_shortfall: totalShortfall,
     unavailable_reason: balance.unavailable_reason,
     contracts: breakdown,
