@@ -16,6 +16,7 @@ import { useCurrentUser } from "@/providers/current-user-provider";
 import { useExit } from "@/components/contracts/exit/use-exit";
 import { ChargeDialog } from "@/components/contracts/exit/charge-dialog";
 import { SettlementCard } from "@/components/contracts/exit/settlement-card";
+import { ExitGuide } from "@/components/contracts/exit/exit-guide";
 import {
   EXIT_CHARGE_ROLES, EXIT_CHARGE_TYPE_LABELS, EXIT_COMPLETE_ROLES, EXIT_START_ROLES, canCompleteOn, daysBetween, type ExitChargeType,
 } from "@/lib/contract-exit";
@@ -30,11 +31,6 @@ interface ContractLite {
   seats: number | null;
   lead?: { first_name: string | null; last_name: string | null; company: string | null } | null;
   location?: { name: string } | null;
-}
-
-function Step({ n, label, state }: { n: number; label: string; state: "done" | "current" | "later" }) {
-  const cls = state === "done" ? "bg-green-100 text-green-800" : state === "current" ? "bg-blue-100 text-blue-800 border border-blue-300" : "bg-muted text-muted-foreground";
-  return <div className={`rounded-md px-3 py-1 text-xs font-medium ${cls}`}>{n} {label}</div>;
 }
 
 export default function ExitPage({ params }: { params: Promise<{ id: string }> }) {
@@ -101,7 +97,6 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
   const canComplete = (EXIT_COMPLETE_ROLES as readonly string[]).includes(role);
   const lastDayArrived = canCompleteOn(exit.last_day, new Date());
   const noticeDays = daysBetween(exit.notice_received_on, exit.last_day);
-  const stage = exit.status === "completed" ? (exit.inspection_done_at ? 3 : 2) : exit.inspection_done_at ? 3 : 2;
 
   const completeExit = async () => {
     setCompleting(true);
@@ -140,12 +135,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <Step n={1} label="Notice" state="done" />
-        <Step n={2} label="Inspection" state={exit.inspection_done_at ? "done" : "current"} />
-        <Step n={3} label="Settlement" state={stage === 3 ? "current" : "later"} />
-        <Step n={4} label="Approval and refund" state={(view as { settlementRecord?: { status: string } | null }).settlementRecord ? ((view as { settlementRecord?: { status: string } | null }).settlementRecord?.status === "paid" || (view as { settlementRecord?: { status: string } | null }).settlementRecord?.status === "closed" ? "done" : "current") : "later"} />
-      </div>
+      <ExitGuide view={view as never} lastDayArrived={lastDayArrived} />
 
       <Card>
         <CardHeader className="pb-2">
@@ -174,7 +164,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="exit-inspection">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
             Area inspection

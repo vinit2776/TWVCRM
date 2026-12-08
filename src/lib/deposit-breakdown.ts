@@ -45,7 +45,7 @@ interface Input<C extends BreakdownContract> {
   /** Pool money already adjusted against other dues, or reserved for a pending transfer. */
   committed: number;
   /** Deposit moved to or from another customer. `reserved` is part of `committed`. */
-  transfers?: { in: number; out: number; reserved: number };
+  transfers?: { in: number; out: number; reserved: number; releasedOut?: number };
   /** The pool's own figure, so the breakdown can never disagree with the headline. */
   available: number;
 }
@@ -113,10 +113,11 @@ export function buildDepositBreakdown<C extends BreakdownContract>(i: Input<C>):
     });
   }
   // No counterparty names: this working is also sent to the customer.
-  const { in: movedIn = 0, out: movedOut = 0, reserved = 0 } = i.transfers ?? {};
+  const { in: movedIn = 0, out: movedOut = 0, reserved = 0, releasedOut = 0 } = i.transfers ?? {};
   if (movedIn > 0) held.push({ label: "Deposit transferred in", amount: r2(movedIn), kind: "component" });
   if (movedOut > 0) held.push({ label: "Deposit transferred out", amount: -r2(movedOut), kind: "component" });
   if (reserved > 0) held.push({ label: "Reserved for a transfer awaiting approval", amount: -r2(reserved), kind: "component" });
+  if (releasedOut > 0) held.push({ label: "Refunded or retained at exit", amount: -r2(releasedOut), kind: "component" });
   const adjusted = r2(i.committed - reserved);
   if (adjusted > 0) {
     held.push({ label: "Already applied to other dues", amount: -adjusted, kind: "component" });

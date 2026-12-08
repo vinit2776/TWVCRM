@@ -81,7 +81,7 @@ export async function GET(
           (contracts ?? []) as PoolDepositContractRow[],
           applicable,
           Number(row?.other_required ?? 0),
-          sum(topups) + transfers.in - transfers.out,
+          sum(topups) + transfers.in - transfers.out - transfers.releasedOut,
           sum(adjustments) + transfers.reserved
         );
         unverified = { amount: portion.amount, contract_numbers: portion.contractNumbers };

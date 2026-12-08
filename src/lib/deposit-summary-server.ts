@@ -24,7 +24,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
 
   if (!contracts || contracts.length === 0) {
     return {
-      lead_id: leadId, total_required: 0, deposit_collected: 0, committed: 0, available: 0,
+      transfers: [], lead_id: leadId, total_required: 0, deposit_collected: 0, committed: 0, available: 0,
       total_shortfall: 0, unavailable_reason: "no_deposit", contracts: [],
       breakdown: buildDepositBreakdown({ contracts: [], excludedIds: new Set(), requiredFor: () => 0, paidTopups: [], committed: 0, available: 0 }),
     };
@@ -154,7 +154,29 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
     available: Number(balance.available || 0),
   });
 
+  const { data: moves } = await admin
+    .from("deposit_transfers")
+    .select(`id, from_lead_id, to_lead_id, amount, status,
+      from_lead:leads!deposit_transfers_from_lead_id_fkey(first_name, last_name, company),
+      to_lead:leads!deposit_transfers_to_lead_id_fkey(first_name, last_name, company)`)
+    .or(`from_lead_id.eq.${leadId},to_lead_id.eq.${leadId}`)
+    .neq("status", "rejected")
+    .order("requested_at");
+  type Name = { first_name: string | null; last_name: string | null; company: string | null } | null;
+  const transferRows = (moves ?? []).map((t) => {
+    const outgoing = t.from_lead_id === leadId;
+    const other = (outgoing ? t.to_lead : t.from_lead) as unknown as Name;
+    return {
+      id: t.id as string,
+      direction: outgoing ? ("out" as const) : ("in" as const),
+      other_name: other?.company || `${other?.first_name ?? ""} ${other?.last_name ?? ""}`.trim() || "Customer",
+      amount: Number(t.amount),
+      pending: t.status === "pending_approval",
+    };
+  });
+
   return {
+    transfers: transferRows,
     lead_id: leadId,
     total_required: totalRequired,
     deposit_collected: balance.deposit_collected,

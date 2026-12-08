@@ -18,8 +18,6 @@ import { ShieldCheck, Loader2 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { CONTRACT_STATUS_LABELS } from "@/lib/constants";
 import { DepositCollectDialog } from "@/components/contracts/deposit-collect-dialog";
-import { DepositTransferSection } from "@/components/leads/deposit-transfer-section";
-import { DEPOSIT_TRANSFER_REQUEST_ROLES } from "@/lib/deposit-transfer";
 
 interface ContractBreakdownRow {
   contract_id: string;
@@ -46,6 +44,7 @@ interface DepositSummary {
   unavailable_reason: string | null;
   contracts: ContractBreakdownRow[];
   breakdown: { unallocated: number };
+  transfers?: { id: string; direction: "in" | "out"; other_name: string; amount: number; pending: boolean }[];
 }
 
 interface Props {
@@ -58,9 +57,6 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
   const [loading, setLoading] = useState(true);
   const [collectFor, setCollectFor] = useState<{ contractId: string; shortfall: number } | null>(null);
 
-  const [transferOpen, setTransferOpen] = useState(false);
-
-  const canTransfer = (DEPOSIT_TRANSFER_REQUEST_ROLES as readonly string[]).includes(currentUserRole ?? "");
   const canCollect = ["admin", "manager", "accounts"].includes(currentUserRole ?? "");
 
   const load = useCallback(() => {
@@ -74,7 +70,7 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
 
   useEffect(() => { load(); }, [load]);
 
-  if (loading && !data) {
+  if (loading) {
     return (
       <Card id="security-deposit">
         <CardContent className="p-4">
@@ -102,15 +98,10 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
           <h3 className="text-sm font-semibold">
             Security deposit{multiContract ? " (consolidated across all contracts)" : ""}
           </h3>
-          {canTransfer && data.available > 0 && (
-            <Button size="sm" variant="outline" className="ml-auto h-7 text-xs" onClick={() => setTransferOpen(true)}>
-              Transfer
-            </Button>
-          )}
           {collectTarget && canCollect && (
             <Button
               size="sm"
-              className={`h-7 text-xs ${canTransfer && data.available > 0 ? "" : "ml-auto"}`}
+              className="ml-auto h-7 text-xs"
               onClick={() => setCollectFor({ contractId: collectTarget.contract_id, shortfall: data.total_shortfall })}
             >
               Collect balance
@@ -166,13 +157,17 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
           </div>
         )}
 
-        <DepositTransferSection
-          leadId={leadId}
-          position={{ required: data.total_required, available: data.available }}
-          open={transferOpen}
-          onOpenChange={setTransferOpen}
-          onChanged={load}
-        />
+        {!!data.transfers?.length && (
+          <div className="border-t pt-2 space-y-0.5">
+            {data.transfers.map((t) => (
+              <p key={t.id} className="text-[11px] text-muted-foreground">
+                <strong className="text-foreground tabular-nums">{formatCurrency(t.amount)}</strong>{" "}
+                {t.direction === "out" ? "moved to" : "received from"} {t.other_name} at contract exit
+                {t.pending && <span className="text-amber-700"> · awaiting approval</span>}
+              </p>
+            ))}
+          </div>
+        )}
       </CardContent>
 
       {collectFor && (
