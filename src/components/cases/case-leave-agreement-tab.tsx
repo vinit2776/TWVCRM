@@ -41,6 +41,9 @@ import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { SignatureStatusCard } from "@/components/cases/signature-status-card";
+import { useAgreementFixes, type AgreementFixTab } from "@/components/cases/use-agreement-fixes";
+import { AgreementNextStepsPanel } from "@/components/cases/agreement-next-steps-panel";
+import type { AgreementNextStep } from "@/lib/agreement-next-steps";
 import { PrintSettingsCard } from "@/components/cases/print-settings-card";
 import type { PrintFormat } from "@/lib/agreement-dates";
 import type { CaseAgreement } from "@/types";
@@ -74,15 +77,19 @@ interface CaseLeaveAgreementTabProps {
   clauseGate?: { blocked: boolean; reason: string | null };
   /** The case's current client address, to warn when the agreement's copy is out of date. */
   caseAddress?: string | null;
+  /** Switches the case page to the tab where a reported problem is fixed. */
+  onOpenTab?: (tab: AgreementFixTab) => void;
 }
 
-export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseAddress }: CaseLeaveAgreementTabProps) {
+export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseAddress, onOpenTab }: CaseLeaveAgreementTabProps) {
+  const { fixButtons, showError } = useAgreementFixes(caseId, onOpenTab);
   const { user } = useCurrentUser();
   const userRole = user?.role ?? null;
   const { enabled: leegalityEnabled } = useLeegalityEnabled();
   const [agreement, setAgreement] = useState<CaseAgreement | null>(null);
   const [unpaidWarning, setUnpaidWarning] = useState<string | null>(null);
   const [invoiceWarning, setInvoiceWarning] = useState<string | null>(null);
+  const [nextSteps, setNextSteps] = useState<AgreementNextStep[] | null>(null);
   const [printFormat, setPrintFormat] = useState<PrintFormat | null>(null);
   // A draft with no client address (or no pincode) may exist, but must not go out.
   const addressGate = agreement
@@ -135,6 +142,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         setUnpaidWarning(json.unpaid_warning || null);
         setInvoiceWarning(json.invoice_warning || null);
         setPrintFormat(json.print_format ?? null);
+        setNextSteps(json.next_steps ?? null);
       } else {
         setAgreement(null);
         setUnpaidWarning(null);
@@ -365,7 +373,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       const res = await fetch(`/api/cases/${caseId}/leave-license/send`);
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        toast.error(json?.error || "Could not build the preview");
+        showError(json?.error || "Could not build the preview");
         return;
       }
       setSendPreview(json.data);
@@ -386,7 +394,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        toast.error(json?.error || "Send failed");
+        showError(json?.error || "Send failed");
         return;
       }
       toast.success(`Agreement sent to ${json.data.to}`);
@@ -416,7 +424,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       toast.success("E-stamping & signing initiated via Leegality");
       fetchAgreement();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Signing initiation failed");
+      showError(err instanceof Error ? err.message : "Signing initiation failed");
     } finally {
       setActing(false);
     }
@@ -558,7 +566,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       if (fileInputRef.current) fileInputRef.current.value = "";
       fetchAgreement();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Upload failed");
+      showError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
     }
@@ -596,7 +604,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       // dialog's own "Open preview PDF" button; let them choose when to look.
       setStampConfirmOpen(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to generate preview");
+      showError(err instanceof Error ? err.message : "Failed to generate preview");
     } finally {
       setStampPreviewLoading(false);
     }
@@ -618,7 +626,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       }
       const { data, send } = await res.json().catch(() => ({ data: null, send: null }));
       if (send?.ok) toast.success(`Sent to ${send.to}`);
-      if (send && !send.ok) toast.error(`Stamped, but not sent: ${send.error} Use "Send to Customer" to try again.`);
+      if (send && !send.ok) showError(`Stamped, but not sent: ${send.error} Use "Send to Customer" to try again.`);
       toast.success(
         data?.stamp_reference
           ? `Agreement stamped with company sign & seal (${data.stamp_reference})`
@@ -652,7 +660,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       setHandStampOpen(false);
       fetchAgreement();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to record the stamp");
+      showError(err instanceof Error ? err.message : "Failed to record the stamp");
     } finally {
       setRecordingStamp(false);
     }
@@ -812,7 +820,10 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {!needsRegenerate && addressGate.blocked && !["executed", "signing"].includes(agreement.status) && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{addressGate.reason}</span>
+              <div>
+                <span>{addressGate.reason}</span>
+                {fixButtons(addressGate.reason)}
+              </div>
             </div>
           )}
           <SignatureStatusCard agreement={agreement} />
@@ -826,7 +837,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           )}
           <PrintSettingsCard
             // Remount when the saved values change, so the inputs show them.
-            key={`${agreement.id}|${printFormat}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}|${String(vars.estamp_certificate_document_id)}`}
+            key={`${agreement.id}|${printFormat}|${String(vars.start_date)}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}|${String(vars.estamp_certificate_document_id)}`}
             caseId={caseId}
             agreementId={agreement.id}
             savedFormat={printFormat}
@@ -849,10 +860,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {agreement.status === "executed" && unpaidWarning && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                This agreement is already executed but the case invoice is not paid. {unpaidWarning} Nothing has been
-                changed automatically; the warning clears once the invoice is paid.
-              </span>
+              <div>
+                <span>
+                  This agreement is already executed but the case invoice is not paid. {unpaidWarning} Nothing has been
+                  changed automatically; the warning clears once the invoice is paid.
+                </span>
+                {fixButtons("invoice is not paid")}
+              </div>
             </div>
           )}
           {needsRegenerate && (
@@ -1014,6 +1028,21 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               </Button>
             )}
           </div>
+
+          {agreement.status !== "executed" && (
+            <AgreementNextStepsPanel
+              locked={clauseBlocked ? clauseGate.reason : null}
+              steps={nextSteps}
+              action={(message) => message === ADDRESS_STALE_REASON ? (
+                <div className="mt-2">
+                  <Button type="button" size="sm" onClick={handleRegenerate} disabled={generating}>
+                    {generating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                    Regenerate agreement
+                  </Button>
+                </div>
+              ) : fixButtons(message)}
+            />
+          )}
 
           {/* Status Workflow Buttons */}
           <div className="flex flex-wrap gap-2 pt-2 border-t">
@@ -1447,6 +1476,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {stampError && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               {stampError}
+              {fixButtons(stampError, closeStampPreview)}
             </div>
           )}
           <DialogFooter>
@@ -1498,6 +1528,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {stampError && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               {stampError}
+              {fixButtons(stampError, closeStampPreview)}
             </div>
           )}
           <DialogFooter>

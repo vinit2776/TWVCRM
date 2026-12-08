@@ -70,6 +70,14 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       !(CASE_DESIGNATION_OPTIONS as readonly string[]).includes(caseData.represented_by_designation)
   );
 
+  // The agreement screen links here when the address is what's missing.
+  useEffect(() => {
+    if (window.location.hash !== "#client-address") return;
+    const card = document.getElementById("client-address");
+    card?.scrollIntoView({ block: "center" });
+    card?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
     fetch("/api/aggregators?limit=100&status=active")
       .then((res) => res.json())
@@ -489,7 +497,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       </Card>
 
       {/* Client Address */}
-      <Card>
+      <Card id="client-address">
         <CardHeader>
           <CardTitle className="text-base">Client Address</CardTitle>
         </CardHeader>

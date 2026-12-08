@@ -87,6 +87,19 @@ export interface LeaveLicenseVariables {
   service_retainer_deposit_formatted: string;
 }
 
+/** The term as the agreement prints it, from its first day. */
+export function termVariables(startDate: string, tenureMonths: number) {
+  const endDate = new Date(startDate);
+  endDate.setMonth(endDate.getMonth() + tenureMonths);
+  endDate.setDate(endDate.getDate() - 1);
+  return {
+    start_date: startDate,
+    start_date_formatted: formatDate(startDate),
+    end_date: endDate.toISOString(),
+    end_date_formatted: formatDate(endDate),
+  };
+}
+
 /**
  * Build L&L template variables from case data.
  */
@@ -123,10 +136,6 @@ export function mergeLeaveLicenseVariables(params: {
   estampValue?: number;
   renewalEscalationPercentage?: number;
 }): LeaveLicenseVariables {
-  const startDate = new Date(params.startDate);
-  const endDate = new Date(startDate);
-  endDate.setMonth(endDate.getMonth() + params.tenureMonths);
-  endDate.setDate(endDate.getDate() - 1);
   const serviceRetainer = 1000; // Fixed INR 1000 + GST as per template
 
   return {
@@ -151,10 +160,7 @@ export function mergeLeaveLicenseVariables(params: {
     rate_formatted: formatCurrency(params.rate),
     tenure_months: params.tenureMonths,
     renewal_escalation_percentage: params.renewalEscalationPercentage ?? 0,
-    start_date: params.startDate,
-    start_date_formatted: formatDate(params.startDate),
-    end_date: endDate.toISOString(),
-    end_date_formatted: formatDate(endDate),
+    ...termVariables(params.startDate, params.tenureMonths),
     security_deposit: params.securityDeposit,
     security_deposit_formatted: formatCurrency(params.securityDeposit),
     lessor_signatory_name: LESSOR_DIRECTOR,
