@@ -21,16 +21,36 @@ describe("carryOverLeaveLicenseVariables", () => {
   it("keeps every typed value, including ones the case does not hold", () => {
     const out = carryOverLeaveLicenseVariables(fresh, {
       client_name: "Edited Name",
-      rate: 1200,
       nature_of_business: "Trading of garments",
       witness_1_name: "Asha",
       estamp_value: 300,
     });
     expect(out.client_name).toBe("Edited Name");
-    expect(out.rate).toBe(1200);
     expect(out.nature_of_business).toBe("Trading of garments");
     expect((out as Record<string, unknown>).witness_1_name).toBe("Asha");
     expect((out as Record<string, unknown>).estamp_value).toBe(300);
+  });
+
+  it("takes the rate, term and start date from the case", () => {
+    const terms = {
+      rate: 1500,
+      rate_formatted: "Rs. 1,500",
+      tenure_months: 24,
+      start_date: "2027-01-01",
+      start_date_formatted: "1 January 2027",
+      end_date: "2028-12-31T00:00:00.000Z",
+      end_date_formatted: "31 December 2028",
+    };
+    const out = carryOverLeaveLicenseVariables({ ...fresh, ...terms }, {
+      rate: 1000,
+      rate_formatted: "Rs. 1,000",
+      tenure_months: 12,
+      start_date: "2026-12-01",
+      start_date_formatted: "1 December 2026",
+      end_date: "2027-11-30T00:00:00.000Z",
+      end_date_formatted: "30 November 2027",
+    });
+    expect(out).toMatchObject(terms);
   });
 
   it("does not carry the agreement date, number or reset markers", () => {

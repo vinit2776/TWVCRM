@@ -305,7 +305,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         const err = await res.json();
         throw new Error(err.error || "Failed to regenerate agreement");
       }
-      toast.success("Agreement regenerated with the current address. Next: send it to the customer or upload the signed copy.");
+      toast.success("Agreement regenerated from the case details. Next: send it to the customer or upload the signed copy.");
       fetchAgreement();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Regeneration failed");

@@ -1,6 +1,6 @@
 /**
  * A regenerated Leave & License agreement keeps everything that was typed into the previous one,
- * except the client's address, which the case owns, and fields that were left blank.
+ * except what the case owns (client address, rate, term and start date) and fields left blank.
  * The case row has no columns for some of those fields (nature of business, witnesses, e-stamp
  * value), and rebuilding from the case alone wiped them.
  *
@@ -26,6 +26,18 @@ const SYSTEM_KEYS = new Set([
   "address_reset_reason",
 ]);
 
+// The case is what gets billed, so the agreement follows it. A caller whose case has no term or
+// start date builds `fresh` from the previous agreement's instead.
+const TERM_KEYS = new Set([
+  "rate",
+  "rate_formatted",
+  "tenure_months",
+  "start_date",
+  "start_date_formatted",
+  "end_date",
+  "end_date_formatted",
+]);
+
 // Refreshed from the case when the case address moved on since this agreement was generated.
 const ADDRESS_KEYS = ["client_address", "location_name", "location_address", "property_address"];
 
@@ -41,7 +53,7 @@ export function carryOverLeaveLicenseVariables<T extends object>(
   const caseHasAddress = !isBlank((fresh as { client_address?: unknown }).client_address);
   const kept: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(previous)) {
-    if (SYSTEM_KEYS.has(key)) continue;
+    if (SYSTEM_KEYS.has(key) || TERM_KEYS.has(key)) continue;
     if (addressMoved && ADDRESS_KEYS.includes(key)) continue;
     // The send and sign checks compare this with the case, so an old copy can never pass them.
     if (key === "client_address" && caseHasAddress) continue;
