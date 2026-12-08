@@ -46,6 +46,8 @@ interface Input<C extends BreakdownContract> {
   committed: number;
   /** The pool's own figure, so the breakdown can never disagree with the headline. */
   available: number;
+  /** Received on a proposal and not yet recorded on a contract (not in the pool). */
+  onProposal?: { proposal_number: string; amount: number }[];
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -101,6 +103,9 @@ export function buildDepositBreakdown<C extends BreakdownContract>(i: Input<C>):
       note: refunded > 0 ? `${formatCurrency(paid)} less ${formatCurrency(refunded)} refunded` : undefined,
     });
   }
+  for (const h of i.onProposal ?? []) {
+    held.push({ label: `Deposit received — ${h.proposal_number}`, amount: r2(h.amount), kind: "component" });
+  }
   const byCategory = new Map<string, number>();
   for (const t of i.paidTopups) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + Number(t.amount || 0));
   for (const [category, amount] of byCategory) {
@@ -114,7 +119,8 @@ export function buildDepositBreakdown<C extends BreakdownContract>(i: Input<C>):
     held.push({ label: "Already applied to other dues", amount: -r2(i.committed), kind: "component" });
   }
 
-  const available = r2(i.available);
+  // Everything we hold for the customer, whether or not it has reached the pool.
+  const available = r2(i.available + (i.onProposal ?? []).reduce((sum, h) => sum + h.amount, 0));
   return {
     required,
     total_required: r2(totalRequired),
