@@ -23,7 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, X, ChevronDown, ChevronUp, Receipt } from "lucide-react";
+import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, X, Download, ChevronDown, ChevronUp, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -76,6 +76,7 @@ interface CaseStatement {
   tally_last_error: string | null;
   tally_delivered_at: string | null;
   proforma_sent_at: string | null;
+  razorpay_payment_link_url?: string | null;
   gst_invoice_number: string | null;
 }
 
@@ -672,18 +673,31 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                           : "Proforma raised."}{" "}
                         {isPaid
                           ? "Paid — it now routes to the Tally Inbox for the GST invoice."
-                          : "Awaiting payment via the payment link."}
+                          : statement.razorpay_payment_link_url
+                            ? "Awaiting payment via the payment link."
+                            : "It has no online payment link, so payment has to be arranged separately."}
+                        {!isPaid && statement.razorpay_payment_link_url && (
+                          <a href={statement.razorpay_payment_link_url} target="_blank" rel="noopener noreferrer" className="ml-1 underline">
+                            Open payment link
+                          </a>
+                        )}
                       </div>
                       {statement.proforma_sent_at && (
-                        <a
-                          href={`/api/billing-statements/${statement.id}/proforma-pdf`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          View proforma invoice <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                        <div className="flex flex-wrap gap-4">
+                          <a
+                            href={`/api/billing-statements/${statement.id}/proforma-pdf`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            View proforma invoice <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                          <a href={`/api/billing-statements/${statement.id}/proforma-pdf?download=1`} download className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+                            <Download className="h-3.5 w-3.5" />
+                            Download
+                          </a>
+                        </div>
                       )}
                     </div>
                   );
@@ -697,15 +711,21 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                         {statement.tally_delivered_at ? ` on ${formatDate(statement.tally_delivered_at)}` : ""}.
                         {statement.tally_irn && <> IRN on file.</>}
                       </div>
-                      <a
-                        href={`/api/billing-statements/${statement.id}/gst-invoice-pdf`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-                      >
-                        <FileCheck className="h-3.5 w-3.5" />
-                        View GST invoice <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
+                      <div className="flex flex-wrap gap-4">
+                        <a
+                          href={`/api/billing-statements/${statement.id}/gst-invoice-pdf`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                        >
+                          <FileCheck className="h-3.5 w-3.5" />
+                          View GST invoice <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                        <a href={`/api/billing-statements/${statement.id}/gst-invoice-pdf?download=1`} download className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      </div>
                     </div>
                   );
                 }
@@ -1073,7 +1093,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
           <DialogHeader>
             <DialogTitle>Send Proforma Invoice</DialogTitle>
             <DialogDescription>
-              Review the recipient and amount before sending. A Razorpay payment link will be included.
+              Review the recipient and amount before sending. A payment link is included when online payments are switched on.
             </DialogDescription>
           </DialogHeader>
 
