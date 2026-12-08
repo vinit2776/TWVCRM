@@ -461,6 +461,8 @@ export interface Proposal {
   /** Live first-month proforma (statement id and amount); set by GET /api/proposals/[id] only. */
   pi_statement_id?: string | null;
   pi_statement_total?: number | null;
+  /** First-month payment: what is due, what has arrived, what is left. */
+  first_payment?: { expected: number; received: number; balance: number };
   deposit_payment_received_at?: string;
   deposit_payment_amount?: number;
   deposit_payment_reference?: string;
@@ -541,6 +543,8 @@ export interface DepositInstalment {
   settlement_id: string | null;
   accounted: boolean;
   accounted_at: string | null;
+  /** A receipt recorded without a request having been sent. */
+  unasked?: boolean;
 }
 
 // ==========================================
