@@ -16,6 +16,7 @@ interface RevenuePulseData {
   change_pct: number | null;
   streams: {
     contracts: RevenueStream;
+    other_invoices: RevenueStream;
     bookings: RevenueStream;
     prepaid: RevenueStream;
   };
@@ -128,6 +129,7 @@ export function RevenuePulseWidget({ locationFilter }: RevenuePulseWidgetProps) 
                 By stream
               </p>
               <StreamRow label="Contracts" stream={data.streams.contracts} />
+              <StreamRow label="Other invoices" stream={data.streams.other_invoices} />
               <StreamRow label="Bookings" stream={data.streams.bookings} />
               <StreamRow label="Prepaid Packages" stream={data.streams.prepaid} />
             </div>
