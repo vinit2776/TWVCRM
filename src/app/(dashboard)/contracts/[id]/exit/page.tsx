@@ -16,6 +16,7 @@ import { useCurrentUser } from "@/providers/current-user-provider";
 import { useExit } from "@/components/contracts/exit/use-exit";
 import { ChargeDialog } from "@/components/contracts/exit/charge-dialog";
 import { SettlementCard } from "@/components/contracts/exit/settlement-card";
+import { ExitGuide } from "@/components/contracts/exit/exit-guide";
 import {
   EXIT_CHARGE_ROLES, EXIT_CHARGE_TYPE_LABELS, EXIT_COMPLETE_ROLES, EXIT_START_ROLES, canCompleteOn, daysBetween, type ExitChargeType,
 } from "@/lib/contract-exit";
@@ -30,11 +31,6 @@ interface ContractLite {
   seats: number | null;
   lead?: { first_name: string | null; last_name: string | null; company: string | null } | null;
   location?: { name: string } | null;
-}
-
-function Step({ n, label, state }: { n: number; label: string; state: "done" | "current" | "later" }) {
-  const cls = state === "done" ? "bg-green-100 text-green-800" : state === "current" ? "bg-blue-100 text-blue-800 border border-blue-300" : "bg-muted text-muted-foreground";
-  return <div className={`rounded-md px-3 py-1 text-xs font-medium ${cls}`}>{n} {label}</div>;
 }
 
 export default function ExitPage({ params }: { params: Promise<{ id: string }> }) {
@@ -101,7 +97,8 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
   const canComplete = (EXIT_COMPLETE_ROLES as readonly string[]).includes(role);
   const lastDayArrived = canCompleteOn(exit.last_day, new Date());
   const noticeDays = daysBetween(exit.notice_received_on, exit.last_day);
-  const stage = exit.status === "completed" ? (exit.inspection_done_at ? 3 : 2) : exit.inspection_done_at ? 3 : 2;
+  // Opened to release a deposit after the contract had already been terminated.
+  const openedAfterwards = !!exit.completed_at && new Date(exit.completed_at) < new Date(exit.started_at);
 
   const completeExit = async () => {
     setCompleting(true);
@@ -140,12 +137,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <Step n={1} label="Notice" state="done" />
-        <Step n={2} label="Inspection" state={exit.inspection_done_at ? "done" : "current"} />
-        <Step n={3} label="Settlement" state={stage === 3 ? "current" : "later"} />
-        <Step n={4} label="Approval and refund" state={(view as { settlementRecord?: { status: string } | null }).settlementRecord ? ((view as { settlementRecord?: { status: string } | null }).settlementRecord?.status === "paid" || (view as { settlementRecord?: { status: string } | null }).settlementRecord?.status === "closed" ? "done" : "current") : "later"} />
-      </div>
+      <ExitGuide view={view as never} lastDayArrived={lastDayArrived} />
 
       <Card>
         <CardHeader className="pb-2">
@@ -158,8 +150,14 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-1.5 text-sm">
-          <div className="flex justify-between"><span className="text-muted-foreground">Notice received</span><span>{formatDate(exit.notice_received_on)}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">Last day</span><span>{formatDate(exit.last_day)} ({noticeDays} days of notice)</span></div>
+          {openedAfterwards ? (
+            <div className="flex justify-between"><span className="text-muted-foreground">Terminated on</span><span>{formatDate(exit.last_day)}</span></div>
+          ) : (
+            <>
+              <div className="flex justify-between"><span className="text-muted-foreground">Notice received</span><span>{formatDate(exit.notice_received_on)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Last day</span><span>{formatDate(exit.last_day)} ({noticeDays} days of notice)</span></div>
+            </>
+          )}
           <div className="flex justify-between"><span className="text-muted-foreground">Contract ends</span><span>{contract.end_date ? formatDate(contract.end_date) : "—"}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span className="text-right">{exit.reason}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Started by</span><span>{exit.started_by_name ?? "—"}, {formatDate(exit.started_at)}</span></div>
@@ -174,7 +172,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="exit-inspection">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
             Area inspection
@@ -253,7 +251,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Cancel this exit?</DialogTitle>
-            <DialogDescription>For a customer who changes their mind. The contract stays active. Charges added so far are kept in the record.</DialogDescription>
+            <DialogDescription>For a customer who changes their mind. The contract keeps its current status. Charges added so far are kept in the record.</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5"><Label>Reason</Label><Textarea rows={2} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></div>
           <DialogFooter>
@@ -273,7 +271,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
             <DialogDescription>This is what Terminate did before, now done on the last day.</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 text-sm">
-            <div className="flex justify-between"><span className="text-muted-foreground">Contract status</span><span>Active → Terminated</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">Contract status</span><span className="capitalize">{contract.status.replace(/_/g, " ")} → Terminated</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Door access</span><span>Blocked for all members</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Seats and spaces</span><span>Released</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">WiFi vouchers</span><span>Revoked, IT emailed</span></div>

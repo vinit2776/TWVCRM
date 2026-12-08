@@ -32,6 +32,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       refund: { old: null, new: settlement.refund_amount },
       retained: { old: null, new: settlement.retained_amount },
       owed: { old: null, new: settlement.owed_amount },
+      moved_to_another_customer: { old: null, new: settlement.transfer_amount },
+      kept: { old: null, new: settlement.kept_amount },
       same_person_cleared_and_approved: { old: null, new: settlement.cleared_by === me.id },
     },
   });

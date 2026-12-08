@@ -38,7 +38,7 @@ export async function PATCH(
 
   const { data: rule } = await supabase
     .from("procurement_recurring_bill_rules")
-    .select("id, vendor_id, status")
+    .select("*")
     .eq("id", ruleId)
     .single();
   if (!rule || rule.vendor_id !== vendorId) {
@@ -54,15 +54,14 @@ export async function PATCH(
     auditChanges = { status: { old: rule.status, new: "paused" } };
   } else if (parsed.data.action === "resume") {
     if (rule.status === "active") return NextResponse.json({ error: "Rule is already active" }, { status: 422 });
-    const { data: existingActive } = await supabase
+    const { data: activeRules } = await supabase
       .from("procurement_recurring_bill_rules")
-      .select("id")
+      .select("*")
       .eq("vendor_id", vendorId)
       .eq("status", "active")
-      .neq("id", ruleId)
-      .maybeSingle();
-    if (existingActive) {
-      return NextResponse.json({ error: "This vendor already has a different active rule" }, { status: 409 });
+      .neq("id", ruleId);
+    if (activeRules?.some((r) => (r.account_id ?? null) === (rule.account_id ?? null))) {
+      return NextResponse.json({ error: rule.account_id ? "This account already has a different active rule" : "This vendor already has a different active rule" }, { status: 409 });
     }
     updatePayload = { status: "active" };
     auditChanges = { status: { old: rule.status, new: "active" } };

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canCompleteOn, computeSettlement, daysBetween, isEarlyExit, istDateOf, validateExitDates } from "../contract-exit";
+import { canCompleteOn, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf, validateExitDates } from "../contract-exit";
 
 describe("isEarlyExit", () => {
   it("is early only when the last day is before the contract end", () => {
@@ -52,32 +52,24 @@ describe("computeSettlement", () => {
   });
 });
 
-import { exitDepositAvailable, ownDepositRemaining, reservedForContract } from "../contract-exit";
+import { releasableDeposit } from "../contract-exit";
 
-const dep = (o: Partial<{ amt: number | null; status: string | null; paid: number | null; refunded: number | null; pool: number | null }> = {}) => ({
-  security_deposit_amount: o.amt ?? 0,
-  deposit_payment_status: o.status ?? "paid",
-  deposit_payment_amount: o.paid ?? null,
-  deposit_refunded_amount: o.refunded ?? null,
-  deposit_pool_applied_amount: o.pool ?? null,
+describe("releasableDeposit", () => {
+  it("releases the pool less what other contracts require", () => {
+    expect(releasableDeposit(52000, 0)).toBe(52000);
+    expect(releasableDeposit(80000, 50000)).toBe(30000);
+    expect(releasableDeposit(50000, 66000)).toBe(0);
+  });
 });
 
-describe("pooled deposit protection", () => {
-  it("counts only a paid deposit, less what was already refunded", () => {
-    expect(ownDepositRemaining(dep({ amt: 50000 }))).toBe(50000);
-    expect(ownDepositRemaining(dep({ amt: 50000, status: "pending" }))).toBe(0);
-    expect(ownDepositRemaining(dep({ amt: 50000, paid: 40000, refunded: 10000 }))).toBe(30000);
+describe("exitStartKind", () => {
+  it("takes notice on contracts still to be closed, expired ones included", () => {
+    for (const s of ["active", "renewal_in_progress", "expired"]) expect(exitStartKind(s)).toBe("notice");
   });
-  it("reserves what another live contract still needs from the pool", () => {
-    expect(reservedForContract(dep({ amt: 50000 }))).toBe(0); // paid its own
-    expect(reservedForContract(dep({ amt: 50000, status: "pending" }))).toBe(50000);
-    expect(reservedForContract(dep({ amt: 50000, status: "pending", pool: 20000 }))).toBe(50000);
-    expect(reservedForContract(dep({ amt: 0, status: "not_required", pool: 20000 }))).toBe(20000);
+  it("only releases the deposit on a terminated contract", () => {
+    expect(exitStartKind("terminated")).toBe("release");
   });
-  it("never lets an exit settle more than the contract holds or the pool leaves free", () => {
-    expect(exitDepositAvailable(100000, 50000, 0)).toBe(50000); // two paid deposits: only its own
-    expect(exitDepositAvailable(50000, 50000, 50000)).toBe(0);  // other contract relies on it all
-    expect(exitDepositAvailable(80000, 50000, 50000)).toBe(30000);
-    expect(exitDepositAvailable(0, 50000, 0)).toBe(0);
+  it("offers nothing before activation or after renewal", () => {
+    for (const s of ["draft", "sent", "viewed", "accepted", "rejected", "renewed"]) expect(exitStartKind(s)).toBeNull();
   });
 });
