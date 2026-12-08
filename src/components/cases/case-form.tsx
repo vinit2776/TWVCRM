@@ -506,7 +506,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="escalation-on">Raise the fee on renewal</Label>
+                <Label htmlFor="escalation-on">Escalation on renewal</Label>
                 <Switch
                   id="escalation-on"
                   checked={escalationOn}
