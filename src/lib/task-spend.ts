@@ -181,7 +181,7 @@ export function spendShareMessage(input: {
   return `${input.issueNumber} ${input.title}\n₹${input.amount.toLocaleString("en-IN")} (${input.prNumber}) — ${input.nextStep}\n${input.url}`;
 }
 
-/** Error codes meaning migration 00776 has not been applied yet. */
+/** Error codes meaning migration 00787 has not been applied yet. */
 export function isSpendSchemaMissing(error: { code?: string } | null | undefined): boolean {
   return !!error?.code && ["42P01", "42703", "PGRST200", "PGRST204", "PGRST205"].includes(error.code);
 }

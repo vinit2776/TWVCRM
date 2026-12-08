@@ -1,6 +1,6 @@
 # Spend on tasks and work orders
 
-Status: **stage 1 built** (migration `00776_task_spend.sql`); stages 2 to 4 not built.
+Status: **stage 1 built** (migration `00787_task_spend.sql`); stages 2 to 4 not built.
 Example case: FA-2026-00023 (painting, resolved, no vendor, amount, approval or payment recorded).
 
 ## 1. Requirement

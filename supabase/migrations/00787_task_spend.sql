@@ -1,5 +1,5 @@
 -- ============================================================
--- 00776: Spend on tasks / work orders (stage 1)
+-- 00787: Spend on tasks / work orders (stage 1)
 --
 -- A spend raised from a ticket is a material request that remembers its
 -- ticket. No new table: purchase_requests already carries the approval,
