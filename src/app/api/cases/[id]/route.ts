@@ -37,7 +37,7 @@ export async function GET(
       supabase
         .from("cases")
         .select(
-          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, billing_method, billing_mode), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
+          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, email_domain, billing_method, billing_mode), billing_profile:aggregator_billing_profiles!cases_billing_profile_id_fkey(invoice_email), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
         )
         .eq("id", id)
         .single(),

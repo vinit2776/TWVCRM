@@ -23,7 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, Mail, X, ChevronDown, ChevronUp, Receipt } from "lucide-react";
+import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, X, ChevronDown, ChevronUp, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -37,6 +37,9 @@ import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS } from "@/
 import { InvoiceTypeBadge } from "@/components/billing/invoice-type-badge";
 import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 
+import { RecipientEmailField } from "@/components/cases/recipient-email-field";
+import { recipientEmail } from "@/lib/vo-recipient-email";
+
 interface CaseBillingTabProps {
   caseId: string;
 }
@@ -49,7 +52,9 @@ interface CaseBillingInfo {
   client_name: string | null;
   client_company_name: string | null;
   client_email: string | null;
-  aggregator: { billing_method?: string; billing_mode?: "proforma_first" | "gst_direct"; name?: string; company_name?: string; primary_email?: string | null } | null;
+  aggregator: { billing_method?: string; billing_mode?: "proforma_first" | "gst_direct"; name?: string; company_name?: string; primary_email?: string | null; email_domain?: string | null } | null;
+  aggregator_contact?: { email?: string | null } | null;
+  billing_profile?: { invoice_email?: string | null } | null;
 }
 
 interface CaseStatement {
@@ -232,7 +237,8 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
   const resolvedBillingMode: "proforma_first" | "gst_direct" = caseInfo ? caseBillingOf(caseInfo).invoiceType : "proforma_first";
 
   const billToAggregator = caseInfo?.case_source === "aggregator" && caseInfo.bill_to === "aggregator";
-  const primaryEmail = billToAggregator ? caseInfo?.aggregator?.primary_email ?? null : caseInfo?.client_email ?? null;
+  const recipient = caseInfo ? recipientEmail(caseInfo) : null;
+  const primaryEmail = recipient?.email ?? null;
   const primaryName = billToAggregator
     ? caseInfo?.aggregator?.company_name || caseInfo?.aggregator?.name || ""
     : caseInfo?.client_company_name || caseInfo?.client_name || "";
@@ -1099,20 +1105,21 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">To (primary — cannot be removed)</p>
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
-                <Mail className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                <div className="text-sm min-w-0">
-                  {primaryEmail ? (
-                    <>
-                      <span className="font-medium">{primaryName}</span>
-                      <span className="text-muted-foreground ml-1.5 truncate">&lt;{primaryEmail}&gt;</span>
-                    </>
-                  ) : (
-                    <span className="text-amber-600 text-xs">No email on file — invoice will be created but not emailed</span>
-                  )}
-                </div>
-              </div>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">To</p>
+              {caseInfo && recipient && (
+                <RecipientEmailField
+                  recipient={recipient}
+                  name={primaryName}
+                  caseId={caseId}
+                  aggregatorId={caseInfo.aggregator_id}
+                  onSaved={(email) => setCaseInfo((prev) => {
+                    if (!prev) return prev;
+                    return recipient.saveTo === "aggregator" && prev.aggregator
+                      ? { ...prev, aggregator: { ...prev.aggregator, primary_email: email } }
+                      : { ...prev, client_email: email };
+                  })}
+                />
+              )}
             </div>
 
             <div className="space-y-2">
