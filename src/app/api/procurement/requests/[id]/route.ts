@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { z } from "zod";
+import { requestAccountFields, resolveRequestAccount } from "@/lib/procurement/request-account";
+import { loadAccount } from "@/lib/procurement/billing-accounts-server";
 import { PROCUREMENT_APPROVAL_THRESHOLDS, PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
 import { computeOrderedQtyMap } from "@/lib/procurement/pr-status";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
@@ -97,6 +99,7 @@ const editPrSchema = z.object({
   advance_amount: z.number().min(0).optional().nullable(),
   advance_payment_mode: z.enum(["neft", "rtgs", "imps", "bank_transfer", "cheque", "cash"]).optional().nullable(),
   advance_notes: z.string().optional().nullable(),
+  ...requestAccountFields,
 }).refine((data) => data.tolerance_requested_percent === 0 || !!data.tolerance_reason, {
   message: "Say why the final invoice may differ from the estimate",
   path: ["tolerance_reason"],
@@ -190,7 +193,10 @@ export async function GET(
 
   await logView(supabase, { entityType: "purchase_request", entityId: id, performedBy: dbUser.id });
 
-  return NextResponse.json({ data, approval_threshold: approvalThreshold });
+  // Looked up separately so the request still loads before the column exists.
+  const billingAccount = data.billing_account_id ? await loadAccount(supabase, data.billing_account_id) : null;
+
+  return NextResponse.json({ data: { ...data, billing_account: billingAccount }, approval_threshold: approvalThreshold });
 }
 
 export async function PATCH(
@@ -749,7 +755,7 @@ export async function PUT(
     return NextResponse.json({ error: msg || "Invalid request data" }, { status: 400 });
   }
 
-  const { items, ...prData } = parsed.data;
+  const { items, billing_account_id, new_billing_account, ...prData } = parsed.data;
 
   // One line per asset — the same asset on two lines would double-count it.
   if (prData.department === "amc") {
@@ -899,6 +905,15 @@ export async function PUT(
   for (const field of AMC_FIELDS) {
     const value = prData[field];
     updatePayload[field] = isAmc && value !== undefined && value !== "" ? value : null;
+  }
+
+  if (newDepartment !== "amc" && newDepartment !== "reimbursement") {
+    const account = await resolveRequestAccount(dbUser, { billing_account_id, new_billing_account });
+    if ("error" in account) return NextResponse.json({ error: account.error }, { status: account.status });
+    // Written when chosen, or to clear an earlier choice; never touched before the column exists.
+    if (account.accountId || pr.billing_account_id) updatePayload.billing_account_id = account.accountId;
+  } else if (pr.billing_account_id) {
+    updatePayload.billing_account_id = null;
   }
 
   const { data: updated, error: updateError } = await supabase

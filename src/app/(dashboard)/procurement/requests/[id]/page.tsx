@@ -853,6 +853,12 @@ export default function PurchaseRequestDetailPage() {
                 </span>
               </div>
             )}
+            {pr.billing_account && (
+              <div className="text-sm">
+                <span className="text-muted-foreground">Account: </span>
+                {pr.billing_account.account_number} · {pr.billing_account.label}
+              </div>
+            )}
             {pr.notes && (
               <div className="flex items-start gap-2.5">
                 <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />

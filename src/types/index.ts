@@ -2613,6 +2613,8 @@ export interface PurchaseRequestItem {
 }
 
 export interface PurchaseRequest {
+  billing_account_id?: string | null;
+  billing_account?: VendorBillingAccount | null;
   id: string;
   pr_number: string;
   company_id: string;
