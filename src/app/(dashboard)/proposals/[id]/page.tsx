@@ -92,6 +92,8 @@ function parseCcList(raw: string): string[] {
   return Array.from(new Set(raw.split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean)));
 }
 
+const todayIst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+
 export default function ProposalDetailPage({
   params,
 }: {
@@ -141,7 +143,7 @@ export default function ProposalDetailPage({
   const [manualPayNotes, setManualPayNotes] = useState("");
   const [manualPayFile, setManualPayFile] = useState<File | null>(null);
   const [manualPaySubmitting, setManualPaySubmitting] = useState(false);
-  const [manualPayShortfallApproved, setManualPayShortfallApproved] = useState(false);
+  const [manualPayDate, setManualPayDate] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Manual recording of the monthly / pro-rata first invoice. Separate state
@@ -155,7 +157,7 @@ export default function ProposalDetailPage({
   const [monthlyPayNotes, setMonthlyPayNotes] = useState("");
   const [monthlyPayFile, setMonthlyPayFile] = useState<File | null>(null);
   const [monthlyPaySubmitting, setMonthlyPaySubmitting] = useState(false);
-  const [monthlyPayShortfallApproved, setMonthlyPayShortfallApproved] = useState(false);
+  const [monthlyPayDate, setMonthlyPayDate] = useState("");
   const monthlyPayFileInputRef = useRef<HTMLInputElement>(null);
 
   // Apply deposit credit dialog (admin/manager — deposit held from a prior contract)
@@ -367,7 +369,7 @@ export default function ProposalDetailPage({
     setManualPayMedium("");
     setManualPayNotes("");
     setManualPayFile(null);
-    setManualPayShortfallApproved(false);
+    setManualPayDate(todayIst());
     setManualPayDialogOpen(true);
   };
 
@@ -740,18 +742,6 @@ export default function ProposalDetailPage({
       toast.error("Add an internal note (at least 10 characters) so accounts can book this correctly");
       return;
     }
-    const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
-    if (expectedAmt > 0 && amt < expectedAmt) {
-      const shortfallPct = (expectedAmt - amt) / expectedAmt;
-      if (shortfallPct > 0.10) {
-        toast.error(`Amount is more than 10% below the expected deposit. Minimum acceptable: ₹${Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}`);
-        return;
-      }
-      if (!manualPayShortfallApproved) {
-        toast.error("Please check the shortfall approval box before submitting.");
-        return;
-      }
-    }
     setManualPaySubmitting(true);
     try {
       const fd = new FormData();
@@ -760,7 +750,7 @@ export default function ProposalDetailPage({
       if (manualPayMedium) fd.append("payment_medium", manualPayMedium);
       if (manualPayNotes.trim()) fd.append("notes", manualPayNotes.trim());
       if (manualPayFile) fd.append("payment_proof", manualPayFile);
-      if (manualPayShortfallApproved) fd.append("shortfall_approved", "true");
+      fd.append("payment_date", manualPayDate);
 
       const res = await fetch(`/api/proposals/${id}/deposit-payment`, {
         method: "POST",
@@ -768,7 +758,11 @@ export default function ProposalDetailPage({
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success("Deposit payment recorded. Confirmation email sent to customer.");
+        toast.success(
+          json.data && !json.data.complete
+            ? `Receipt recorded. ₹${Number(json.data.balance).toLocaleString("en-IN")} stays due.`
+            : "Deposit payment recorded. Confirmation email sent to customer."
+        );
         setManualPayDialogOpen(false);
         fetchProposal();
       } else {
@@ -791,18 +785,6 @@ export default function ProposalDetailPage({
       toast.error("Add an internal note of at least 10 characters.");
       return;
     }
-    const expected = Number(proposal?.total_amount || 0);
-    if (expected > 0 && amt < expected) {
-      const shortfall = (expected - amt) / expected;
-      if (shortfall > 0.10) {
-        toast.error("Amount is more than 10% below the expected total. Cannot record.");
-        return;
-      }
-      if (!monthlyPayShortfallApproved) {
-        toast.error("Please check the shortfall approval box before submitting.");
-        return;
-      }
-    }
     setMonthlyPaySubmitting(true);
     try {
       const fd = new FormData();
@@ -811,15 +793,17 @@ export default function ProposalDetailPage({
       if (monthlyPayMedium) fd.append("payment_medium", monthlyPayMedium);
       if (monthlyPayNotes.trim()) fd.append("notes", monthlyPayNotes.trim());
       if (monthlyPayFile) fd.append("payment_proof", monthlyPayFile);
-      if (monthlyPayShortfallApproved) fd.append("shortfall_approved", "true");
+      fd.append("payment_date", monthlyPayDate);
 
       const res = await fetch(`/api/proposals/${id}/payment`, { method: "POST", body: fd });
       const json = await res.json();
       if (res.ok) {
         toast.success(
-          json.deposit_settled
-            ? "Payment recorded. The linked contract can now be activated."
-            : "Payment recorded. The security deposit is still outstanding."
+          !json.complete
+            ? `Receipt recorded. ₹${Number(json.balance).toLocaleString("en-IN")} stays due.`
+            : json.deposit_settled
+              ? "Payment recorded. The linked contract can now be activated."
+              : "Payment recorded. The security deposit is still outstanding."
         );
         setMonthlyPayDialogOpen(false);
         setMonthlyPayAmount("");
@@ -827,7 +811,6 @@ export default function ProposalDetailPage({
         setMonthlyPayMedium("");
         setMonthlyPayNotes("");
         setMonthlyPayFile(null);
-        setMonthlyPayShortfallApproved(false);
         fetchProposal();
       } else {
         toast.error(json.error || "Failed to record payment");
@@ -1876,6 +1859,12 @@ export default function ProposalDetailPage({
                     </>
                   )}
 
+                  {proposal.payment_status !== "paid" && !!proposal.first_payment?.received && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                      ₹{proposal.first_payment.received.toLocaleString("en-IN")} received · ₹{proposal.first_payment.balance.toLocaleString("en-IN")} still due
+                    </p>
+                  )}
+
                   {/* Manual record — for payments that never touch the Razorpay
                       link (NEFT, cheque, cash). Without this the only way past
                       the contract activation gate is the admin override. */}
@@ -1886,7 +1875,8 @@ export default function ProposalDetailPage({
                         variant="outline"
                         className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
                         onClick={() => {
-                          setMonthlyPayAmount(String(proposal.total_amount ?? ""));
+                          setMonthlyPayAmount(String(proposal.first_payment?.balance ?? proposal.total_amount ?? ""));
+                          setMonthlyPayDate(todayIst());
                           setMonthlyPayDialogOpen(true);
                         }}
                       >
@@ -2480,57 +2470,34 @@ export default function ProposalDetailPage({
             {(() => {
               const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
               const enteredAmt = parseFloat(manualPayAmount) || 0;
-              const shortfall = expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt
-                ? (expectedAmt - enteredAmt) / expectedAmt
-                : 0;
-              const canApproveShortfall = ["admin", "manager"].includes(currentUser?.role || "");
               return (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mp-amount">Amount Received (₹) <span className="text-destructive">*</span></Label>
-                    <Input
-                      id="mp-amount"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={manualPayAmount}
-                      onChange={(e) => { setManualPayAmount(e.target.value); setManualPayShortfallApproved(false); }}
-                      placeholder="e.g. 22000"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Expected deposit: ₹{expectedAmt.toLocaleString("en-IN")}
+                <div className="space-y-1.5">
+                  <Label htmlFor="mp-amount">Amount Received (₹) <span className="text-destructive">*</span></Label>
+                  <Input
+                    id="mp-amount"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={manualPayAmount}
+                    onChange={(e) => setManualPayAmount(e.target.value)}
+                    placeholder="e.g. 22000"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Expected deposit: ₹{expectedAmt.toLocaleString("en-IN")}
+                  </p>
+                  {enteredAmt > 0 && enteredAmt < expectedAmt && (
+                    <p className="text-xs text-amber-800">
+                      Part receipt: ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")} will stay due.
                     </p>
-                  </div>
-
-                  {shortfall > 0.10 && (
-                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                      ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> below the expected deposit (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). Minimum acceptable is ₹{Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}. Cannot record.
-                    </div>
                   )}
-
-                  {shortfall > 0 && shortfall <= 0.10 && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 space-y-2">
-                      <p className="text-xs text-amber-800">
-                        ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> less than expected (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). {canApproveShortfall ? "Check the box below to approve this shortfall." : "Only a manager or admin can approve a shortfall."}
-                      </p>
-                      {canApproveShortfall && (
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={manualPayShortfallApproved}
-                            onChange={(e) => setManualPayShortfallApproved(e.target.checked)}
-                            className="h-4 w-4 rounded border-amber-400 accent-amber-600"
-                          />
-                          <span className="text-xs font-medium text-amber-900">
-                            I approve accepting ₹{enteredAmt.toLocaleString("en-IN")} as full settlement of the security deposit
-                          </span>
-                        </label>
-                      )}
-                    </div>
-                  )}
-                </>
+                </div>
               );
             })()}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="mp-date">Date received in bank</Label>
+                <Input id="mp-date" type="date" max={todayIst()} value={manualPayDate} onChange={(e) => setManualPayDate(e.target.value)} />
+              </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -2628,20 +2595,11 @@ export default function ProposalDetailPage({
               </Button>
               <Button
                 onClick={handleManualPaySubmit}
-                disabled={manualPaySubmitting || manualPayNotes.trim().length < 10 || (() => {
-                  const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
-                  const enteredAmt = parseFloat(manualPayAmount) || 0;
-                  if (expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt) {
-                    const shortfall = (expectedAmt - enteredAmt) / expectedAmt;
-                    if (shortfall > 0.10) return true;
-                    if (shortfall > 0 && !manualPayShortfallApproved) return true;
-                  }
-                  return false;
-                })()}
+                disabled={manualPaySubmitting || manualPayNotes.trim().length < 10}
                 className="bg-amber-600 hover:bg-amber-700 text-white"
               >
                 {manualPaySubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {manualPaySubmitting ? "Saving…" : "Mark as Paid & Notify Customer"}
+                {manualPaySubmitting ? "Saving…" : "Record Receipt & Notify Customer"}
               </Button>
             </div>
           </div>
@@ -2672,70 +2630,39 @@ export default function ProposalDetailPage({
 
           <div className="space-y-4">
             {(() => {
-              const expectedAmt = Number(proposal.total_amount || 0);
+              const expectedAmt = proposal.first_payment?.expected ?? Number(proposal.total_amount || 0);
+              const dueAmt = proposal.first_payment?.balance ?? expectedAmt;
               const enteredAmt = parseFloat(monthlyPayAmount) || 0;
-              const shortfall =
-                expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt
-                  ? (expectedAmt - enteredAmt) / expectedAmt
-                  : 0;
-              const canApproveShortfall = ["admin", "manager"].includes(currentUser?.role || "");
               return (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mrp-amount">
-                      Amount Received (₹) <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      id="mrp-amount"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={monthlyPayAmount}
-                      onChange={(e) => {
-                        setMonthlyPayAmount(e.target.value);
-                        setMonthlyPayShortfallApproved(false);
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Expected: ₹{expectedAmt.toLocaleString("en-IN")}
+                <div className="space-y-1.5">
+                  <Label htmlFor="mrp-amount">
+                    Amount Received (₹) <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="mrp-amount"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={monthlyPayAmount}
+                    onChange={(e) => setMonthlyPayAmount(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Expected: ₹{expectedAmt.toLocaleString("en-IN")}
+                    {dueAmt < expectedAmt ? ` · still due ₹${dueAmt.toLocaleString("en-IN")}` : ""}
+                  </p>
+                  {enteredAmt > 0 && enteredAmt < dueAmt && (
+                    <p className="text-xs text-amber-800">
+                      Part receipt: ₹{(dueAmt - enteredAmt).toLocaleString("en-IN")} will stay due.
                     </p>
-                  </div>
-
-                  {shortfall > 0.10 && (
-                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                      ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> below the expected
-                      total (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). Minimum
-                      acceptable is ₹{Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}. Cannot record.
-                    </div>
                   )}
-
-                  {shortfall > 0 && shortfall <= 0.10 && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 space-y-2">
-                      <p className="text-xs text-amber-800">
-                        ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> less than expected
-                        (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}).{" "}
-                        {canApproveShortfall
-                          ? "Check the box below to approve this shortfall."
-                          : "Only a manager or admin can approve a shortfall."}
-                      </p>
-                      {canApproveShortfall && (
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={monthlyPayShortfallApproved}
-                            onChange={(e) => setMonthlyPayShortfallApproved(e.target.checked)}
-                            className="h-4 w-4 rounded border-amber-400 accent-amber-600"
-                          />
-                          <span className="text-xs font-medium text-amber-900">
-                            I approve accepting ₹{enteredAmt.toLocaleString("en-IN")} as full settlement
-                          </span>
-                        </label>
-                      )}
-                    </div>
-                  )}
-                </>
+                </div>
               );
             })()}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="mrp-date">Date received in bank</Label>
+                <Input id="mrp-date" type="date" max={todayIst()} value={monthlyPayDate} onChange={(e) => setMonthlyPayDate(e.target.value)} />
+              </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -2845,23 +2772,10 @@ export default function ProposalDetailPage({
               </Button>
               <Button
                 onClick={handleMonthlyPaySubmit}
-                disabled={
-                  monthlyPaySubmitting ||
-                  monthlyPayNotes.trim().length < 10 ||
-                  (() => {
-                    const expectedAmt = Number(proposal.total_amount || 0);
-                    const enteredAmt = parseFloat(monthlyPayAmount) || 0;
-                    if (expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt) {
-                      const shortfall = (expectedAmt - enteredAmt) / expectedAmt;
-                      if (shortfall > 0.10) return true;
-                      if (shortfall > 0 && !monthlyPayShortfallApproved) return true;
-                    }
-                    return false;
-                  })()
-                }
+                disabled={monthlyPaySubmitting || monthlyPayNotes.trim().length < 10}
               >
                 {monthlyPaySubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {monthlyPaySubmitting ? "Saving…" : "Mark as Paid"}
+                {monthlyPaySubmitting ? "Saving…" : "Record Receipt"}
               </Button>
             </div>
           </div>
