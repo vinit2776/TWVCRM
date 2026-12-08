@@ -1,4 +1,4 @@
--- 00772_payment_receipts_any_amount.sql
+-- 00774_payment_receipts_any_amount.sql
 -- A payment receipt can be for any amount. Before this, a deposit or first
 -- payment more than 10% short was refused, and one within 10% had to be
 -- "approved as a shortfall", which marked the whole obligation paid and dropped
