@@ -216,7 +216,7 @@ export async function POST(
     rate: caseData.rate,
     tenureMonths: caseData.tenure_months || Number(previousVariables?.tenure_months) || 12,
     startDate: caseData.start_date || (previousVariables?.start_date as string | undefined) || new Date().toISOString(),
-    securityDeposit: caseData.security_deposit || 0,
+    securityDeposit: caseData.security_deposit ?? (Number(previousVariables?.security_deposit) || 0),
     renewalEscalationPercentage: caseData.renewal_escalation_percentage ?? 0,
   });
   const variables = carryOverLeaveLicenseVariables(freshVariables, previousVariables);
