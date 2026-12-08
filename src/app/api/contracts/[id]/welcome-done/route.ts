@@ -16,7 +16,7 @@ async function authorise(roles: string[]) {
   if (!dbUser || !roles.includes(dbUser.role)) {
     return { error: NextResponse.json({ error: "You don't have permission to do this." }, { status: 403 }) } as const;
   }
-  return { supabase, dbUser } as const;
+  return { supabase, dbUser, authUserId: user.id } as const;
 }
 
 /**
@@ -30,7 +30,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const { id } = await params;
   const auth = await authorise(MARK_ROLES);
   if ("error" in auth) return auth.error;
-  const { supabase, dbUser } = auth;
+  const { supabase, dbUser, authUserId } = auth;
 
   const { data: contract } = await supabase
     .from("contracts")
@@ -47,7 +47,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   }
 
   const now = new Date().toISOString();
-  const { error } = await supabase
+  const { error } = await createAdminClient(authUserId)
     .from("contracts")
     .update({ welcome_done_at: now, welcome_done_by: dbUser.id })
     .eq("id", id);
@@ -69,9 +69,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   const { id } = await params;
   const auth = await authorise(UNDO_ROLES);
   if ("error" in auth) return auth.error;
-  const { supabase, dbUser } = auth;
+  const { supabase, dbUser, authUserId } = auth;
 
-  const { error } = await supabase
+  const { error } = await createAdminClient(authUserId)
     .from("contracts")
     .update({ welcome_done_at: null, welcome_done_by: null })
     .eq("id", id);

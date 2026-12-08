@@ -94,7 +94,7 @@ export async function POST(
 
   const linkData = await rzpRes.json();
 
-  await supabase
+  await createAdminClient(user.id)
     .from("proposals")
     .update({
       razorpay_payment_link_id: linkData.id,

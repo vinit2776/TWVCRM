@@ -97,7 +97,7 @@ export async function POST(
   const hasDeposit = depositAmount > 0 && proposal.deposit_payment_status === "pending" && !depositInParts;
 
   // ── 1. Mark proposal accepted ─────────────────────────────────────────────
-  await supabase.from("proposals").update({
+  await createAdminClient(user.id).from("proposals").update({
     status: "accepted",
     accepted_at: new Date().toISOString(),
   }).eq("id", id);
@@ -155,7 +155,7 @@ export async function POST(
           const linkData = await rzpRes.json();
           depositLinkUrl = linkData.short_url;
           depositLinkId = linkData.id;
-          await supabase.from("proposals").update({
+          await createAdminClient(user.id).from("proposals").update({
             deposit_razorpay_link_id: depositLinkId,
             deposit_razorpay_link_url: depositLinkUrl,
           }).eq("id", id);

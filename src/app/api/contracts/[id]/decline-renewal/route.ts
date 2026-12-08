@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { AUTO_RENEW_STOP_REASONS } from "@/lib/auto-renewal";
@@ -68,7 +68,7 @@ export async function POST(
 
   const now = new Date().toISOString();
 
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({
       renewal_declined: true,

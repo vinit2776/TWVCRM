@@ -141,7 +141,7 @@ export async function POST(
 
   const autoAccept = AUTO_ACCEPT_FROM.includes(contract.status);
   const now = new Date().toISOString();
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({
       signed_document_id: docRecord.id,

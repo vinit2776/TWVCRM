@@ -85,7 +85,7 @@ export async function POST(
   const newEndDateStr = newEndDate.toISOString().slice(0, 10);
   const newDaysExtended = daysExtended + days;
 
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({ end_date: newEndDateStr, days_extended: newDaysExtended })
     .eq("id", id)

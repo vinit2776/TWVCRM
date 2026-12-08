@@ -235,7 +235,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: CYCLE_FIXED_LINES_ERROR }, { status: 400 });
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("contracts")
     .insert({
       lead_id: d.lead_id,
