@@ -1,7 +1,9 @@
 import { leadStaleState, latestInstant, NON_EVENT_SUBJECTS } from "@/lib/lead-stale";
 import { isLastContactActivity } from "@/lib/lead-last-contact";
+import { enquiryTextMatches, ENQUIRY_SEARCH_MIN_CHARS, type EnquirySearchPayload } from "@/lib/enquiry-text-search";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { pinState, type PinState } from "@/lib/pin-age";
 import { normalizePhoneFields, normalizeStoredPhone } from "@/lib/phone";
 import { phoneMatchClauses } from "@/lib/phone-search";
 import { createLeadSchema } from "@/lib/validations";
@@ -58,6 +60,12 @@ export async function GET(request: NextRequest) {
   let searchOr = "";
   if (search && !search.startsWith("#")) {
     searchOr = `first_name.ilike.%${search}%,last_name.ilike.%${search}%,email.ilike.%${search}%,phone.ilike.%${search}%,mobile.ilike.%${search}%,company.ilike.%${search}%`;
+    // A full name ("Priya Kumar") spans the two name columns, so match first word against the first
+    // name and the rest against the last name as well.
+    const words = search.trim().replace(/[,()]/g, " ").split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      searchOr += `,and(first_name.ilike.%${words[0]}%,last_name.ilike.%${words.slice(1).join(" ")}%)`;
+    }
     const phoneClauses = phoneMatchClauses(search, ["phone", "mobile"]);
     if (phoneClauses.length) searchOr += `,${phoneClauses.join(",")}`;
     const refMatch = search.trim().match(/^(?:twv-)?e-?(\d+)$/i);
@@ -72,13 +80,28 @@ export async function GET(request: NextRequest) {
       const leadId = (refRows?.[0] as { lead_id: string } | undefined)?.lead_id;
       if (leadId) searchOr += `,id.eq.${leadId}`;
     }
+    // What the customer wrote in an enquiry (form text, WhatsApp messages, the area they asked for).
+    // Enquiries are few, so they are read and matched here instead of querying inside the JSON.
+    if (search.trim().length >= ENQUIRY_SEARCH_MIN_CHARS) {
+      const { data: enquiryRows } = await supabase
+        .from("lead_enquiries")
+        .select("lead_id, payload")
+        .not("lead_id", "is", null)
+        .order("received_at", { ascending: false })
+        .limit(1000);
+      const textIds = new Set<string>();
+      for (const r of (enquiryRows ?? []) as { lead_id: string; payload: EnquirySearchPayload | null }[]) {
+        if (/^[0-9a-f-]{36}$/i.test(r.lead_id) && enquiryTextMatches(r.payload, search)) textIds.add(r.lead_id);
+      }
+      if (textIds.size > 0) searchOr += `,id.in.(${[...textIds].slice(0, 100).join(",")})`;
+    }
   }
 
   const offset = (page - 1) * limit;
   const today = new Date().toISOString().slice(0, 10);
 
   const LEAD_SELECT =
-    "*, assigned_user:users!leads_assigned_to_fkey(*), location:locations!leads_location_id_fkey(id, name, code), _pending_followups:activities!activities_lead_id_fkey(id, follow_up_date, is_follow_up_done, follow_up_notes, subject, type)";
+    "*, assigned_user:users!leads_assigned_to_fkey(*), location:locations!leads_location_id_fkey(id, name, code), flagger:users!leads_flagged_by_fkey(full_name), _pending_followups:activities!activities_lead_id_fkey(id, follow_up_date, is_follow_up_done, follow_up_notes, subject, type)";
 
   type Followup = {
     id: string;
@@ -124,8 +147,10 @@ export async function GET(request: NextRequest) {
     created_at: string;
     archived_at?: string | null;
     pinned_at?: string | null;
+    pinned_by?: string | null;
+    _pin?: (PinState & { pinnedBy: string | null }) | null;
     _stale?: unknown;
-    _last_contact?: { subject: string; at: string; note: string | null } | null;
+    _last_contact?: { subject: string; at: string; note: string | null; by?: string | null } | null;
     _enquiry?: EnquiryGlance | null;
     _pending_followups?: Followup[];
     _followup?: {
@@ -357,37 +382,65 @@ export async function GET(request: NextRequest) {
     // How long each lead has been quiet, with the same rule the daily archive job uses.
     const { data: activityRows } = await supabase
       .from("activities")
-      .select("lead_id, created_at, subject, type, description")
+      .select("lead_id, created_at, subject, type, description, created_by")
       .in("lead_id", leadIds)
       .order("created_at", { ascending: false })
       .limit(3000);
     const lastActivity = new Map<string, string>();
     // The last time someone actually spoke to or met them, for the "Last:" line on the row.
-    const lastContact = new Map<string, { subject: string; at: string; note: string | null }>();
+    const lastContact = new Map<string, { subject: string; at: string; note: string | null; by?: string | null }>();
+    const lastContactBy = new Map<string, string>();
     for (const a of (activityRows || []) as {
       lead_id: string;
       created_at: string;
       subject: string | null;
       type: string;
       description: string | null;
+      created_by: string | null;
     }[]) {
       if ((NON_EVENT_SUBJECTS as readonly string[]).includes(a.subject ?? "")) continue;
       if (!lastActivity.has(a.lead_id)) lastActivity.set(a.lead_id, a.created_at);
       if (!lastContact.has(a.lead_id) && isLastContactActivity(a)) {
         lastContact.set(a.lead_id, { subject: a.subject || a.type, at: a.created_at, note: a.description?.trim() || null });
+        if (a.created_by) lastContactBy.set(a.lead_id, a.created_by);
       }
     }
+    // Who logged that last contact, for the Leads sheet's "Last action" column.
+    const byIds = [...new Set(lastContactBy.values())];
+    const byNames = new Map<string, string>();
+    if (byIds.length > 0) {
+      const { data: people } = await supabase.from("users").select("id, full_name").in("id", byIds);
+      for (const p of (people ?? []) as { id: string; full_name: string }[]) byNames.set(p.id, p.full_name);
+    }
     for (const l of leads) {
-      l._last_contact = lastContact.get(l.id) ?? null;
+      const contact = lastContact.get(l.id);
+      l._last_contact = contact ? { ...contact, by: byNames.get(lastContactBy.get(l.id) ?? "") ?? null } : null;
       const stale = leadStaleState({
         status: l.status,
         archivedAt: l.archived_at,
-        pinnedAt: l.pinned_at,
+        // A parked lead is waiting on purpose, like a pinned one, so it never reads as going quiet.
+        pinnedAt: l.pinned_at ?? (l as { parked_at?: string | null }).parked_at,
         lastEventAt:
           latestInstant([l.created_at, lastActivity.get(l.id), l._enquiry?.received_at]) ?? l.created_at,
         hasFutureFollowUp: !!(l._followup?.upcoming || l._followup?.due_today),
       });
       if (stale.state !== "active") l._stale = stale;
+    }
+
+    // How long a pin has stood and whether it has gone quiet; admin and manager also see who pinned it.
+    const pinned = leads.filter((l) => l.pinned_at);
+    if (pinned.length > 0) {
+      const { data: meRow } = await supabase.from("users").select("role").eq("auth_id", user.id).single();
+      const seesWho = meRow?.role === "admin" || meRow?.role === "manager";
+      const pinnerIds = [...new Set(pinned.map((l) => l.pinned_by).filter((x): x is string => !!x))];
+      const names = new Map<string, string>();
+      if (seesWho && pinnerIds.length > 0) {
+        const { data: people } = await supabase.from("users").select("id, full_name").in("id", pinnerIds);
+        for (const p of (people ?? []) as { id: string; full_name: string }[]) names.set(p.id, p.full_name);
+      }
+      for (const l of pinned) {
+        l._pin = { ...pinState(l.pinned_at as string, lastActivity.get(l.id)), pinnedBy: seesWho && l.pinned_by ? (names.get(l.pinned_by) ?? null) : null };
+      }
     }
   }
 

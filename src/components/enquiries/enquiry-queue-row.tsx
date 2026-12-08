@@ -1,6 +1,8 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useLeadsHomeV2 } from "@/hooks/use-leads-home-v2";
+import { checkPanelHref } from "@/lib/enquiry-panel";
 import { Check, UserCheck, X, RefreshCw, Ban, Phone } from "lucide-react";
 import {
   DropdownMenu,
@@ -66,6 +68,8 @@ interface Props {
 
 export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
   const router = useRouter();
+  const pathname = usePathname();
+  const panelOn = useLeadsHomeV2();
   const { claim, unclaim, resolve, markNotALead } = useEnquiryNotifications();
 
   const u = urgency(item);
@@ -83,7 +87,7 @@ export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
 
   function goToLead() {
     onNavigate?.();
-    router.push(`/leads/${item.leadId}`);
+    router.push(panelOn ? `/leads/${item.leadId}/activity` : `/leads/${item.leadId}`);
   }
 
   return (
@@ -101,6 +105,19 @@ export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
               >
                 <RefreshCw className="h-2.5 w-2.5" />
                 Re-enquiry
+              </span>
+            )}
+            {!item.isReEnquiry && !isResolved && (
+              <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                First enquiry
+              </span>
+            )}
+            {!isResolved && (item.messageCount ?? 0) > 1 && (
+              <span
+                className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800"
+                title="The customer has written more than once on this enquiry"
+              >
+                {item.messageCount} messages
               </span>
             )}
           </div>
@@ -231,6 +248,9 @@ export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="w-64">
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                  Labels this whole number. Its future messages stop opening enquiries; Undo is offered right after.
+                </div>
                 {NUMBER_LABELS.map((label) => (
                   <DropdownMenuItem key={label} onClick={() => markNotALead(item.enquiryId, label)}>
                     {NUMBER_LABEL_TEXT[label]}
@@ -243,7 +263,8 @@ export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
           <button
             onClick={() => {
               onNavigate?.();
-              router.push(`/leads/contact-back/${item.enquiryId}`);
+              // With the new navigation the call form opens as a panel over the Leads list.
+              router.push(panelOn ? checkPanelHref(item.enquiryId, pathname, window.location.search) : `/leads/contact-back/${item.enquiryId}`);
             }}
             className="inline-flex items-center gap-1 rounded-md border border-primary/40 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/5 transition-colors"
           >

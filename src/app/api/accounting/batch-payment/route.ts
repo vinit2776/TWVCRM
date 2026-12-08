@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
@@ -98,7 +99,7 @@ export async function POST(request: NextRequest) {
   const billIds = bills.map((b) => b.bill_id);
   const { data: dbBills, error: fetchErr } = await adminSupabase
     .from("vendor_bills")
-    .select("id, bill_number, approval_status, payment_status, total_amount, amount_paid, approved_amount, gst_amount")
+    .select("id, bill_number, approval_status, payment_status, total_amount, amount_paid, approved_amount, gst_amount, deduction_amount, deduction_gst")
     .in("id", billIds);
 
   if (fetchErr || !dbBills) {
@@ -124,8 +125,8 @@ export async function POST(request: NextRequest) {
 
     // Compute approved ceiling with (possibly updated) GST
     const gstToUse = item.gst_amount != null ? item.gst_amount : Number(bill.gst_amount ?? 0);
-    const approvedBase = Number(bill.approved_amount ?? bill.total_amount);
-    const ceiling = approvedBase + gstToUse;
+    // Net of accepted vendor deductions (credit notes, discounts, damage recoveries).
+    const ceiling = billPayableCeiling(bill, gstToUse);
     const alreadyPaid = Number(bill.amount_paid ?? 0);
     const outstanding = ceiling - alreadyPaid;
 
@@ -168,8 +169,7 @@ export async function POST(request: NextRequest) {
       }
 
       // 2. Compute final ceiling and new amount_paid
-      const approvedBase = Number(bill.approved_amount ?? bill.total_amount);
-      const finalCeiling = approvedBase + newGst;
+      const finalCeiling = billPayableCeiling(bill, newGst);
       const alreadyPaid = Number(bill.amount_paid ?? 0);
       const newAmountPaid = alreadyPaid + item.amount;
       const paymentStatus = newAmountPaid >= finalCeiling - 0.01 ? "paid" : "partially_paid";

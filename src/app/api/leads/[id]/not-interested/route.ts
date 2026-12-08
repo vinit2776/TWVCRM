@@ -2,23 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { COORDINATOR_ROLE } from "@/lib/restricted-roles";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
 import {
   NOT_INTERESTED_REASONS,
+  JUNK_REASONS,
   NOT_INTERESTED_REASON_LABELS,
   NOT_INTERESTED_TO_LOST_REASON,
+  LEAD_HANDLER_ROLES,
 } from "@/lib/constants";
 
 const bodySchema = z.object({
   reason: z.enum(NOT_INTERESTED_REASONS),
   note: z.string().trim().max(1000).optional(),
+  /** Only read when reason is junk; a caller that does not say is recorded as "other". */
+  junk_reason: z.enum(JUNK_REASONS).optional(),
 });
 
 // POST /api/leads/[id]/not-interested
 // The one-tap "Not interested" action on the Leads list: records why, closes the lead (lost, or
-// junk when it was never a real lead) and moves it to the archive in one step. The generic
-// archive route is admin/manager only; a sales rep who just got a "no" on the phone has to be able
-// to close their own lead, so this route does both under the caller's normal lead permissions.
+// junk when it was never a real lead). It does NOT disable the lead: a lost lead stays in the
+// list and in search so it can be reviewed or revived, and "disabled" (archive route, admin/manager
+// only) is kept for contacts who asked not to be contacted again. Admin, manager, sales rep and coordinator
+// may close any lead.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -34,43 +40,38 @@ export async function POST(
   if (!parsed.success) {
     return NextResponse.json({ error: "Validation failed", details: parsed.error.issues }, { status: 400 });
   }
-  const { reason, note } = parsed.data;
+  const { reason, note, junk_reason } = parsed.data;
 
   const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
   const { data: oldLead } = await supabase.from("leads").select("*").eq("id", id).single();
   if (!oldLead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
 
-  // Archiving is deliberately limited (see the archive route). A sales rep may close a lead that is
-  // theirs, or that nobody has picked up yet; admins and managers may close any.
-  const canClose =
-    dbUser?.role === "admin" ||
-    dbUser?.role === "manager" ||
-    (dbUser?.role === "sales_rep" && (!oldLead.assigned_to || oldLead.assigned_to === dbUser.id));
+  // Closing is not destructive (the lead stays listed and can be revived), and the person who just
+  // heard "no" on the phone is often not the handler (leave, a shared inbox, the coordinator). So any
+  // role that works leads may close any lead; the audit trail records who did.
+  const canClose = !!dbUser && (LEAD_HANDLER_ROLES as readonly string[]).concat(COORDINATOR_ROLE).includes(dbUser.role);
   if (!canClose) {
-    return NextResponse.json({ error: "Only the person handling this lead, or a manager, can close it" }, { status: 403 });
+    return NextResponse.json({ error: "Your role can't close a lead" }, { status: 403 });
   }
   if (oldLead.status === "won") {
     return NextResponse.json({ error: "A won lead can't be closed as not interested" }, { status: 409 });
   }
-  if (oldLead.archived_at) {
-    return NextResponse.json({ error: "This lead is already closed and archived" }, { status: 409 });
+  if (oldLead.status === "lost" || oldLead.status === "junk") {
+    return NextResponse.json({ error: "This lead is already closed" }, { status: 409 });
   }
 
   const now = new Date().toISOString();
   const label = NOT_INTERESTED_REASON_LABELS[reason];
   const update: Record<string, unknown> =
     reason === "junk"
-      ? { status: "junk" }
+      ? { status: "junk", junk_reason: junk_reason ?? "other" }
       : { status: "lost", lost_reason: NOT_INTERESTED_TO_LOST_REASON[reason], lost_at: now };
-  update.archived_at = now;
-  update.archived_by = dbUser?.id ?? null;
-  update.archive_reason = `Not interested: ${label}`;
 
   const { data, error } = await supabase
     .from("leads")
     .update(update)
     .eq("id", id)
-    .is("archived_at", null)
+    .eq("status", oldLead.status) // someone else changed it since we read it: don't overwrite
     .select("*")
     .single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -103,7 +104,6 @@ export async function POST(
       performedBy: dbUser.id,
       changes: {
         status: { old: oldLead.status, new: update.status },
-        archived_at: { old: oldLead.archived_at ?? null, new: now },
         not_interested_reason: { old: null, new: reason },
       },
     });

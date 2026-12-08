@@ -31,6 +31,7 @@ export type WidgetId =
   | "member_health"
   | "lead_funnel"
   | "schedule"
+  | "arrivals"
   // New (Tier 3: strategic)
   | "source_roi"
   | "aggregator_performance"
@@ -43,7 +44,8 @@ export type WidgetId =
   | "week_in_review"
   | "quick_charge"
   | "accounts_overview"
-  | "accounts_work_queue";
+  | "accounts_work_queue"
+  | "it_work_queue";
 
 // ─── Widget metadata registry ──────────────────────────────────────────────
 
@@ -78,6 +80,7 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
   member_health:          { id: "member_health",          title: "Member Health" },
   lead_funnel:            { id: "lead_funnel",            title: "Lead Funnel" },
   schedule:               { id: "schedule",               title: "Today's Schedule" },
+  arrivals:               { id: "arrivals",               title: "Arrivals today" },
   source_roi:             { id: "source_roi",             title: "Source ROI" },
   aggregator_performance: { id: "aggregator_performance", title: "Aggregator Performance" },
   procurement_spend:      { id: "procurement_spend",      title: "Procurement Spend" },
@@ -90,6 +93,7 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
   quick_charge:           { id: "quick_charge",           title: "Log a Charge" },
   accounts_overview:      { id: "accounts_overview",      title: "Accounts Overview" },
   accounts_work_queue:    { id: "accounts_work_queue",    title: "Accounts Work Queue" },
+  it_work_queue:          { id: "it_work_queue",          title: "IT Work Queue" },
 };
 
 // ─── Role → widget order ───────────────────────────────────────────────────
@@ -113,6 +117,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "quick_charge",
     "kpi_stats",
     "mtd_bookings",
+    "arrivals",
     "schedule",
     "renewal_pipeline",
     "occupancy",
@@ -130,6 +135,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "live_enquiries",
     "next_steps",
     "quick_charge",
+    "arrivals",
     "schedule",
     "lead_funnel",
     "kpi_stats",
@@ -141,6 +147,7 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
     "quick_charge",
     "live_enquiries",
     "next_steps",
+    "arrivals",
     "schedule",
     "booking_summary",
     "mtd_bookings",
@@ -192,15 +199,17 @@ export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
   ],
 
   // IT Manager
+  // The work queue replaces My next steps: it carries the same IT-owned onboarding
+  // steps plus tickets and tasks, with lateness. Network and SLA risk stay for health.
   it_manager: [
-    "next_steps",
+    "it_work_queue",
     "network",
     "sla_risk",
   ],
 
   // IT Technician
   it_technician: [
-    "next_steps",
+    "it_work_queue",
     "network",
     "sla_risk",
   ],

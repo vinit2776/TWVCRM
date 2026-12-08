@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ACCOUNTING_HEADS } from "@/lib/constants";
+import { looksMaskedAadhaar } from "@/lib/case-pii";
 import { PROPOSAL_MAX_NOTICE_MONTHS, PROPOSAL_MAX_TENURE_MONTHS, validateCommitmentTerms } from "@/lib/proposal-terms";
 
 export function zodErrorResponse<T>(error: z.ZodError<T>): { error: string; details: Record<string, string[] | undefined> } {
@@ -203,6 +204,8 @@ export const createTaskSchema = z.object({
   assigned_to: z.string().uuid().optional(),
   due_date: z.string().optional(),
   tags: z.array(z.string()),
+  /** What the person who finished a hand-over job wants the giver to know. */
+  completion_note: z.string().trim().max(1000).optional(),
 });
 
 export const updateTaskSchema = createTaskSchema.partial();
@@ -223,12 +226,23 @@ export const lineItemSchema = z.object({
   escalates: z.boolean().optional(),
 });
 
+export const proposalAddonSchema = z.object({
+  description: z.string().trim().min(1, "Add-on description is required").max(200),
+  amount: z.number().positive("Add-on amount must be more than zero"),
+});
+
 const proposalBaseSchema = z.object({
   lead_id: z.string().uuid("Invalid lead ID"),
   location_id: locationId.optional().or(z.literal("")).transform(v => v || undefined),
   title: z.string().min(1, "Title is required"),
   description: z.string().optional(),
   items: z.array(lineItemSchema).min(1, "At least one line item is required"),
+  // Monthly add-ons: outside the subtotal, the deposit and any escalation.
+  recurring_addons: z.array(proposalAddonSchema).max(20).optional(),
+  // The agreed annual escalation on the monthly fee; 10 unless negotiated.
+  escalation_percentage: z.number().min(0).max(100).optional(),
+  // Months between in-term fee steps (11 or 12); null/absent = escalate at renewal only.
+  escalation_cycle_months: z.union([z.literal(11), z.literal(12)]).nullable().optional(),
   tax_percentage: z.number().min(0).max(100),
   discount_percentage: z.number().min(0).max(100),
   valid_until: z.string().optional(),
@@ -255,6 +269,13 @@ const proposalBaseSchema = z.object({
 export const createProposalSchema = proposalBaseSchema.superRefine((d, ctx) => {
   const error = validateCommitmentTerms(d);
   if (error) ctx.addIssue({ code: "custom", message: error, path: ["lock_in_months"] });
+  if (d.escalation_cycle_months && d.items.some((i) => i.escalates === false)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "An escalation cycle can't be used when a line is marked fixed (for example maintenance). Turn the cycle off, or make every line escalate.",
+      path: ["escalation_cycle_months"],
+    });
+  }
 });
 
 // Cross-field commitment rules are re-checked in PATCH /api/proposals/[id]
@@ -323,6 +344,7 @@ export const createContractSchema = z.object({
   complimentary_services: z.string().optional(),
   security_deposit_months: z.number().min(0).default(3.0),
   escalation_percentage: z.number().min(0).max(100).default(10.0),
+  escalation_cycle_months: z.union([z.literal(11), z.literal(12)]).nullable().optional(),
   notice_period_months: z.number().min(0).default(2.0),
   lock_in_months: z.number().min(1).max(PROPOSAL_MAX_TENURE_MONTHS).optional().nullable(),
   member_signatory_name: z.string().min(1, "Signatory name is required"),
@@ -745,7 +767,12 @@ const caseFieldsSchema = z.object({
   represented_by_name: z.string().optional(),
   represented_by_designation: z.string().optional(),
   represented_by_id_type: z.enum(["pan", "aadhaar"]).optional(),
-  represented_by_id_number: z.string().optional(),
+  // The API shows a stored Aadhaar masked; a masked value coming back in a
+  // save must never overwrite the real number.
+  represented_by_id_number: z
+    .string()
+    .refine((v) => !looksMaskedAadhaar(v), "Enter the full number — a masked value cannot be saved")
+    .optional(),
   rate: z.number().positive("Rate must be positive").optional(),
   tenure_months: z.number().int().positive(),
   start_date: z.string().optional(),

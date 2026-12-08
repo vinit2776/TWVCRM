@@ -130,7 +130,7 @@ export async function GET(_req: NextRequest) {
       proforma_sent_at, proforma_viewed_at, gst_invoice_viewed_at,
       razorpay_payment_link_url, razorpay_payment_link_id,
       last_reminder_sent_at, reminder_count, voided_at, created_at,
-      gst_invoice_number, pi_cancelled_at, accounted,
+      gst_invoice_number, pi_cancelled_at, accounted, invoice_type,
       cancellation_requested_at, cancellation_reason,
       cancellation_requested_by_user:users!billing_statements_cancellation_requested_by_fkey(full_name),
       tally_invoice_number, issuance_channel, proposal_id, case_id, aggregator_id,
@@ -147,11 +147,15 @@ export async function GET(_req: NextRequest) {
         lead:leads!proforma_invoices_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, billing_emails),
         attributed_contract:contracts!proforma_invoices_contract_id_fkey(id, contract_number)
       ),
-      case:cases!billing_statements_case_id_fkey(
-        id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to,
-        aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
+      booking:bookings!billing_statements_booking_id_fkey(
+        id, booking_number, guest_name, guest_email, guest_phone, guest_company,
+        lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, billing_emails)
       ),
-      aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
+      case:cases!billing_statements_case_id_fkey(
+        id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to, case_source, billing_mode,
+        aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_mode)
+      ),
+      aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_mode)
     `)
     .in("status", ["finalized", "exported"])
     .in("payment_status", ["unpaid", "partially_paid"])

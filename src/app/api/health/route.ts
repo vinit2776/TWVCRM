@@ -29,6 +29,8 @@ const CRON_THRESHOLDS: Record<string, number> = {
   "cron/energy-ledger-capture":   3 * HOUR,
   // hourly at :17 — the console keeps hourly Wi-Fi figures ~7 days, so 3h is far inside what can be lost
   "cron/wifi-ledger-capture":     3 * HOUR,
+  // hourly at :32 — sessions are re-read from a few hours before the newest stored one, so 3h loses nothing
+  "cron/wifi-investigation-capture": 3 * HOUR,
   "cron/comp-request-expiry":     3 * HOUR,
   // every 6h
   "cron/facility-sla-check":      8,
@@ -42,12 +44,14 @@ const CRON_THRESHOLDS: Record<string, number> = {
   "cron/db-backup":               DAILY,
   "cron/storage-backup":          DAILY,
   "cron/contract-expiry":         DAILY,
+  "cron/wifi-investigation-purge": DAILY,
   "cron/lead-reminder-digest":    DAILY,
   "cron/vo-renewal":              DAILY,
   "cron/auto-renew":              DAILY,
   "cron/renewal-reminders":       DAILY,
   "cron/lease-payment-reminders": DAILY,
   "cron/rent-gap-alert":          DAILY,
+  "cron/voucher-expiry-alert":    DAILY,
   "cron/journey-nudge":           DAILY,
   "cron/inbox-digest":            DAILY,
   "cron/query-digest":            DAILY,
@@ -56,6 +60,7 @@ const CRON_THRESHOLDS: Record<string, number> = {
   // weekly
   "cron/kyc-reminder":            WEEKLY,
   "cron/vendor-email-digest":     WEEKLY,
+  "cron/consumption-reminder":    WEEKLY,
   "cron/invoice-gap-audit":       WEEKLY,
   // monthly
   "cron/billing-reminder":        MONTHLY,

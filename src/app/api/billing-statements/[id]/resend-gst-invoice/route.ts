@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { isHandoffV2Enabled } from "@/lib/tally-handoff-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
+import { buildGstInvoiceEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
 import { logCommunication } from "@/lib/communications-log";
 
 /**
@@ -22,6 +23,8 @@ export async function POST(
   const { id } = await params;
   const body = await request.json().catch(() => ({})) as Record<string, unknown>;
   const additionalCc: string[] = Array.isArray(body.cc) ? (body.cc as string[]).filter(Boolean) : [];
+  // Set by the Replace invoice flow so the audit entry says why this email went out.
+  const replacement = body.replacement === true;
   const toOverride: string[] = Array.isArray(body.to) ? (body.to as string[]).filter(Boolean) : [];
   const supabase = await createClient();
 
@@ -130,21 +133,10 @@ export async function POST(
   const partyName = lead?.company || [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || "Customer";
   const isReceipt = statement.payment_status === "paid";
   const totalDisplay = formatCurrency(Number(statement.total_amount));
-  const filename = `${invoiceNumber.replace(/[^\w-]/g, "_")}.pdf`;
-
-  const subject = isReceipt
-    ? `GST tax invoice ${invoiceNumber} — receipt`
-    : `GST tax invoice ${invoiceNumber} — ${totalDisplay} due`;
-
-  const html = isReceipt
-    ? `<p>Dear ${partyName},</p>
-       <p>Please find attached your GST tax invoice <strong>${invoiceNumber}</strong> for <strong>${totalDisplay}</strong> against contract ${contractNumber}.</p>
-       <p>This invoice is for your records. No further action is required.</p>
-       <p>Regards,<br/>The WorkVilla — Accounts</p>`
-    : `<p>Dear ${partyName},</p>
-       <p>Please find attached your GST tax invoice <strong>${invoiceNumber}</strong> for <strong>${totalDisplay}</strong> against contract ${contractNumber}.</p>
-       <p>Kindly arrange payment at the earliest. If a payment link is needed, please reply to this email and we will share one promptly.</p>
-       <p>Regards,<br/>The WorkVilla — Accounts</p>`;
+  const filename = gstInvoiceFilename(invoiceNumber);
+  const { subject, html } = buildGstInvoiceEmail({
+    partyName, invoiceNumber, totalDisplay, contractNumber, isReceipt, isReplacement: replacement,
+  });
 
   const nowIso = new Date().toISOString();
   const sendResult = await resend.emails.send({
@@ -193,8 +185,8 @@ export async function POST(
       entity_type: "billing_statement",
       entity_id: id,
       action: "email_failed",
-      performed_by: null,
-      changes: { error: sendResult.error.message, recipient: toList.join(", "), trigger: "resend_gst_invoice" },
+      performed_by: dbUser.id,
+      changes: { error: sendResult.error.message, recipient: toList.join(", "), trigger: replacement ? "replaced_invoice_resend" : "resend_gst_invoice" },
     });
     return NextResponse.json(
       { error: `Email delivery failed: ${sendResult.error.message}` },
@@ -222,8 +214,8 @@ export async function POST(
     entity_type: "billing_statement",
     entity_id: id,
     action: "email_resent",
-    performed_by: null,
-    changes: { recipient: toList.join(", "), cc: additionalCc.length > 0 ? additionalCc : undefined, invoice_number: invoiceNumber, trigger: "resend_gst_invoice" },
+    performed_by: dbUser.id,
+    changes: { recipient: toList.join(", "), cc: additionalCc.length > 0 ? additionalCc : undefined, invoice_number: invoiceNumber, trigger: replacement ? "replaced_invoice_resend" : "resend_gst_invoice" },
   });
 
   return NextResponse.json({ ok: true, emailed_to: toList.join(", ") });

@@ -1,5 +1,7 @@
 "use client";
 
+import { cleanAddons } from "@/lib/recurring-addons";
+import { termStepRows } from "@/lib/escalation-cycle";
 import { use, useState, useEffect, useCallback, useRef } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
@@ -69,6 +71,7 @@ import { partialDepositState, partialDepositWarning, type PartialDepositState } 
 import type { DepositPosition } from "@/lib/deposit-instalments";
 import { BookingConfirmationDialog } from "@/components/proposals/booking-confirmation-dialog";
 import { DepositWaiverGate } from "@/components/proposals/deposit-waiver-gate";
+import { LeadDepositSummary } from "@/components/leads/lead-deposit-summary";
 import { DepositPartsPanel } from "@/components/proposals/deposit-parts-panel";
 import { CheckAccountingNoteButton } from "@/components/accounting/check-accounting-note-button";
 import dynamic from "next/dynamic";
@@ -97,6 +100,15 @@ export default function ProposalDetailPage({
   const { id } = use(params);
   const router = useRouter();
   const [proposal, setProposal] = useState<Proposal & { lead?: Lead } | null>(null);
+  // Stepped fees inside the term, counted in months (a proposal has no dates yet).
+  const proposalStepRows = proposal?.escalation_cycle_months && proposal.tenure_months
+    ? termStepRows({
+        baseRate: Number(proposal.subtotal),
+        percent: Number(proposal.escalation_percentage ?? 0),
+        cycleMonths: proposal.escalation_cycle_months,
+        tenureMonths: proposal.tenure_months,
+      })
+    : [];
   const [loading, setLoading] = useState(true);
   const [editProposalOpen, setEditProposalOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
@@ -1278,6 +1290,40 @@ export default function ProposalDetailPage({
                   </tbody>
                 </table>
               </div>
+              {proposal.escalation_percentage != null && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Escalation on the monthly fee: <span className="font-medium text-foreground">{Number(proposal.escalation_percentage)}%</span>{" "}
+                  {proposalStepRows.length > 0
+                    ? `every ${proposal.escalation_cycle_months} months, each step on the fee then in force.`
+                    : "at each renewal."}
+                </p>
+              )}
+              {proposalStepRows.length > 0 && (
+                <table className="mt-1 text-xs">
+                  <tbody>
+                    {proposalStepRows.map((r) => (
+                      <tr key={r.label}>
+                        <td className="pr-4 py-0.5 text-muted-foreground">{r.label}</td>
+                        <td className="py-0.5 font-medium tabular-nums">{formatCurrency(r.rate)} + GST / month</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {cleanAddons(proposal.recurring_addons).length > 0 && (
+                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50/50 p-3 space-y-2">
+                  <p className="text-sm font-semibold">Recurring add-ons <span className="text-xs font-normal text-muted-foreground">(not escalated, outside the security deposit)</span></p>
+                  {cleanAddons(proposal.recurring_addons).map((a, i) => (
+                    <div key={i} className="flex justify-between text-sm">
+                      <span>{a.description}</span>
+                      <span className="tabular-nums">{formatCurrency(a.amount)} / month + GST</span>
+                    </div>
+                  ))}
+                  <p className="text-xs text-muted-foreground">
+                    They become recurring add-ons on the contract for its full term, and can be switched off or ended there.
+                  </p>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -1487,6 +1533,10 @@ export default function ProposalDetailPage({
                       </button>
                     )}
                   </div>
+                )}
+
+                {proposal.lead_id && (
+                  <LeadDepositSummary leadId={proposal.lead_id} currentUserRole={currentUser?.role ?? undefined} />
                 )}
 
                 <DepositPartsPanel

@@ -13,6 +13,7 @@ import { appendToOpenComplaint, recordComplaint, recordRequest } from "@/lib/com
 import { classifyRequest, REQUEST_OWNER_ROLE, REQUEST_TYPE_LABEL, type RequestType } from "@/lib/requests";
 import { notifyRoles } from "@/lib/notify-roles";
 import { PLACEHOLDER_NAME, extractNameFromMessage, isPlaceholderName } from "@/lib/whatsapp-names";
+import { websiteTriggerOf } from "@/lib/whatsapp-inbound-log";
 import { applyLabelToKind, labelSilencesNumber, shouldHoldForReview } from "@/lib/whatsapp-gate";
 
 const MAX_STORED_MESSAGES = 20;
@@ -209,7 +210,10 @@ export async function ingestInboundWhatsAppEnquiry(
   if (triage.kind === "spam" && input.matchedLeadId && leadStatus !== "junk" && leadStatus !== "new") {
     triage = { kind: "unsure", reason: "looks like spam but the number belongs to a known lead", source: triage.source };
   }
-  const kind = applyLabelToKind(senderLabel, triage.kind);
+  // A message typed by one of the website's WhatsApp buttons is an enquiry by construction, whatever
+  // its wording or sender history: it lands on the New tab as a first enquiry, a re-enquiry from a
+  // number we know, or joins the open conversation. A labelled number never reaches here.
+  const kind: TriageKind = websiteTriggerOf(input.messageBody) ? "enquiry" : applyLabelToKind(senderLabel, triage.kind);
 
   // A customer asking for something we can name (invoice copy, a pass, more seats, a contract
   // question, a booking change) is a request with an owner. Anything unnamed stays a note.
@@ -428,10 +432,14 @@ export async function openEnquiryFromHeld(
   if (error) console.error("[whatsapp-intake] could not record enquiry from held message:", error.message);
   const reference = (enquiry?.reference as string | undefined) ?? null;
   await supabase.from("whatsapp_possible_leads").update({ lead_id: leadId }).eq("id", held.id);
-  await alertStaff(supabase, {
-    leadId, reference, displayName, isReEnquiry: !!existingLeadId,
-    mobile: held.mobile, body: messages.map((m) => m.text).join(" / "),
-  });
+  // A person who tapped "It's a lead" already knows: the team-wide email, push and WhatsApp are for
+  // an enquiry that arrives on its own. The enquiry still lands on the New tab.
+  if (!opts.decidedBy) {
+    await alertStaff(supabase, {
+      leadId, reference, displayName, isReEnquiry: !!existingLeadId,
+      mobile: held.mobile, body: messages.map((m) => m.text).join(" / "),
+    });
+  }
   return { leadId, reference, isReEnquiry: !!existingLeadId };
 }
 
@@ -451,6 +459,7 @@ async function createLead(
       description: input.messageBody.slice(0, 1000) || null,
       source: "whatsapp",
       status,
+      ...(status === "junk" ? { junk_reason: "spam_or_test" } : {}),
       rating: "none",
       score: 0,
       tags: ["whatsapp-form"],
@@ -563,14 +572,17 @@ async function alertStaff(
     <p>Message: ${esc(a.body.slice(0, 500))}</p>
     <p><a href="${url}">View in CRM →</a></p></div>`;
 
+  // A known lead messaging again is a conversation someone is already handling: push only, no
+  // team-wide email or sales WhatsApp. A first contact and anything needing review still send both.
+  const quiet = a.isReEnquiry && !a.needsReview;
   await Promise.allSettled([
-    resend.emails.send({ from: EMAIL_FROM, to: recipients, subject: title, html }),
+    ...(quiet ? [] : [resend.emails.send({ from: EMAIL_FROM, to: recipients, subject: title, html })]),
     sendPushToAll({
       title,
       body: `${a.isReEnquiry ? "Messaged again" : "New message"} on WhatsApp${a.reference ? ` · ${a.reference}` : ""}`,
       url,
       tag: `wa-enquiry-${a.leadId}`,
     }),
-    ...phones.map((p) => messaging.internalNewLead(p, a.displayName, "—", "WhatsApp", a.leadId)),
+    ...(quiet ? [] : phones).map((p) => messaging.internalNewLead(p, a.displayName, "—", "WhatsApp", a.leadId)),
   ]);
 }

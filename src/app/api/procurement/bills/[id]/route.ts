@@ -1,7 +1,7 @@
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { sendPushToProcurementRoles } from "@/lib/push";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
@@ -10,6 +10,7 @@ import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules
 import { z } from "zod";
 import { checkTieInvoiceToCycle } from "@/lib/procurement/tie-invoice";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
+import { billPayableCeiling, deductionSnapshot, deductionsBlockApproval } from "@/lib/procurement/bill-deductions";
 import { poStatusAfterWithdraw } from "@/lib/procurement/po-status-after-withdraw";
 import {
   approvalAfterAmountChange,
@@ -177,6 +178,12 @@ const patchBillSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+// Once approved, the amount on an electricity-linked bill is the sum of its meter lines and the customer
+// bills are calculated from those same lines, so changing only the total would leave both on the old
+// figures. Before approval corrections stay open.
+const ELECTRICITY_AMOUNT_LOCKED =
+  "This bill comes from an electricity bill, so its amount follows the meter lines. Change the lines on the Electricity page instead; if the bill is already approved, an admin has to un-approve it first (Correct menu).";
+
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -324,14 +331,16 @@ export async function PATCH(
       // Approved ceiling = approved base + GST. This will exceed total_amount — that is correct.
       const gstAmount = Number(bill.gst_amount ?? 0);
       const totalAmount = Number(bill.total_amount ?? 0);
+      // Accepted deductions (credit notes, discounts, damage recoveries) lower it — snapshotted at approval.
       const approvedBase = Number(bill.approved_amount ?? totalAmount);
-      const approvedCeiling = approvedBase + gstAmount;
+      const deductionsTotal = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+      const approvedCeiling = billPayableCeiling(bill);
       const alreadyPaid = Number(bill.amount_paid ?? 0);
       const remainingApproved = approvedCeiling - alreadyPaid;
 
       if (parsed.data.amount > remainingApproved + 0.01) {
-        const ceilingLabel = gstAmount > 0
-          ? `₹${approvedBase.toFixed(2)} (base) + ₹${gstAmount.toFixed(2)} (GST) = ₹${approvedCeiling.toFixed(2)}`
+        const ceilingLabel = gstAmount > 0 || deductionsTotal > 0
+          ? `₹${approvedBase.toFixed(2)} (base) + ₹${gstAmount.toFixed(2)} (GST)${deductionsTotal > 0 ? ` − ₹${deductionsTotal.toFixed(2)} (accepted deductions)` : ""} = ₹${approvedCeiling.toFixed(2)}`
           : `₹${approvedCeiling.toFixed(2)}`;
         return NextResponse.json(
           { error: `Payment of ₹${parsed.data.amount} exceeds the approved balance of ₹${remainingApproved.toFixed(2)}. Approved ceiling: ${ceilingLabel}.` },
@@ -400,20 +409,16 @@ export async function PATCH(
         });
       }
 
-      // Debit the selected petty cash book when paying in cash (overdraft allowed)
+      // Debit the selected petty cash book when paying in cash (overdraft allowed). One locked
+      // step that also writes the book's ledger row, so the statement shows this payment.
       if (parsed.data.payment_mode === "cash" && parsed.data.petty_cash_book_id) {
-        const { data: pcBook } = await supabase
-          .from("petty_cash_books")
-          .select("id, current_balance")
-          .eq("id", parsed.data.petty_cash_book_id)
-          .single();
-        if (pcBook) {
-          const newBalance = Number(pcBook.current_balance) - parsed.data.amount;
-          await supabase
-            .from("petty_cash_books")
-            .update({ current_balance: newBalance })
-            .eq("id", parsed.data.petty_cash_book_id);
-        }
+        const { error: debitErr } = await createAdminClient().rpc("pc_debit_book", {
+          p_book_id: parsed.data.petty_cash_book_id,
+          p_amount: parsed.data.amount,
+          p_user_id: dbUser.id,
+          p_note: `Vendor bill paid in cash${parsed.data.payment_reference ? ` — ref ${parsed.data.payment_reference}` : ""}`,
+        });
+        if (debitErr) console.error("petty cash debit failed for vendor payment", paymentRow?.id, debitErr.message);
       }
 
       updatePayload = {
@@ -547,6 +552,7 @@ export async function PATCH(
         approval_code: null,
         approved_amount: null,
         approved_amount_note: null,
+        deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
         approved_amount_reason: null,
         payment_batch_type: null,
         payment_batch_date: null,
@@ -580,6 +586,23 @@ export async function PATCH(
           { error: "Only pending bills can be approved" },
           { status: 422 }
         );
+      }
+
+      // Every discount / credit-note claim must be decided first, so none slips through unseen.
+      const { data: billDeductions } = await supabase
+        .from("vendor_bill_deductions")
+        .select("kind, status, claimed_amount, claimed_gst, accepted_amount, accepted_gst")
+        .eq("bill_id", id)
+        .in("status", ["claimed", "accepted"]);
+      const deductionRows = (billDeductions ?? []).map((d) => ({
+        kind: d.kind, status: d.status,
+        claimed_amount: Number(d.claimed_amount), claimed_gst: Number(d.claimed_gst),
+        accepted_amount: d.accepted_amount == null ? null : Number(d.accepted_amount),
+        accepted_gst: d.accepted_gst == null ? null : Number(d.accepted_gst),
+      }));
+      const deductionBlock = deductionsBlockApproval(deductionRows);
+      if (deductionBlock) {
+        return NextResponse.json({ error: deductionBlock, code: "DEDUCTIONS_UNDECIDED" }, { status: 422 });
       }
 
       // A bill outside its PO's price tolerance needs the admin to confirm they saw the variance.
@@ -692,6 +715,8 @@ export async function PATCH(
         payment_batch_assigned_by: dbUser.id,
         payment_batch_assigned_at: approveNow,
         base_amount: totalAmt,
+        // What was accepted now lowers the payable ceiling; decisions are locked from here on.
+        ...deductionSnapshot(deductionRows),
         ...(bill.out_of_tolerance
           ? { tolerance_acknowledged_by: dbUser.id, tolerance_acknowledged_at: approveNow }
           : {}),
@@ -919,6 +944,10 @@ export async function PATCH(
       }
       if (bill.payment_status === "paid") {
         return NextResponse.json({ error: "This bill is already fully paid — the amount can no longer be corrected" }, { status: 422 });
+      }
+
+      if (bill.electricity_bill_id) {
+        return NextResponse.json({ error: ELECTRICITY_AMOUNT_LOCKED }, { status: 422 });
       }
 
       const correctedTotal = parsed.data.total_amount;
@@ -1202,6 +1231,12 @@ export async function PATCH(
           { status: 422 }
         );
       }
+      if (bill.electricity_bill_id) {
+        return NextResponse.json(
+          { error: "This bill comes from an electricity bill. Correct its lines on the Electricity page — changing only the total would leave the lines and customer bills on the old figures." },
+          { status: 422 },
+        );
+      }
       const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
 
       const ceilingCheck = await checkBillAmountAgainstPo(supabase, bill, newTotal);
@@ -1226,6 +1261,7 @@ export async function PATCH(
         approval_code: null,
         approved_amount: null,
         approved_amount_note: null,
+        deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
         rejection_reason: null,
         rejection_outcome: null,
         payment_batch_type: null,
@@ -1269,6 +1305,9 @@ export async function PATCH(
 
       const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
       const oldTotal = Number(bill.total_amount ?? 0);
+      if (bill.electricity_bill_id && bill.approval_status === "approved" && Math.abs(newTotal - oldTotal) >= 0.01) {
+        return NextResponse.json({ error: ELECTRICITY_AMOUNT_LOCKED }, { status: 422 });
+      }
       const amountChange = classifyAmountChange(oldTotal, newTotal);
       const wasApproved = bill.approval_status === "approved";
       const changeReason = parsed.data.reason?.trim() || null;
@@ -1356,6 +1395,7 @@ export async function PATCH(
               approval_code: null,
               approved_amount: null,
               approved_amount_note: null,
+              deduction_amount: 0, deduction_gst: 0, // re-snapshotted at the next approval
               approved_amount_reason: null,
               rejection_reason: null,
               rejection_outcome: null,
@@ -1455,6 +1495,22 @@ export async function PATCH(
     .single();
 
   if (updateError) return NextResponse.json({ error: updateError.message }, { status: 500 });
+
+  // A rejected landlord bill means the customer bills computed from it are wrong too. Put the
+  // electricity bill back to draft (and drop the unsent customer bills) so it is recalculated
+  // once corrected. The RPC leaves anything already handed off to accounts untouched.
+  if (parsed.data.action === "reject" && bill.electricity_bill_id) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: resetResult, error: resetErr } = await (createAdminClient() as any).rpc(
+      "reset_electricity_bill_for_rejected_vendor_bill",
+      { p_vendor_bill_id: id },
+    );
+    if (resetErr) {
+      console.error(`[bills/${id}] electricity reset after reject failed:`, resetErr.message);
+    } else if (resetResult?.reset) {
+      extraAuditChanges.electricity_bill_reset = { old: null, new: resetResult.electricity_bill_id };
+    }
+  }
 
   if (afterBillUpdate) {
     await (afterBillUpdate as () => Promise<void>)();

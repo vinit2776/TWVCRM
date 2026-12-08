@@ -14,7 +14,7 @@ import {
   LEAD_HANDLER_ROLES,
   type NotInterestedReason,
 } from "@/lib/constants";
-import { followUpInDays, suggestFollowUp } from "@/lib/followup-hint";
+import { quickFollowUp, suggestFollowUp } from "@/lib/followup-hint";
 import type { Lead } from "@/types";
 
 type Panel = "spoke" | "no_answer" | "tour" | "quote" | "not_interested";
@@ -103,7 +103,7 @@ export function LeadQuickActions({
     setTourHost("");
     setOutcome("");
     followUpTouched.current = false;
-    setFollowUp(p === "no_answer" ? followUpInDays(2) : p === "quote" ? followUpInDays(3) : "");
+    setFollowUp(p === "no_answer" ? quickFollowUp(2) : p === "quote" ? quickFollowUp(3) : "");
     if (p === "no_answer") setFollowUpNote("Call back");
     if (p === "quote") setFollowUpNote("Chase the quote");
   };
@@ -134,10 +134,10 @@ export function LeadQuickActions({
             type="button"
             onClick={() => {
               followUpTouched.current = true;
-              setFollowUp(followUpInDays(days));
+              setFollowUp(quickFollowUp(days));
             }}
             className={`rounded-full border px-3 py-1 text-sm ${
-              followUp === followUpInDays(days) ? "border-primary bg-primary/10 font-medium text-primary" : "hover:bg-muted"
+              followUp === quickFollowUp(days) ? "border-primary bg-primary/10 font-medium text-primary" : "hover:bg-muted"
             }`}
           >
             {text}
@@ -239,7 +239,7 @@ export function LeadQuickActions({
                     const picked = (Object.keys(OUTCOME_LABELS) as Outcome[]).find((k) => OUTCOME_LABELS[k] === label) as Outcome;
                     setOutcome(picked);
                     if (picked === "waiting" && !followUpTouched.current) {
-                      setFollowUp(followUpInDays(7));
+                      setFollowUp(quickFollowUp(7));
                       setFollowUpNote((n) => n || "Check back");
                     }
                   },
@@ -254,7 +254,7 @@ export function LeadQuickActions({
                     setReason,
                   )}
                   <div className="text-xs text-muted-foreground">
-                    No next step is needed. The lead is closed and archived, and can be restored from its page.
+                    No next step is needed. The lead is closed, and stays in the list so it can be reopened.
                   </div>
                 </div>
               ) : (
@@ -342,7 +342,7 @@ export function LeadQuickActions({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
-              <div className="text-xs text-muted-foreground">The lead moves to the archive. It can be restored from its page.</div>
+              <div className="text-xs text-muted-foreground">The lead is marked Lost and stays in the list, so it can be reviewed or reopened.</div>
             </>
           )}
 
@@ -452,13 +452,13 @@ export function LeadQuickActions({
                       const err = await res.json().catch(() => ({}));
                       throw new Error(err.error || "Could not close the lead");
                     }
-                  }, "Lead closed and archived");
+                  }, "Lead closed");
                 }
               }}
             >
               {saving && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
               {panel === "not_interested"
-                ? "Close and archive"
+                ? "Close lead"
                 : panel === "spoke" && outcome === "not_continuing"
                   ? "Save and close lead"
                   : panel === "tour"

@@ -6,6 +6,9 @@ import { normalizeRenewalNote } from "@/lib/renewal-note";
 import { carrySpecialClauseToRenewal } from "@/lib/special-clause/service";
 import { carryElectricityConfigToRenewal } from "@/lib/electricity-renewal";
 import { programmedEscalation } from "@/lib/auto-renewal";
+import { carryItemsAtFee, isEscalationCycle } from "@/lib/escalation-cycle";
+import { lastCycleFee, syncCyclePhases } from "@/lib/escalation-cycle-server";
+import { renewalAddonSeeds, type CarryableAddon } from "@/lib/renewal-addons";
 
 /**
  * Creates the next term of a contract as a draft renewal, with escalation applied to
@@ -20,7 +23,12 @@ import { programmedEscalation } from "@/lib/auto-renewal";
  *
  * Body (all optional overrides):
  *   { tenure_months?, seats?, start_date?, billing_cycle?, escalation_percentage?,
- *     notice_period_months?, lock_in_months?, agreed_note? }
+ *     notice_period_months?, lock_in_months?, agreed_note?, carry_addon_ids? }
+ *
+ * `carry_addon_ids` is which of the source contract's recurring add-ons ride into the
+ * new term (the renewal dialog's checklist). Left out, the add-ons that are still
+ * billing and run to the end of the term are carried. They are copied at the same
+ * amount, never escalated, and dated to the new term.
  *
  * `agreed_note` is an optional internal note (max 1000 chars) on what was agreed in
  * the negotiation, stored on the renewal as renewal_agreed_note. It is never rendered
@@ -145,13 +153,22 @@ export async function createRenewalDraft(
   type Item = { description: string; quantity: number; unit_price: number; total: number; unit?: string; escalates?: boolean };
   const oldSeats = Number(source.seats || 1);
   const oldItems = (source.items || []) as Item[];
-  const newItems: Item[] = oldItems.map((item) => {
-    // Scale seat-based items proportionally; leave flat-fee items (quantity !== oldSeats) unchanged.
-    const newQuantity = item.quantity === oldSeats ? seats : item.quantity;
-    const newUnitPrice = escalateUnitPrice(item, escalationMultiplier, roundToRupee);
-    const newTotal = newUnitPrice * newQuantity;
-    return { ...item, quantity: newQuantity, unit_price: newUnitPrice, total: newTotal };
-  });
+
+  // A contract on an escalation cycle has already stepped its fee inside the
+  // term, and the last step is what the customer was paying. The renewal starts
+  // there, with no further step on top (and none is ever lower than it), then
+  // follows the same cycle from its own start. A contract whose term never
+  // reached a step (no more than one cycle long) renews the usual way.
+  const cycleStartFee = await lastCycleFee(admin, source as { id: string; escalation_cycle_months?: number | null });
+
+  const newItems: Item[] = cycleStartFee != null
+    ? carryItemsAtFee(oldItems, oldSeats, seats, cycleStartFee)
+    : oldItems.map((item) => {
+        // Scale seat-based items proportionally; leave flat-fee items (quantity !== oldSeats) unchanged.
+        const newQuantity = item.quantity === oldSeats ? seats : item.quantity;
+        const newUnitPrice = escalateUnitPrice(item, escalationMultiplier, roundToRupee);
+        return { ...item, quantity: newQuantity, unit_price: newUnitPrice, total: newUnitPrice * newQuantity };
+      });
 
   const newSubtotal = newItems.reduce((sum, i) => sum + i.total, 0);
   const taxPercentage = Number(source.tax_percentage || 18);
@@ -203,6 +220,9 @@ export async function createRenewalDraft(
       // migration 00662 is applied (the column shows up on `source` then), so
       // renewals keep working until it is.
       ...("agreement_escalation_percentage" in source ? { agreement_escalation_percentage: programmedPct } : {}),
+      // The cycle follows the customer into the next term. Written only once
+      // migration 00734 is applied (the column shows up on `source` then).
+      ...("escalation_cycle_months" in source ? { escalation_cycle_months: source.escalation_cycle_months ?? null } : {}),
       // Only written when a note was typed, so a renewal without one never
       // touches the column (keeps renewals working until migration 00609 is applied).
       ...(noteResult.value !== null ? { renewal_agreed_note: noteResult.value } : {}),
@@ -234,6 +254,16 @@ export async function createRenewalDraft(
 
   if (insertErr) {
     return fail(500, insertErr.message);
+  }
+
+  // The renewal's own stepped fees, counted from its own start. Not best-effort:
+  // a draft without them would bill the flat rate for the whole term.
+  if (isEscalationCycle(source.escalation_cycle_months)) {
+    const cycleSync = await syncCyclePhases(admin, newContract.id as string);
+    if (!cycleSync.ok) {
+      await admin.from("contracts").delete().eq("id", newContract.id as string);
+      return fail(500, `The renewal was not created because its escalation schedule could not be written: ${cycleSync.error}`);
+    }
   }
 
   // 7. Mark parent as "renewal_in_progress" — signals that a renewal
@@ -351,6 +381,34 @@ export async function createRenewalDraft(
     await admin.from("contract_service_quotas").insert(renewalQuotas);
   }
 
+  // 11b. Recurring add-ons. They are not in items/subtotal, so the escalation above
+  // never touched them; they are copied as they are, for the new term. A failure
+  // must not lose the draft, but is reported so the add-ons are not silently dropped.
+  let addonsCarried = 0;
+  let addonsCarriedError: string | null = null;
+  const { data: sourceAddons } = await admin
+    .from("contract_addons")
+    .select("id, description, amount, effective_from, effective_until, is_active")
+    .eq("contract_id", id);
+  const seeds = renewalAddonSeeds(
+    (sourceAddons ?? []) as CarryableAddon[],
+    Array.isArray(body.carry_addon_ids) ? (body.carry_addon_ids as string[]) : undefined,
+    source.end_date as string,
+    newContract.id,
+    startDateStr,
+    endDateStr,
+    dbUser.id,
+  );
+  if (seeds.length > 0) {
+    const { error: addonErr } = await admin.from("contract_addons").insert(seeds);
+    if (addonErr) {
+      console.error("[renew] failed to carry recurring add-ons:", addonErr.message);
+      addonsCarriedError = addonErr.message;
+    } else {
+      addonsCarried = seeds.length;
+    }
+  }
+
   // 12a. Electricity re-billing settings (location, split, billing profile) ride
   // along too — otherwise the renewed contract is skipped when the landlord's
   // monthly bill is approved and the customer is never billed.
@@ -377,6 +435,7 @@ export async function createRenewalDraft(
       escalation_percentage: { old: 0, new: escalationPct },
       subtotal: { old: Number(source.subtotal), new: newSubtotal },
       deposit_shortfall: { old: 0, new: depositShortfall },
+      ...(addonsCarried > 0 ? { recurring_addons_carried: { old: null, new: addonsCarried } } : {}),
     },
   });
 
@@ -458,6 +517,8 @@ export async function createRenewalDraft(
       start_date: startDateStr,
       end_date: endDateStr,
       gap_days: gapDays,
+      addons_carried: addonsCarried,
+      addons_carried_error: addonsCarriedError,
       special_clause_carried: specialClauseCarried,
       electricity_config_carried: electricityCarried,
       escalation_approval_status: approvalStatus,

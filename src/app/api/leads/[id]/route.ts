@@ -4,6 +4,7 @@ import { normalizePhoneFields } from "@/lib/phone";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
 import { updateLeadSchema } from "@/lib/validations";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
+import { lostReasonMissing } from "@/lib/lead-close-rules";
 
 export async function GET(
   _request: NextRequest,
@@ -31,6 +32,23 @@ export async function GET(
 
   // Ensure tags is always an array (DB default is '{}' but could be null)
   if (data) data.tags = data.tags ?? [];
+
+  // A lead nobody handles can still have an enquiry someone has taken ("X is on it" in the enquiry
+  // list). Say so here too, so the two screens do not look like they disagree.
+  if (data && !data.assigned_to) {
+    const { data: taken } = await supabase
+      .from("lead_enquiries")
+      .select("claimer:users!lead_enquiries_claimed_by_fkey(full_name)")
+      .eq("lead_id", id)
+      .not("claimed_by", "is", null)
+      .is("resolved_at", null)
+      .order("claimed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const claimer = taken?.claimer as { full_name?: string } | { full_name?: string }[] | null | undefined;
+    const name = Array.isArray(claimer) ? claimer[0]?.full_name : claimer?.full_name;
+    (data as Record<string, unknown>).enquiry_taken_by = name ?? null;
+  }
 
   // Compute followup flags (same logic as the list endpoint)
   if (data) {
@@ -87,7 +105,22 @@ export async function PATCH(
   // Fetch current state for audit diff
   const { data: oldLead } = await supabase.from("leads").select("*").eq("id", id).single();
 
+  if (
+    lostReasonMissing({
+      oldStatus: (oldLead as { status?: string } | null)?.status,
+      oldLostReason: (oldLead as { lost_reason?: string | null } | null)?.lost_reason,
+      newStatus: result.data.status,
+      newLostReason: result.data.lost_reason,
+    })
+  ) {
+    return NextResponse.json({ error: "Say why the lead is lost" }, { status: 400 });
+  }
+
   const updateData: Record<string, unknown> = normalizePhoneFields({ ...result.data });
+  // Reopening a junk lead drops its junk reason.
+  if ((oldLead as { status?: string } | null)?.status === "junk" && result.data.status && result.data.status !== "junk") {
+    updateData.junk_reason = null;
+  }
 
   // Handle status transitions
   if (result.data.status === "won" && !body.converted_at) {
@@ -164,6 +197,17 @@ export async function DELETE(
   // Capture before delete for audit
   const { data: oldLead } = await supabase.from("leads").select("*").eq("id", id).single();
 
+  // A task keeps its row when its lead goes (the link is set to null), which would leave a hand-over
+  // job on Home with no lead behind it. Open hand-over jobs go with the lead; plain tasks stay.
+  const admin = await createAdminClient();
+  const { data: removedJobs } = await admin
+    .from("tasks")
+    .delete()
+    .eq("lead_id", id)
+    .neq("kind", "general")
+    .neq("status", "done")
+    .select("id");
+
   const { error } = await supabase.from("leads").delete().eq("id", id);
 
   if (error) {
@@ -176,7 +220,7 @@ export async function DELETE(
       entityId: id,
       action: "delete",
       performedBy: dbUser.id,
-      changes: { record: { old: oldLead, new: null } },
+      changes: { record: { old: oldLead, new: null }, ...(removedJobs?.length ? { open_hand_over_jobs_removed: { old: removedJobs.length, new: 0 } } : {}) },
     });
   }
 

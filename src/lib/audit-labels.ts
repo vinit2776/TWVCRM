@@ -47,6 +47,19 @@ function summarizeContract(c: AuditChanges, action: string): AuditSummary | null
       detail: [newEndDate ? `now expires ${newEndDate}` : null, reason].filter(Boolean).join(" · ") || undefined,
     };
   }
+  if (action === "contract_addon_ended") {
+    // Keys are "<add-on name>: effective_until" and "<add-on name>: reason".
+    const untilKey = Object.keys(c).find((k) => k.endsWith(": effective_until"));
+    const reasonKey = Object.keys(c).find((k) => k.endsWith(": reason"));
+    const name = untilKey ? untilKey.slice(0, -": effective_until".length) : "Add-on";
+    const until = untilKey ? (c[untilKey].new as string | null) : null;
+    const reason = reasonKey ? (c[reasonKey].new as string | null) : null;
+    return {
+      label: until ? `${name} billing ends ${until}` : `${name} billing ended early`,
+      tone: "amber",
+      detail: reason ?? undefined,
+    };
+  }
   if (action === "rent_month_waived" && has(c, "waived_month")) {
     return {
       label: `Rent billing waived for ${String(c.waived_month.new).slice(0, 7)}`,
@@ -61,6 +74,36 @@ function summarizeContract(c: AuditChanges, action: string): AuditSummary | null
 }
 
 function summarizeVendorBill(c: AuditChanges, action: string): AuditSummary | null {
+  // ── Deductions: credit notes, discounts, damage recoveries ─────────────
+  if (has(c, "deduction_decided")) {
+    const text = String(c.deduction_decided.new ?? "");
+    const accepted = text.startsWith("accepted");
+    return {
+      label: accepted ? "Deduction accepted" : "Deduction rejected",
+      tone: accepted ? "green" : "red",
+      flag: true,
+      detail: text.replace(/^(accepted|rejected)\s*/, "") || undefined,
+    };
+  }
+  if (has(c, "deduction_added")) {
+    const reset = has(c, "approval_reset");
+    return {
+      label: reset ? "Deduction claimed — sent back for approval" : "Deduction claimed",
+      tone: "amber",
+      flag: true,
+      detail: String(c.deduction_added.new ?? "") || undefined,
+    };
+  }
+  if (has(c, "deduction_withdrawn")) {
+    return { label: "Deduction withdrawn", tone: "grey", detail: String(c.deduction_withdrawn.old ?? "") || undefined };
+  }
+  if (has(c, "deduction_credit_note_attached")) {
+    return { label: "Vendor credit note attached", tone: "green", detail: String(c.deduction_credit_note_attached.new ?? "") || undefined };
+  }
+  if (has(c, "deduction_proof_added")) {
+    return { label: "Deduction proof added", tone: "blue", detail: String(c.deduction_proof_added.new ?? "") || undefined };
+  }
+
   // ── Admin rollbacks (src/lib/procurement/admin-rollback.ts) ────────────
   if (action === "rollback") {
     const kind = (c.rollback_kind?.new as string | null) ?? "";

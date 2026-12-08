@@ -1,7 +1,10 @@
 "use client";
 
+import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
+import { BillAmcPanel, type BillAmcPo } from "@/components/procurement/bill-amc-panel";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
+import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
@@ -42,6 +45,8 @@ import { VendorEmailBanner } from "@/components/finance-intelligence/vendor-emai
 import { ElectricityBillBreakupCard } from "@/components/procurement/electricity-bill-breakup-card";
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
+import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
+import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
@@ -52,6 +57,8 @@ import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 type ChainData = {
+  /** What is left of the PO's advance; null until the advance has been paid. */
+  advanceUsage?: { advance: number; applied: number; legacyCredit: number; unused: number } | null;
   bill: {
     id: string; bill_number: string; invoice_number: string | null;
     edit_count?: number | null; last_edited_at?: string | null; last_edit_summary?: string | null;
@@ -88,9 +95,25 @@ type ChainData = {
     billing_cycle: ServicePoBillingCycle | null;
     cycle_count: number | null;
     unit_cost_per_cycle: number | null;
+    opening_cycles?: number | null;
+    amc_coverage_type?: string | null;
+    amc_start_date?: string | null;
+    amc_end_date?: string | null;
+    amc_visits_covered?: number | null;
+    amc_status?: string | null;
+    amc_terminated_at?: string | null;
+    amc_termination_reason?: string | null;
+    amc_contact_name?: string | null;
+    amc_helpline_number?: string | null;
+    amc_contact_email?: string | null;
     orderer: { id: string; full_name: string } | null;
-    purchase_order_items?: Array<{ id: string; item_name: string; quantity_ordered: number; unit: string; unit_price: number | null }>;
+    purchase_order_items?: Array<{
+      id: string; item_name: string; quantity_ordered: number; unit: string; unit_price: number | null;
+      linked_asset?: { id: string; name: string; asset_code: string | null; serial_number: string | null; make: string | null; model: string | null; location: { name: string } | null } | null;
+    }>;
   } | null;
+  poBills?: Array<{ id: string; bill_number: string; total_amount: number; approval_status: string; payment_status: string; service_report_id: string | null }>;
+  visitsLogged?: number;
   mr: {
     id: string; pr_number: string; department: string;
     total_estimated_amount: number | null; created_at: string;
@@ -137,6 +160,8 @@ export default function VendorBillDetailPage() {
   // Approval
   const [approveLoading, setApproveLoading] = useState(false);
   const [approveDialog, setApproveDialog] = useState(false);
+  // Discount / credit-note claims on this bill (reported by the Deductions card)
+  const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
@@ -169,6 +194,12 @@ export default function VendorBillDetailPage() {
 
   // GST update
   const [gstDialog, setGstDialog] = useState(false);
+  const [applyDialog, setApplyDialog] = useState(false);
+  const [applyAmount, setApplyAmount] = useState("");
+  const [applyLoading, setApplyLoading] = useState(false);
+  const [unwindDialog, setUnwindDialog] = useState(false);
+  const [unwindReason, setUnwindReason] = useState("");
+  const [unwindLoading, setUnwindLoading] = useState(false);
   const [gstAmountInput, setGstAmountInput] = useState<string>("");
   const [gstZeroConfirm, setGstZeroConfirm] = useState(false);
   const [gstLoading, setGstLoading] = useState(false);
@@ -432,6 +463,45 @@ export default function VendorBillDetailPage() {
     }
   };
 
+  const applyAdvance = async () => {
+    const amount = parseFloat(applyAmount);
+    if (!(amount > 0)) { toast.error("Enter an amount above zero"); return; }
+    setApplyLoading(true);
+    try {
+      const res = await fetch(`/api/procurement/bills/${id}/apply-advance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error || "Could not apply the advance"); return; }
+      toast.success("Advance applied to this bill");
+      setApplyDialog(false);
+      await fetchAll();
+    } finally {
+      setApplyLoading(false);
+    }
+  };
+
+  const unwindCredit = async () => {
+    setUnwindLoading(true);
+    try {
+      const res = await fetch(`/api/procurement/bills/${id}/unwind-credit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: unwindReason }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error || "Could not take back the credit"); return; }
+      toast.success("Credit taken back");
+      setUnwindDialog(false);
+      setUnwindReason("");
+      await fetchAll();
+    } finally {
+      setUnwindLoading(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -444,6 +514,15 @@ export default function VendorBillDetailPage() {
 
   const vendor = bill.procurement_vendors as { id: string; name: string; contact_name?: string; contact_phone?: string } | null;
   const billGst   = Number(bill.gst_amount ?? 0);
+  // Claims must be decided before approving; accepted ones lower what Accounts will pay.
+  const deductionLikes = deductionRows.map((r) => ({
+    kind: r.kind, status: r.status,
+    claimed_amount: Number(r.claimed_amount), claimed_gst: Number(r.claimed_gst),
+    accepted_amount: r.accepted_amount == null ? null : Number(r.accepted_amount),
+    accepted_gst: r.accepted_gst == null ? null : Number(r.accepted_gst),
+  }));
+  const deductionApproveBlock = deductionsBlockApproval(deductionLikes);
+  const acceptedDeductions = acceptedDeductionTotal(deductionLikes);
   const remaining = Number(bill.total_amount) + billGst - Number(bill.amount_paid);
   const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
@@ -468,7 +547,16 @@ export default function VendorBillDetailPage() {
     advance_payment_mode?: string | null; advance_payment_reference?: string | null;
     advance_payment_date?: string | null;
   } | null;
-  const hasAdvanceCredit = linkedPo?.advance_status === "processed" && (linkedPo?.advance_amount ?? 0) > 0;
+  const advUsage = chain?.advanceUsage ?? null;
+  const standingLinesSum = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null; amount: number }>)
+    .filter((p) => !p.reversed_at).reduce((sum, p) => sum + Number(p.amount), 0);
+  // Paid amount with no payment line behind it: the old advance pre-credit.
+  const unrecordedCredit = Math.round((Number(bill.amount_paid ?? 0) - standingLinesSum) * 100) / 100;
+  const advanceHasRef = !!linkedPo?.advance_payment_reference?.trim();
+  const canApplyAdvance =
+    ["accounts", "admin"].includes(currentUserRole ?? "") &&
+    bill.approval_status === "approved" &&
+    !!advUsage && advUsage.unused > 0.01 && remaining > 0.01 && advanceHasRef;
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   const isGoods = !chain?.po || chain.po.po_type !== "service";
@@ -539,6 +627,8 @@ export default function VendorBillDetailPage() {
         current={{ label: bill.bill_number }}
         fallbackParent={{ href: "/procurement/bills", label: "Vendor Bills" }}
       />
+      <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
+
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -613,11 +703,15 @@ export default function VendorBillDetailPage() {
                   setApproveDialog(true);
                 }}
                 className="bg-green-600 hover:bg-green-700"
-                disabled={approveLoading || rejectLoading}
+                disabled={approveLoading || rejectLoading || !!deductionApproveBlock}
+                title={deductionApproveBlock ?? undefined}
               >
                 {approveLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
                 <CheckCircle2 className="h-4 w-4 mr-1" /> Approve
               </Button>
+              {deductionApproveBlock && (
+                <p className="basis-full text-xs text-amber-700">{deductionApproveBlock} See Discounts &amp; credit notes below.</p>
+              )}
             </>
           )}
           {bill.approval_status === "approved" &&
@@ -707,6 +801,21 @@ export default function VendorBillDetailPage() {
               It is ignored by every queue, total and duplicate check, and can&apos;t be edited.
               {bill.withdrawn_reason ? ` Reason: ${bill.withdrawn_reason}` : ""}
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* What the invoice check found when this bill was entered — so the approver sees the warning the form showed */}
+      {bill.invoice_check && bill.invoice_check.findings.length > 0 && !["approved", "paid"].includes(bill.approval_status) && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm text-amber-900">
+            <p className="font-medium">When this bill was entered, the uploaded invoice differed from what was typed</p>
+            <ul className="mt-1 list-disc pl-4 space-y-0.5">
+              {bill.invoice_check.findings.map((f) => <li key={f.code}>{f.message}</li>)}
+            </ul>
+            {bill.invoice_check.override_reason && <p className="mt-1">Reason given for saving anyway: <span className="font-medium">{bill.invoice_check.override_reason}</span></p>}
+            <p className="mt-1 text-xs text-amber-800">Compare with the invoice before approving. This is a guide, read automatically from the file.</p>
           </div>
         </div>
       )}
@@ -860,6 +969,16 @@ export default function VendorBillDetailPage() {
               documents={bill.vendor_bill_documents ?? []}
               onChanged={fetchAll}
             />
+            <BillDeductionsCard
+              billId={bill.id}
+              approvalStatus={bill.approval_status}
+              paymentStatus={bill.payment_status}
+              totalAmount={Number(bill.total_amount)}
+              gstAmount={Number(bill.gst_amount ?? 0)}
+              canDecide={currentUserRole === "admin" && bill.approval_status === "pending"}
+              onLoaded={setDeductionRows}
+              onChanged={fetchAll}
+            />
             {bill.notes && (
               <div className="flex items-start gap-2.5">
                 <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
@@ -905,17 +1024,29 @@ export default function VendorBillDetailPage() {
                 )}
                 {/* Resubmit affordance — typical use case: original amount was GST-inclusive. */}
                 <div className="pl-[26px] pt-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setResubmitAmount(String(bill.total_amount ?? ""));
-                      setResubmitDialog(true);
-                    }}
-                  >
-                    <RefreshCcw className="h-3.5 w-3.5 mr-1.5" />
-                    Edit amount & resubmit
-                  </Button>
+                  {bill.electricity_bill_id ? (
+                    // The amount here is built from the meter lines, so correcting only the total
+                    // would leave the lines and the customer bill on the old figures.
+                    <p className="text-xs text-muted-foreground">
+                      This bill comes from an electricity bill. Correct its lines on the{" "}
+                      <Link href="/procurement/electricity" className="text-primary underline underline-offset-2">
+                        Electricity page
+                      </Link>{" "}
+                      — it goes back to draft when rejected, and saving there resubmits this bill and recalculates the customer bills.
+                    </p>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setResubmitAmount(String(bill.total_amount ?? ""));
+                        setResubmitDialog(true);
+                      }}
+                    >
+                      <RefreshCcw className="h-3.5 w-3.5 mr-1.5" />
+                      Edit amount & resubmit
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -969,20 +1100,53 @@ export default function VendorBillDetailPage() {
                 <span className="font-medium text-amber-700">{formatCurrency(Number(bill.approved_amount))}</span>
               </div>
             )}
-            {hasAdvanceCredit && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground text-orange-700">
-                  Advance Paid
-                  {linkedPo?.advance_payment_mode && (
-                    <span className="ml-1 text-xs">
-                      ({PO_ADVANCE_PAYMENT_MODE_LABELS[linkedPo.advance_payment_mode] ?? linkedPo.advance_payment_mode}
-                      {linkedPo.advance_payment_reference ? ` · ${linkedPo.advance_payment_reference}` : ""})
-                    </span>
-                  )}
-                </span>
-                <span className="font-medium text-orange-700">
-                  − {formatCurrency(Math.min(linkedPo!.advance_amount!, bill.total_amount))}
-                </span>
+            {advUsage && advUsage.advance > 0 && (
+              <div className="rounded-md border border-orange-200 bg-orange-50/60 px-3 py-2 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-orange-800 font-medium">
+                    PO advance
+                    {linkedPo?.advance_payment_mode && (
+                      <span className="ml-1 font-normal">
+                        ({PO_ADVANCE_PAYMENT_MODE_LABELS[linkedPo.advance_payment_mode] ?? linkedPo.advance_payment_mode}
+                        {linkedPo.advance_payment_reference ? ` · ${linkedPo.advance_payment_reference}` : ""})
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-medium">{formatCurrency(advUsage.advance)}</span>
+                </div>
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Applied to bills</span>
+                  <span>{formatCurrency(advUsage.applied + advUsage.legacyCredit)}</span>
+                </div>
+                <div className="flex justify-between font-medium">
+                  <span>Still unused</span>
+                  <span>{formatCurrency(advUsage.unused)}</span>
+                </div>
+                {canApplyAdvance && (
+                  <button
+                    type="button"
+                    onClick={() => { setApplyAmount(String(Math.min(advUsage.unused, remaining))); setApplyDialog(true); }}
+                    className="font-medium text-orange-800 underline"
+                  >
+                    Apply advance to this bill
+                  </button>
+                )}
+                {advUsage.unused > 0.01 && !advanceHasRef && (
+                  <p className="text-amber-800">
+                    This advance has no payment reference, so it cannot be applied. An admin can reopen it from the PO&apos;s Correct menu, and Accounts then record it again with its UTR or cheque number in Acc Payables.
+                  </p>
+                )}
+              </div>
+            )}
+            {unrecordedCredit > 0.005 && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1">
+                <p className="font-medium">{formatCurrency(unrecordedCredit)} shows as paid with no payment record.</p>
+                <p>It was credited from the PO advance before advances were tracked, so there is no UTR or date for it. Ask Accounts to confirm it against the bank statement.</p>
+                {currentUserRole === "admin" && (
+                  <button type="button" onClick={() => setUnwindDialog(true)} className="font-medium underline">
+                    Not paid? Take back this credit
+                  </button>
+                )}
               </div>
             )}
             <div className="flex justify-between text-sm">
@@ -1162,6 +1326,17 @@ export default function VendorBillDetailPage() {
         </CardContent>
       </Card>
 
+      {/* AMC details, so an AMC invoice is never approved blind */}
+      {chain?.po && chain.po.po_type === "service" && chain.po.amc_start_date && (
+        <BillAmcPanel
+          po={chain.po as BillAmcPo}
+          thisBill={{ id: bill.id, total_amount: Number(bill.total_amount), service_report_id: (bill as { service_report_id?: string | null }).service_report_id ?? null }}
+          bills={chain.poBills ?? []}
+          reports={chain.serviceReports}
+          visitsLogged={chain.visitsLogged ?? 0}
+        />
+      )}
+
       {/* Document Chain */}
       {chain && (
         <Card>
@@ -1277,6 +1452,8 @@ export default function VendorBillDetailPage() {
                 </div>
               </div>
             )}
+
+            {chain.po && <BillItemHistory billId={id} />}
 
             {/* Delivery Challans (goods) */}
             {isGoods && chain.deliveryChallans.length > 0 && chain.deliveryChallans.map((dc) => (
@@ -1488,6 +1665,60 @@ export default function VendorBillDetailPage() {
         </Card>
       )}
 
+      {/* Apply advance */}
+      <Dialog open={applyDialog} onOpenChange={setApplyDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Apply advance to this bill</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-2 text-sm">
+            <p className="text-muted-foreground">
+              Invoice {formatCurrency(Number(bill.total_amount))}{billGst > 0 ? ` + GST ${formatCurrency(billGst)}` : ""}, paid so far {formatCurrency(Number(bill.amount_paid))},
+              still owed {formatCurrency(Math.max(0, remaining))}. Unused advance: {formatCurrency(advUsage?.unused ?? 0)}.
+            </p>
+            {billGst === 0 && (
+              <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                No GST is entered on this bill. If the invoice carries GST, set it first (Set GST amount), so the balance and the Paid status are right.
+              </p>
+            )}
+            <div className="space-y-1.5">
+              <Label>Amount to apply (₹)</Label>
+              <Input type="number" min="0" step="0.01" value={applyAmount} onChange={(e) => setApplyAmount(e.target.value)} />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This adds a payment line carrying the advance&apos;s own date and reference ({linkedPo?.advance_payment_reference ?? "—"}). It can be reversed like any payment.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setApplyDialog(false)}>Cancel</Button>
+            <Button onClick={applyAdvance} disabled={applyLoading}>
+              {applyLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} Apply advance
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Take back an unrecorded advance credit (admin) */}
+      <Dialog open={unwindDialog} onOpenChange={setUnwindDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Take back the advance credit</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-2 text-sm">
+            <p className="text-muted-foreground">
+              This removes {formatCurrency(Math.max(0, unrecordedCredit))} from the amount paid on this bill, because there is no payment record behind it.
+              Payments Accounts recorded are not touched. The bill will read as owing that amount again.
+            </p>
+            <div className="space-y-1.5">
+              <Label>Why (at least 10 characters)</Label>
+              <Textarea value={unwindReason} onChange={(e) => setUnwindReason(e.target.value)} placeholder="e.g. No transfer found on the bank statement for 3 Jun" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setUnwindDialog(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={unwindCredit} disabled={unwindLoading || unwindReason.trim().length < 10}>
+              {unwindLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} Take back credit
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Approve Invoice Dialog */}
       <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
         <DialogContent>
@@ -1498,6 +1729,13 @@ export default function VendorBillDetailPage() {
             <p className="text-sm text-muted-foreground">
               Invoice total: <strong>{formatCurrency(Number(bill.total_amount))}</strong>
             </p>
+            {acceptedDeductions > 0 && (
+              <p className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900" data-testid="approve-net-payable">
+                Accepted deductions of {formatCurrency(acceptedDeductions)} lower what Accounts pays: invoice incl. GST{" "}
+                {formatCurrency(billGrossPayable(bill.total_amount, bill.gst_amount))} → net payable{" "}
+                <strong>{formatCurrency(netPayable(billGrossPayable(bill.total_amount, bill.gst_amount), deductionLikes))}</strong>.
+              </p>
+            )}
 
             {bill.out_of_tolerance && (
               <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 cursor-pointer">

@@ -21,8 +21,9 @@ import type { ProcurementVendor, PurchaseOrder, Company, RecurringBillRule } fro
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
-import { checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
+import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
+import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
@@ -87,6 +88,8 @@ function NewVendorBillForm() {
 
   // File upload state
   const [invoiceFile, setInvoiceFile] = useState<File | null>(null);
+  // Discounts / credit notes claimed with this bill (optional)
+  const [deductionDrafts, setDeductionDrafts] = useState<DeductionDraft[]>([]);
   // Advisory read of the uploaded invoice (never blocks, never overwrites typed values)
   const [invoiceCheck, setInvoiceCheck] = useState<InvoiceCheckState>({ status: "idle" });
   const extractSeq = useRef(0);
@@ -124,19 +127,16 @@ function NewVendorBillForm() {
     });
   }, []);
 
-  // Companies — for standalone bills (no PO), default to the first once loaded.
+  // Companies — deliberately not preselected for standalone bills (no PO): a default is easy to
+  // overlook and books the bill to the wrong company. The user must choose; submit is gated on it.
   useEffect(() => {
     fetch("/api/companies")
       .then((r) => r.json())
       .then((j) => {
         const all: Company[] = j.data || [];
         setCompanies(all);
-        if (!poId && !companyId && all.length > 0) {
-          setCompanyId(all[0].id);
-        }
       })
       .catch(() => setCompanies([]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // When ?replaces=<id> is present, fetch the predecessor bill so we can show its
@@ -443,6 +443,10 @@ function NewVendorBillForm() {
     // File is mandatory when linked to a PO
     if (poId && !invoiceFile) return "Please upload the vendor invoice file";
     if (showElectricity && !elecStatus.ok) return elecStatus.reason ?? "Choose the location this electricity bill is for";
+    for (const d of deductionDrafts) {
+      const problem = draftProblem(d);
+      if (problem) return `Deduction: ${problem}`;
+    }
     return null;
   };
 
@@ -484,6 +488,14 @@ function NewVendorBillForm() {
         invoiceFileUrl = urlData.publicUrl;
       }
 
+      let deductions: Awaited<ReturnType<typeof draftsToPayload>> = [];
+      try {
+        deductions = await draftsToPayload(deductionDrafts);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not upload the deduction files");
+        return;
+      }
+
       const payload = {
         po_id: poId ?? null,
         company_id: companyId || null,
@@ -495,7 +507,9 @@ function NewVendorBillForm() {
         gst_amount: parseFloat(gstAmount) || 0,
         notes: notes.trim() || null,
         invoice_file_url: invoiceFileUrl,
+        invoice_check: invoiceCheck.status === "ok" ? buildInvoiceCheckRecord(invoiceCheck.extracted, invoiceFindings) : null,
         replaces_bill_id: replacesBill?.id ?? null,
+        deductions,
         ...(needsToleranceReason ? { tolerance_exception_reason: toleranceReason.trim() } : {}),
         ...(showElectricity
           ? {
@@ -1091,6 +1105,25 @@ function NewVendorBillForm() {
               </span>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Discounts &amp; credit notes <span className="text-xs font-normal text-muted-foreground">(optional)</span></CardTitle>
+        </CardHeader>
+        <CardContent>
+          <BillDeductionsEditor
+            drafts={deductionDrafts}
+            onChange={setDeductionDrafts}
+            gstRatePercent={(() => {
+              const base = parseFloat(totalAmount);
+              const gst = parseFloat(gstAmount);
+              return base > 0 && gst > 0 ? Math.round((gst / base) * 10000) / 100 : 0;
+            })()}
+            billTotal={parseFloat(totalAmount) || 0}
+            billGst={parseFloat(gstAmount) || 0}
+          />
         </CardContent>
       </Card>
 

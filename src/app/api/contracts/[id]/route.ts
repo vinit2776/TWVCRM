@@ -2,20 +2,30 @@ import { NextRequest, NextResponse } from "next/server";
 import { loadDepositCollection } from "@/lib/deposit-instalment-server";
 import { partialDepositWarning } from "@/lib/deposit-activation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { syncAddonsToContractTerm } from "@/lib/contract-addon-sync";
 import { autoUpdateLeadStatus } from "@/lib/auto-status";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { CONTRACT_STATUS_TRANSITIONS, ACTIVATION_UNBLOCKING_PURPOSE, CONTRACT_PRE_ACTIVATION_STATUSES, canWithdrawContract } from "@/lib/constants";
 import { unbilledMonths, type RentCoverage } from "@/lib/billing-months";
-import { renewalChainContractIds } from "@/lib/renewal-chain";
+import { renewalChainContractIds, fetchProrataCoverageByProposal } from "@/lib/renewal-chain";
 import { getRenewalProrataGate, PRORATA_UNSENT_ERROR } from "@/lib/renewal-prorata";
+import { loadProrataShortfall, type ProrataShortfall } from "@/lib/prorata-shortfall-server";
+import {
+  PRORATA_SHORTFALL_REASON_MIN_LENGTH,
+  canAcceptProrataShortfall,
+  prorataShortfallWarning,
+} from "@/lib/prorata-shortfall";
 import { setUserActive } from "@/lib/cosec";
 import { createUnifiVoucher, revokeUnifiVoucher, calcVoucherMinutes, siteConfigFromLocation, siteConfigForStoredVoucher, buildVoucherNote, isUnifiLocation } from "@/lib/unifi";
 import { buildContractDepositSnapshot } from "@/lib/proposal-deposit-claim";
 import { resolveContractCommitment } from "@/lib/contract-commitment";
 import { hasCommitmentTerms } from "@/lib/proposal-terms";
 import { canCompleteOn } from "@/lib/contract-exit";
+import { isEscalationCycle } from "@/lib/escalation-cycle";
+import { syncCyclePhases, CYCLE_FIXED_LINES_ERROR } from "@/lib/escalation-cycle-server";
+import { hasFixedLines } from "@/lib/line-item-escalation";
 import { completeExitOnTerminate, getLiveExit } from "@/lib/contract-exit-server";
 
 export async function GET(
@@ -29,7 +39,7 @@ export async function GET(
 
   const { data, error } = await supabase
     .from("contracts")
-    .select("*, lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, pan_number, gst_number, street, city, state, zip_code, country, entity_type), proposal:proposals!contracts_proposal_id_fkey(id, proposal_number, title, location_id, payment_status, deposit_payment_status, payment_received_at, deposit_payment_received_at, security_deposit_months, tenure_months, lock_in_months, notice_period_months), commitment_overridden_by_user:users!contracts_commitment_overridden_by_fkey(full_name), location:locations!contracts_location_id_fkey(id, name, code, address, city, state, proposal_amenity_icons, agreement_terms), signed_document:documents!contracts_signed_document_id_fkey(id, title, file_name, file_path, mime_type, size_bytes, created_at), sent_by_user:users!contracts_sent_by_fkey(full_name), viewed_by_user:users!contracts_viewed_by_fkey(full_name), accepted_by_user:users!contracts_accepted_by_fkey(full_name), rejected_by_user:users!contracts_rejected_by_fkey(full_name), activated_by_user:users!contracts_activated_by_fkey(full_name), terminated_by_user:users!contracts_terminated_by_fkey(full_name), renewed_by_user:users!contracts_renewed_by_fkey(full_name), created_by_user:users!contracts_created_by_fkey(full_name), rate_phases:contract_rate_phases(*)")
+    .select("*, lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, pan_number, gst_number, street, city, state, zip_code, country, entity_type), proposal:proposals!contracts_proposal_id_fkey(id, proposal_number, title, location_id, payment_status, deposit_payment_status, payment_received_at, deposit_payment_received_at, security_deposit_months, tenure_months, lock_in_months, notice_period_months), commitment_overridden_by_user:users!contracts_commitment_overridden_by_fkey(full_name), location:locations!contracts_location_id_fkey(id, name, code, address, city, state, proposal_amenity_icons, agreement_terms), signed_document:documents!contracts_signed_document_id_fkey(id, title, file_name, file_path, mime_type, size_bytes, created_at), sent_by_user:users!contracts_sent_by_fkey(full_name), viewed_by_user:users!contracts_viewed_by_fkey(full_name), accepted_by_user:users!contracts_accepted_by_fkey(full_name), rejected_by_user:users!contracts_rejected_by_fkey(full_name), activated_by_user:users!contracts_activated_by_fkey(full_name), terminated_by_user:users!contracts_terminated_by_fkey(full_name), renewed_by_user:users!contracts_renewed_by_fkey(full_name), created_by_user:users!contracts_created_by_fkey(full_name), rate_phases:contract_rate_phases(*), recurring_addons:contract_addons(*)")
     .eq("id", id)
     .single();
 
@@ -86,10 +96,17 @@ export async function GET(
     ? await getRenewalProrataGate(createAdminClient(), data)
     : null;
 
+  // A part-paid first invoice the contract could still activate on (shown on the contract page).
+  const proposalPaymentStatus = (data.proposal as { payment_status?: string } | null)?.payment_status;
+  const prorataShortfall = data.proposal_id && !data.deposit_carried_from && data.status === "accepted" && proposalPaymentStatus !== "paid"
+    ? await loadProrataShortfall(createAdminClient(), data.proposal_id)
+    : null;
+
   return NextResponse.json({
     data: {
       ...data,
       ...actorNames,
+      prorata_shortfall: prorataShortfall,
       parent_contract: parentContract,
       escalation_decision: escalationDecision,
       renewal_prorata_blocking: renewalProrataGate?.blocking ?? false,
@@ -141,6 +158,13 @@ export async function PATCH(
     allowedFields.po_number = trimmed;
   }
 
+  if (body.escalation_cycle_months !== undefined) {
+    if (body.escalation_cycle_months !== null && !isEscalationCycle(body.escalation_cycle_months)) {
+      return NextResponse.json({ error: "Escalation cycle must be 11 or 12 months, or off" }, { status: 400 });
+    }
+    allowedFields.escalation_cycle_months = body.escalation_cycle_months;
+  }
+
   if (Object.keys(allowedFields).length === 0) {
     return NextResponse.json({ error: "No valid fields" }, { status: 400 });
   }
@@ -148,6 +172,34 @@ export async function PATCH(
   const { data: oldContract } = await supabase.from("contracts").select("*").eq("id", id).single();
   if (!oldContract) {
     return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+  }
+
+  // The cycle is part of the agreement the customer signs: it can only be
+  // changed while the contract is still a draft. After that it is locked, like
+  // the stepped fees generated from it.
+  if (
+    "escalation_cycle_months" in allowedFields &&
+    (allowedFields.escalation_cycle_months ?? null) !== (oldContract.escalation_cycle_months ?? null)
+  ) {
+    if (oldContract.status !== "draft") {
+      return NextResponse.json(
+        { error: "The escalation cycle can only be changed while the contract is a draft. It is part of the agreement once sent." },
+        { status: 409 }
+      );
+    }
+    if (allowedFields.escalation_cycle_months && hasFixedLines(oldContract.items)) {
+      return NextResponse.json({ error: CYCLE_FIXED_LINES_ERROR }, { status: 400 });
+    }
+  }
+  // The cycle's steps count from the phase anchor. While it still follows the
+  // start date, moving the start date moves it too (activation does the same).
+  if (
+    oldContract.escalation_cycle_months &&
+    allowedFields.start_date &&
+    allowedFields.start_date !== oldContract.start_date &&
+    oldContract.phase_start_date === oldContract.start_date
+  ) {
+    allowedFields.phase_start_date = allowedFields.start_date;
   }
 
   // Preserve document history when the signed document is swapped through
@@ -271,6 +323,8 @@ export async function PATCH(
   let prorataSatisfiedByInvoice: string | null = null;
   // Set when the contract activates with a part-paid deposit (see the snapshot below).
   let partialDepositClaimed: { paid: number; required: number; pending: number } | null = null;
+  // Set when the contract activates while the proposal's first invoice is a little short.
+  let prorataShortfallAccepted: { shortfall: ProrataShortfall; reason: string | null } | null = null;
   // Set when a never-activated contract is closed via Withdraw (stored as
   // `terminated`), so the audit trail distinguishes it from a live termination.
   let withdrawnBeforeActivation = false;
@@ -390,8 +444,15 @@ export async function PATCH(
           prorataInvoice = attributed ?? null;
         }
 
+        // A part-paid first invoice within the agreed bands may still activate
+        // (see src/lib/prorata-shortfall.ts); the balance stays open on the statement.
+        const shortfall = proposal.payment_status !== "paid" && !prorataInvoice
+          ? await loadProrataShortfall(createAdminClient(), oldContract.proposal_id)
+          : null;
+        const shortfallAcceptable = !!shortfall && (shortfall.tier === "small" || shortfall.tier === "wide");
+
         const missing: string[] = [];
-        if (proposal.payment_status !== "paid" && !prorataInvoice) {
+        if (proposal.payment_status !== "paid" && !prorataInvoice && !shortfallAcceptable) {
           missing.push("pro-rata / first invoice payment");
         }
         const depositRequired = Number(proposal.security_deposit_months || 0) > 0;
@@ -425,6 +486,31 @@ export async function PATCH(
           return NextResponse.json({
             error: `Cannot activate: ${missing.join(" and ")} not yet collected on the linked proposal`,
           }, { status: 400 });
+        }
+        if (shortfall && shortfallAcceptable) {
+          if (!canAcceptProrataShortfall(shortfall.tier, dbUser?.role)) {
+            return NextResponse.json({
+              error: `${prorataShortfallWarning(shortfall)} Only an admin or manager can activate with a shortfall this size.`,
+              code: "PRORATA_SHORTFALL_APPROVER_REQUIRED",
+              shortfall,
+            }, { status: 403 });
+          }
+          if (body.acknowledge_prorata_shortfall !== true) {
+            return NextResponse.json({
+              error: `${prorataShortfallWarning(shortfall)} Confirm to activate with this balance still to collect (do this from the contract page).`,
+              code: "PRORATA_SHORTFALL_ACK_REQUIRED",
+              shortfall,
+            }, { status: 409 });
+          }
+          const shortfallReason = typeof body.prorata_shortfall_reason === "string" ? body.prorata_shortfall_reason.trim() : "";
+          if (shortfall.tier === "wide" && shortfallReason.length < PRORATA_SHORTFALL_REASON_MIN_LENGTH) {
+            return NextResponse.json({
+              error: `Say why this can start before the invoice is nearly paid (at least ${PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters).`,
+              code: "PRORATA_SHORTFALL_REASON_REQUIRED",
+              shortfall,
+            }, { status: 400 });
+          }
+          prorataShortfallAccepted = { shortfall, reason: shortfallReason || null };
         }
         if (partialDepositAtActivation && body.acknowledge_partial_deposit !== true) {
           return NextResponse.json({
@@ -605,6 +691,28 @@ export async function PATCH(
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // Add-ons left on the default dates follow the term when it moves.
+  if (oldContract.start_date && oldContract.end_date && data?.start_date && data?.end_date) {
+    await syncAddonsToContractTerm(
+      createAdminClient(),
+      id,
+      { start: oldContract.start_date as string, end: oldContract.end_date as string },
+      { start: data.start_date as string, end: data.end_date as string }
+    );
+  }
+
+  // Keep the stepped fees in step with whatever just moved (dates, cycle, or
+  // the activation re-anchor). Failing loudly: a stale schedule bills the wrong fee.
+  if (data?.escalation_cycle_months || oldContract.escalation_cycle_months) {
+    const cycleSync = await syncCyclePhases(createAdminClient(), id, { activating: body.status === "active" });
+    if (!cycleSync.ok) {
+      return NextResponse.json(
+        { error: `Saved, but the escalation schedule could not be updated: ${cycleSync.error}. Save again before sending the agreement.` },
+        { status: 500 }
+      );
+    }
+  }
+
   // Close the exit workflow when a live contract is terminated: marks the exit
   // completed and tells the team. A no-op when there was no exit.
   if (body.status === "terminated" && oldContract.status !== "terminated" && !withdrawnBeforeActivation) {
@@ -629,6 +737,13 @@ export async function PATCH(
     }
     if (partialDepositClaimed) {
       auditChanges["deposit_activated_while_part_paid"] = { old: null, new: { paid: partialDepositClaimed.paid, required: partialDepositClaimed.required, pending: partialDepositClaimed.pending } };
+    }
+    if (prorataShortfallAccepted) {
+      const { shortfall, reason } = prorataShortfallAccepted;
+      auditChanges["prorata_activated_while_short"] = {
+        old: null,
+        new: { statement: shortfall.statement_number, paid: shortfall.paid, total: shortfall.total, balance: shortfall.balance, tier: shortfall.tier, reason },
+      };
     }
     if (prorataSatisfiedByInvoice) {
       auditChanges["prorata_satisfied_by_invoice"] = { old: null, new: prorataSatisfiedByInvoice };
@@ -691,13 +806,16 @@ export async function PATCH(
         .from("billing_statements")
         .select("contract_id, billed_on_behalf_of_contract_id, statement_type, period_start, period_end, prepaid_month, prepaid_year, voided_at")
         .in("contract_id", chain);
+      const prorata = oldContract.proposal_id
+        ? (await fetchProrataCoverageByProposal(admin, [oldContract.proposal_id as string])).get(oldContract.proposal_id as string) ?? []
+        : [];
 
       const missing = unbilledMonths({
         startDate: oldContract.start_date as string,
         endDate: oldContract.end_date as string,
         createdAt: oldContract.created_at as string,
         today: new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10),
-        statements: (existing ?? []) as RentCoverage[],
+        statements: [...((existing ?? []) as RentCoverage[]), ...prorata.map((s) => ({ ...s, contract_id: id }))],
         contractId: id,
         contractStatus: oldContract.status as string,
       });

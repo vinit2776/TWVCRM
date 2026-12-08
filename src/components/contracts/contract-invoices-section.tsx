@@ -20,12 +20,15 @@ import { unbilledMonths, backfillableRentMonths, type BillingMonth } from "@/lib
 import { toast } from "sonner";
 import { StatementLifecycleBadge, StatementQuickActions } from "@/components/accounting/statement-lifecycle";
 import { WaiveRentMonthDialog } from "@/components/billing/waive-rent-month-dialog";
+import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 import { RENT_WAIVER_KIND_LABELS, type StoredRentWaiverKind } from "@/lib/constants";
 
 interface Statement {
   id: string;
   statement_number: string;
   contract_id: string | null;
+  contract?: { id: string; contract_number: string } | null;
+  on_behalf?: { id: string; contract_number: string } | null;
   billed_on_behalf_of_contract_id: string | null;
   statement_type: string;
   prepaid_month: number | null;
@@ -92,13 +95,9 @@ interface ContractInvoicesSectionProps {
   contractId: string;
   billingMode?: 'proforma_first' | 'gst_direct' | null;
   contractStatus?: string;
-  /** Proposal linked to this contract — the pro-rata invoice that was
-   *  collected before activation lives on the proposal, not the contract,
-   *  so it needs its own lookup rather than showing up in `statements`. */
+  /** Proposal linked to this contract — its pro-rata invoice is rent the
+   *  contract never owned as a row, read here as coverage for the gap check. */
   proposalId?: string;
-  proposalNumber?: string;
-  prorataPaymentStatus?: string;
-  prorataPaymentReceivedAt?: string;
   billingCycle?: string | null;
   nextBillingDate?: string | null;
   startDate?: string | null;
@@ -145,9 +144,6 @@ export function ContractInvoicesSection({
   billingMode,
   contractStatus,
   proposalId,
-  proposalNumber,
-  prorataPaymentStatus,
-  prorataPaymentReceivedAt,
   billingCycle,
   nextBillingDate,
   startDate,
@@ -167,6 +163,10 @@ export function ContractInvoicesSection({
   );
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [prorataStatement, setProrataStatement] = useState<Statement | null>(null);
+  // The gap check must not run before the pro-rata lookup lands — it would
+  // flash the start month as missed for a contract whose first month was
+  // collected through the proposal.
+  const [prorataLoaded, setProrataLoaded] = useState(!proposalId);
   const [cycleDialogOpen, setCycleDialogOpen] = useState(false);
   const [cyclePreviewing, setCyclePreviewing] = useState(false);
   const [cyclePreview, setCyclePreview] = useState<CyclePreview | null>(null);
@@ -207,18 +207,21 @@ export function ContractInvoicesSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contractId]);
 
-  // The pro-rata invoice (generated via the proposal's "Preview & Send GST
-  // Invoice" step) is a billing_statements row keyed by proposal_id, not
-  // contract_id — the contract didn't exist yet when it was sent.
+  // The proposal's pro-rata invoice is a billing_statements row keyed by
+  // proposal_id, not contract_id — the contract didn't exist yet when it was
+  // sent. It is only read here as rent coverage for the missed-month check.
   useEffect(() => {
     if (!proposalId) {
       setProrataStatement(null);
+      setProrataLoaded(true);
       return;
     }
+    setProrataLoaded(false);
     fetch(`/api/billing-statements?proposal_id=${proposalId}&limit=1`)
       .then((r) => r.json())
       .then((d) => setProrataStatement(((d.data || []) as Statement[])[0] || null))
-      .catch(() => setProrataStatement(null));
+      .catch(() => setProrataStatement(null))
+      .finally(() => setProrataLoaded(true));
   }, [proposalId]);
 
   // Only this contract's own statements belong in the invoice table — an
@@ -228,16 +231,37 @@ export function ContractInvoicesSection({
     [statements, contractId],
   );
 
+  // A renewal awaiting activation is billed on its parent (the parent is the
+  // only billable contract until then), so its opening PI carries the parent's
+  // contract_id and is tagged billed_on_behalf_of this contract. It is this
+  // contract's invoice, so the table lists it, labelled with the parent.
+  const tableStatements = useMemo(
+    () => statements.filter(
+      (s) =>
+        !s.contract_id ||
+        s.contract_id === contractId ||
+        s.billed_on_behalf_of_contract_id === contractId,
+    ),
+    [statements, contractId],
+  );
+
+  // On the parent, a row billed for the renewal is the parent's record but
+  // the renewal's period: shown muted and linked, outside the parent's own term.
+  const forRenewal = (s: Statement) =>
+    s.contract_id === contractId &&
+    !!s.billed_on_behalf_of_contract_id &&
+    s.billed_on_behalf_of_contract_id !== contractId;
+
   // Voided statements stay for the audit trail but are tucked away by default —
   // an inline voided Oct row beside the live one reads like double billing.
   const [showVoided, setShowVoided] = useState(false);
   const voidedStatements = useMemo(
-    () => ownStatements.filter((s) => s.status === "voided" || !!s.voided_at),
-    [ownStatements],
+    () => tableStatements.filter((s) => s.status === "voided" || !!s.voided_at),
+    [tableStatements],
   );
   const visibleStatements = useMemo(
-    () => (showVoided ? ownStatements : ownStatements.filter((s) => !voidedStatements.includes(s))),
-    [showVoided, ownStatements, voidedStatements],
+    () => (showVoided ? tableStatements : tableStatements.filter((s) => !voidedStatements.includes(s))),
+    [showVoided, tableStatements, voidedStatements],
   );
 
   // Proformas still open under the old Proforma First flow — switching to
@@ -315,17 +339,22 @@ export function ContractInvoicesSection({
   // can be listed (and billed anyway) below; missedMonths then drops them.
   const unbilledIncludingWaived = useMemo(() => {
     // Until the statements arrive every past month looks unbilled — wait.
-    if (loading || !startDate || !endDate || !createdAt) return [];
+    if (loading || !prorataLoaded || !startDate || !endDate || !createdAt) return [];
+    // The proposal's pro-rata invoice is rent the contract never owned as a row
+    // (contract_id null) — count it unless it was voided or cancelled.
+    const prorataCoverage = prorataStatement && !prorataStatement.voided_at && !prorataStatement.pi_cancelled_at && prorataStatement.status !== "discarded"
+      ? [{ ...prorataStatement, contract_id: contractId }]
+      : [];
     return unbilledMonths({
       startDate, endDate, createdAt,
       today: new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10),
-      statements,
+      statements: [...statements, ...prorataCoverage],
       contractId,
       contractStatus,
       activatedAt,
       terminatedAt,
     });
-  }, [loading, startDate, endDate, createdAt, statements, contractId, contractStatus, activatedAt, terminatedAt]);
+  }, [loading, prorataLoaded, prorataStatement, startDate, endDate, createdAt, statements, contractId, contractStatus, activatedAt, terminatedAt]);
 
   const waiverByMonthKey = useMemo(
     () => new Map(waivers.map((w) => [w.waived_month.slice(0, 7), w])),
@@ -543,62 +572,6 @@ export function ContractInvoicesSection({
         </div>
       </CardHeader>
 
-      {/* Pro-rata invoice — collected via the proposal before the contract
-          existed, so it never shows up in the monthly statements table below. */}
-      {proposalId && (
-        <div className="px-6 pb-3">
-          <div className="flex items-center justify-between rounded-md border bg-muted/20 px-3 py-2">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="font-medium text-muted-foreground">Pro-rata Invoice</span>
-              {prorataStatement ? (
-                canPreviewPdf(prorataStatement.status) ? (
-                  <Link
-                    href={`/api/billing-statements/${prorataStatement.id}/proforma-pdf`}
-                    target="_blank"
-                    className="font-mono text-primary hover:underline"
-                  >
-                    {prorataStatement.statement_number}
-                  </Link>
-                ) : (
-                  <span
-                    className="font-mono text-muted-foreground"
-                    title="Finalize this statement in Billing to preview the PDF"
-                  >
-                    {prorataStatement.statement_number}
-                  </span>
-                )
-              ) : proposalNumber ? (
-                <Link href={`/proposals/${proposalId}`} className="text-primary hover:underline">
-                  via {proposalNumber}
-                </Link>
-              ) : null}
-              {(prorataStatement?.total_amount ?? undefined) !== undefined && (
-                <span className="text-muted-foreground">· {formatCurrency(prorataStatement!.total_amount)}</span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              {(() => {
-                const paid = prorataStatement ? prorataStatement.payment_status === "paid" : prorataPaymentStatus === "paid";
-                const paidAt = prorataStatement ? undefined : prorataPaymentReceivedAt;
-                return (
-                  <>
-                    {paid && paidAt && (
-                      <span className="text-[10px] text-muted-foreground">{formatDate(paidAt)}</span>
-                    )}
-                    <Badge
-                      variant="outline"
-                      className={`text-[10px] ${paid ? PAYMENT_STATUS_COLORS.paid : PAYMENT_STATUS_COLORS.unpaid}`}
-                    >
-                      {paid ? "Paid" : "Unpaid"}
-                    </Badge>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Months already past their billing run with nothing charged against
           them. Deliberately a prompt, not an alarm — rent is sometimes
           invoiced outside the CRM, so a person decides what this means. */}
@@ -784,6 +757,7 @@ export function ContractInvoicesSection({
               Tax invoice issued directly each cycle · Due date = issue date + 7 days · No proforma
             </p>
           )}
+          <InvoiceTypeHistory entityType="contract" entityId={contractId} refreshKey={currentMode} />
         </div>
       )}
 
@@ -792,7 +766,7 @@ export function ContractInvoicesSection({
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
-        ) : ownStatements.length === 0 ? (
+        ) : tableStatements.length === 0 ? (
           <p className="text-sm text-muted-foreground py-4 text-center">
             No invoices generated yet. Statements are created automatically each month after contract activation.
           </p>
@@ -812,7 +786,10 @@ export function ContractInvoicesSection({
               </thead>
               <tbody className="divide-y">
                 {visibleStatements.map((s) => (
-                  <tr key={s.id} className="hover:bg-muted/30 transition-colors">
+                  <tr
+                    key={s.id}
+                    className={`hover:bg-muted/30 transition-colors ${forRenewal(s) ? "bg-muted/40" : ""}`}
+                  >
                     <td className="py-2.5 pr-4 whitespace-nowrap">
                       {periodLabel(s.period_start, s.period_end)}
                     </td>
@@ -832,6 +809,23 @@ export function ContractInvoicesSection({
                         >
                           {s.statement_number}
                         </span>
+                      )}
+                      {s.contract_id && s.contract_id !== contractId && s.contract?.contract_number && (
+                        <div className="text-[10px] text-muted-foreground">
+                          Raised on{" "}
+                          <Link href={`/contracts/${s.contract.id}`} className="text-primary hover:underline">
+                            {s.contract.contract_number}
+                          </Link>{" "}
+                          before this contract was active
+                        </div>
+                      )}
+                      {forRenewal(s) && s.on_behalf?.contract_number && (
+                        <div className="text-[10px] text-muted-foreground">
+                          Billed for renewal{" "}
+                          <Link href={`/contracts/${s.on_behalf.id}`} className="text-primary hover:underline">
+                            {s.on_behalf.contract_number}
+                          </Link>
+                        </div>
                       )}
                     </td>
                     <td className="py-2.5 pr-4 text-right tabular-nums font-medium whitespace-nowrap">

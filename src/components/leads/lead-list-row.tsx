@@ -4,11 +4,12 @@ import Link from "next/link";
 import { MapPin, Phone } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { LeadQuickActions } from "@/components/leads/lead-quick-actions";
-import { NextStepChip, NoNextStepChip } from "@/components/leads/next-step-chip";
+import { NextStepChip, NoNextStepChip, ParkedChip } from "@/components/leads/next-step-chip";
 import { LeadHandlerChip } from "@/components/leads/lead-handler-chip";
 import { LeadPinButton } from "@/components/leads/lead-pin-button";
 import { LEAD_SOURCE_LABELS, WORKSPACE_TYPE_LABELS } from "@/lib/constants";
 import { formatCurrency, formatSmartDate } from "@/lib/utils";
+import { pinLabel } from "@/lib/pin-age";
 import type { Lead } from "@/types";
 
 /** A lead in these statuses has nothing left to do, so a missing next step is not a problem. */
@@ -53,7 +54,7 @@ export function LeadListRow({
 }) {
   const want = wantLine(lead);
   const place = lead.location?.name ?? lead._enquiry?.preferred_location ?? null;
-  const name = `${lead.first_name} ${lead.last_name}`.trim();
+  const name = `${lead.first_name} ${lead.last_name === "-" ? "" : lead.last_name}`.trim();
   // A mobile is what people actually answer, so it wins over a landline.
   const callNumber = lead.mobile?.trim() || lead.phone?.trim() || null;
 
@@ -109,6 +110,14 @@ export function LeadListRow({
                 : `Stale in ${lead._stale.daysLeft} day${lead._stale.daysLeft === 1 ? "" : "s"}`}
             </span>
           )}
+          {lead._pin && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${lead._pin.quiet ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800"}`}
+              title={lead._pin.quiet ? "Nobody has done anything on this pinned lead for a fortnight. Unpin it, or do the next thing." : "How long this lead has been pinned."}
+            >
+              {pinLabel(lead._pin).text}{lead._pin.pinnedBy ? ` · by ${lead._pin.pinnedBy}` : ""}
+            </span>
+          )}
           <LeadPinButton lead={lead} onChanged={onChanged} />
           <StatusBadge type="lead_status" value={lead.status} />
         </div>
@@ -144,6 +153,11 @@ export function LeadListRow({
             <NextStepChip leadId={lead.id} next={lead._followup.next} onChanged={onChanged} />
           ) : CLOSED_STATUSES.includes(lead.status) ? (
             <span className="text-muted-foreground">—</span>
+          ) : lead.parked_at ? (
+            <span className="flex flex-wrap items-center gap-2.5">
+              <ParkedChip />
+              <span className="text-muted-foreground">Comes back when someone takes it out of Waiting for space</span>
+            </span>
           ) : (
             <span className="flex flex-wrap items-center gap-2.5">
               <NoNextStepChip />

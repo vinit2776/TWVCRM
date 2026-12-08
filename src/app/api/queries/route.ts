@@ -312,6 +312,9 @@ async function loadStats(
       to_verify: canReviewPaymentReport(viewer.role)
         ? open.filter(({ row }) => row.kind === "payment_reported").length
         : 0,
+      to_verify_bookings: canReviewPaymentReport(viewer.role)
+        ? open.filter(({ row }) => row.kind === "payment_reported" && row.entity_type === "booking").length
+        : 0,
     },
   };
 }
@@ -358,6 +361,9 @@ export async function GET(req: NextRequest) {
     else q = q.eq("status", "open");
     if (tab === "mine") q = q.eq("created_by", auth.dbUser.id);
     if (tab === "overdue") q = q.not("needed_by", "is", null).lt("needed_by", today);
+    // A list scoped to one kind of record (the Tally Inbox Bookings tab shows
+    // only booking reports). Needs no id, unlike the per-transaction panel.
+    if (entityType) q = q.eq("entity_type", entityType);
   }
   // Pushed into the SQL query rather than filtered in memory after the fetch
   // below: both are real predicates on the row set, and applying them after

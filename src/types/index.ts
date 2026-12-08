@@ -39,6 +39,8 @@ export interface Location {
   company_id: string;
   companies?: Pick<Company, "id" | "name" | "brand_name"> | null;
   address?: string;
+  /** Address text printed on NOCs for this centre; falls back to `address`. */
+  noc_address?: string | null;
   city?: string;
   state?: string;
   is_active: boolean;
@@ -58,12 +60,17 @@ export interface Location {
   unifi_console_id?: string | null;
   /** 'repository' (default) = issue from pre-uploaded pool; 'unifi_api' | 'ruijie_api' = generate on-demand. */
   wifi_voucher_mode?: string | null;
+  wifi_ssid?: string | null;
   /** Ruijie Cloud network group ID (site identifier). Set only for ruijie_api locations. */
   ruijie_group_id?: number | null;
   /** Icon keys shown in the proposal PDF amenities strip. Defaults to ["wifi","coffee","printer","meeting"]. */
   proposal_amenity_icons?: string[];
   /** Per-location wording for the agreement Schedule; null = standard wording. See src/lib/agreement-terms.ts. */
   agreement_terms?: import("@/lib/agreement-terms").AgreementTerms | null;
+  /** Terms & conditions a new proposal for this location starts from; null = DEFAULT_PROPOSAL_TERMS. */
+  proposal_terms?: string | null;
+  /** Commitment / validity numbers a new proposal for this location starts from. */
+  proposal_defaults?: import("@/lib/location-proposal-settings").ProposalDefaults | null;
   created_at: string;
   updated_at: string;
 }
@@ -152,6 +159,14 @@ export interface Lead {
   location?: Location;
   working_hours?: string;
   budget_per_seat?: number;
+  // The whole requirement from a call-in; location_id / workspace_type hold the first of these.
+  tenure_months?: number | null;
+  start_date?: string | null;
+  quoted_per_seat?: number | null;
+  other_area?: string | null;
+  workspace_types?: WorkspaceType[];
+  location_ids?: string[];
+  extras?: string[];
   pan_number?: string;
   gst_number?: string;
   entity_type?: string | null;
@@ -198,6 +213,8 @@ export interface Lead {
   tags: string[];
   assigned_to?: string;
   assigned_user?: User;
+  /** Name of whoever has taken this lead's open enquiry while no one handles the lead itself. */
+  enquiry_taken_by?: string | null;
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -208,8 +225,17 @@ export interface Lead {
   archived_at?: string | null;
   /** Set while the lead is pinned: highlighted in the list and shown on every calendar day. */
   pinned_at?: string | null;
+  /** Set while the enquiry is waiting for space we cannot offer yet. */
+  parked_at?: string | null;
+  // A flag for attention, with why (migration 00755); flagger is attached by GET /api/leads.
+  flagged_at?: string | null;
+  flagged_by?: string | null;
+  flag_reason?: string | null;
+  flagger?: { full_name: string } | null;
   /** Set by the Leads list when the lead has gone quiet (see src/lib/lead-stale.ts). */
   _stale?: { state: "warning"; daysLeft: number } | { state: "stale"; daysQuiet: number };
+  /** How long it has been pinned and whether the pin has gone quiet; `pinnedBy` only for admin and manager. */
+  _pin?: { daysPinned: number; daysQuiet: number; quiet: boolean; pinnedBy: string | null } | null;
   /** Set by the Leads list: the last call, tour, meeting or email, for the "Last:" line. */
   _last_contact?: { subject: string; at: string; note: string | null } | null;
   archived_by?: string | null;
@@ -331,6 +357,13 @@ export interface LineItem {
   escalates?: boolean;
 }
 
+/** A monthly add-on offered with a proposal (valet parking, name board, locker). Never escalated. */
+export interface ProposalAddon {
+  description: string;
+  /** Monthly amount, excluding GST. */
+  amount: number;
+}
+
 export interface ComplimentaryItem {
   name: string;
   unit: string;
@@ -361,7 +394,14 @@ export interface Proposal {
   status: ProposalStatus;
   description?: string;
   complimentary_items?: ComplimentaryItem[];
+  /** The monthly fee lines. These escalate. */
   items: LineItem[];
+  /** Monthly add-ons, never escalated, outside subtotal and the security deposit. Absent on older rows. */
+  recurring_addons?: ProposalAddon[];
+  /** Agreed annual escalation on the monthly fee. Absent on older rows (read as 10). */
+  escalation_percentage?: number;
+  /** Months between in-term fee steps (11 or 12); null = escalate at renewal only. */
+  escalation_cycle_months?: 11 | 12 | null;
   subtotal: number;
   tax_percentage: number;
   tax_amount: number;
@@ -697,6 +737,8 @@ export interface Contract {
   security_deposit_months?: number;
   /** Escalation applied to THIS term. A negotiation may set it differently for this term only. */
   escalation_percentage?: number;
+  /** Months between in-term fee steps (11 or 12); null = escalate at renewal only. */
+  escalation_cycle_months?: 11 | 12 | null;
   /** Escalation written into the signed base agreement, carried unchanged down a renewal chain. Null on older rows: read it with programmedEscalation(). */
   agreement_escalation_percentage?: number | null;
   /** Whether the daily auto-renew job may prepare and roll this contract into its next term. */
@@ -809,6 +851,8 @@ export interface Contract {
   prorata_payment_status?: "not_applicable" | "pending" | "paid" | "waived";
   /** Set by GET /api/contracts/[id]: a mid-month renewal whose pro-rata invoice is neither sent, paid nor waived. */
   renewal_prorata_blocking?: boolean;
+  /** The proposal's first invoice, when part-paid within the activation bands (GET /api/contracts/[id]). */
+  prorata_shortfall?: import("@/lib/prorata-shortfall-server").ProrataShortfall | null;
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -817,6 +861,8 @@ export interface Contract {
   // Tiered rate phases
   phase_start_date?: string | null;
   rate_phases?: ContractRatePhase[];
+  /** Recurring add-ons (never escalated). Embedded by GET /api/contracts/[id]; absent elsewhere. */
+  recurring_addons?: ContractAddon[];
   // start_date is a placeholder until the linked proposal's pro-rata invoice
   // is paid — see supabase/migrations/00503_contract_start_date_confirmation.sql
   start_date_confirmed?: boolean;
@@ -1210,8 +1256,10 @@ export interface BillingStatement {
 // ==========================================
 // Audit Log Types
 // ==========================================
-export type AuditAction = "create" | "update" | "delete" | "login" | "email_sent" | "direct_future_contract" | "disable" | "enable" | "cheque_signed" | "view" | "moratorium_requested" | "moratorium_approved" | "moratorium_rejected" | "moratorium_applied" | "moratorium_overridden" | "deposit_adjustment_requested" | "deposit_adjustment_approved" | "deposit_adjustment_rejected" | "deposit_adjustment_reversed" | "deposit_topup_recorded" | "deposit_topup_link_created" | "deposit_topup_paid" | "deposit_topup_reversed" | "deposit_topup_cancelled" | "deposit_accounted" | "deposit_accounting_reopened" | "asset_scope_mismatch" | "payment_fields_changed" | "contract_extended" | "query_raised" | "query_resolved" | "query_reopened" | "query_retargeted" | "payment_reported" | "payment_report_verified" | "payment_report_rejected" | "payment_report_withdrawn" | "invoice_attributed" | "invoice_attribution_cleared" | "cap_override" | "revoke" | "replace" | "sync" | "projection_adjustment_added" | "projection_adjustment_removed" | "agreement_document_reuploaded" | "statement_held" | "statement_hold_released" | "booking_facility_override" | "commitment_terms_overridden" | "commitment_terms_recorded" | "rent_month_waived" | "rent_month_waiver_revoked" | "exit_started" | "exit_updated" | "exit_cancelled" | "exit_completed" | "exit_charge_added" | "exit_charge_updated" | "exit_charge_removed" | "exit_cleared" | "exit_approved" | "exit_returned" | "exit_paid" | "exit_owed_handled" | "rollback" | "special_clause_submitted" | "special_clause_approved" | "special_clause_changes_requested" | "special_clause_withdrawn" | "auto_renewal_stopped" | "auto_renewal_enabled" | "auto_renewal_paused" | "auto_renewal_revised" | "auto_renewal_notice_prepared" | "auto_renewal_notice_edited" | "auto_renewal_notice_approved" | "auto_renewal_notice_sent" | "auto_renewal_notice_send_failed" | "auto_renewal_notice_cancelled" | "auto_renewal_next_term_prepared";
+export type AuditAction = "create" | "update" | "delete" | "login" | "email_sent" | "direct_future_contract" | "disable" | "enable" | "cheque_signed" | "view" | "moratorium_requested" | "moratorium_approved" | "moratorium_rejected" | "moratorium_applied" | "moratorium_overridden" | "deposit_adjustment_requested" | "deposit_adjustment_approved" | "deposit_adjustment_rejected" | "deposit_adjustment_reversed" | "deposit_topup_recorded" | "deposit_topup_link_created" | "deposit_topup_paid" | "deposit_topup_reversed" | "deposit_topup_cancelled" | "deposit_accounted" | "deposit_accounting_reopened" | "asset_scope_mismatch" | "payment_fields_changed" | "contract_extended" | "contract_addon_ended" | "query_raised" | "query_resolved" | "query_reopened" | "query_retargeted" | "payment_reported" | "payment_report_verified" | "payment_report_rejected" | "payment_report_withdrawn" | "invoice_attributed" | "invoice_attribution_cleared" | "cap_override" | "revoke" | "replace" | "sync" | "projection_adjustment_added" | "projection_adjustment_removed" | "agreement_document_reuploaded" | "statement_held" | "statement_hold_released" | "booking_facility_override" | "commitment_terms_overridden" | "commitment_terms_recorded" | "rent_month_waived" | "rent_month_waiver_revoked" | "exit_started" | "exit_updated" | "exit_cancelled" | "exit_completed" | "exit_charge_added" | "exit_charge_updated" | "exit_charge_removed" | "exit_cleared" | "exit_approved" | "exit_returned" | "exit_paid" | "exit_owed_handled" | "rollback" | "special_clause_submitted" | "special_clause_approved" | "special_clause_changes_requested" | "special_clause_withdrawn" | "auto_renewal_stopped" | "auto_renewal_enabled" | "auto_renewal_paused" | "auto_renewal_revised" | "auto_renewal_notice_prepared" | "auto_renewal_notice_edited" | "auto_renewal_notice_approved" | "auto_renewal_notice_sent" | "auto_renewal_notice_send_failed" | "auto_renewal_notice_cancelled" | "auto_renewal_next_term_prepared";
 export type AuditEntityType =
+  | "energy_alert_rule"
+  | "energy_alert_episode"
   | "value_cost_parameter"
   | "lead_rate_card"
   | "lead_promotion"
@@ -1251,6 +1299,7 @@ export type AuditEntityType =
   | "pc_entry"
   | "support_ticket"
   | "prepaid_package"
+  | "prepaid_purchase"
   | "location"
   | "stock_transfer"
   | "consumption_log"
@@ -1500,6 +1549,11 @@ export interface Booking {
   // Razorpay Payment Links
   razorpay_payment_link_id?: string;
   razorpay_payment_link_url?: string;
+  // Optional proforma invoice sent with the payment link
+  pi_number?: string | null;
+  pi_sent_at?: string | null;
+  pi_sent_to?: string | null;
+  pi_sender?: { full_name: string } | null;
   // Prepaid package redemption
   prepaid_purchase_id?: string;
   prepaid_credits_used?: number;
@@ -2524,6 +2578,8 @@ export interface PoServiceReport {
   cycle_number: number;
   period_from: string;
   period_to: string;
+  /** The day the visit happened; older reports only have the cycle's period. */
+  service_date?: string | null;
   report_file_url?: string | null;
   notes?: string | null;
   recorded_by?: string | null;
@@ -2720,6 +2776,10 @@ export interface AssetDocument {
   mime_type?: string | null;
   notes?: string | null;
   uploaded_by?: string | null;
+  /** 'invoice' marks the asset's purchase invoice. */
+  doc_kind?: "invoice" | null;
+  /** Rows created from one upload share this id (one invoice covering several assets). */
+  invoice_group_id?: string | null;
   created_at: string;
   updated_at: string;
   uploader?: { id: string; full_name: string } | null;
@@ -2847,6 +2907,8 @@ export interface VendorBill {
   payment_date?: string;
   notes?: string;
   invoice_file_url?: string;
+  /** What the advisory invoice check found when the bill was entered (migration 00676); null when no check ran. */
+  invoice_check?: { checked_at: string; confidence: "high" | "medium" | "low"; findings: { code: string; message: string }[]; override_reason?: string } | null;
   service_report_id?: string | null;
   approval_status: BillApprovalStatus;
   approved_by?: string;
@@ -3000,6 +3062,8 @@ export interface PrepaidPackage {
   total_credits: number;
   price: number;
   validity_days: number;
+  /** Hours before start a booking can be cancelled for credits to be restored. null = never restored. */
+  default_cancellation_window_hours?: number | null;
   is_active: boolean;
   created_by?: string;
   created_at: string;
@@ -3024,6 +3088,10 @@ export interface PrepaidPurchase {
   payment_reference?: string;
   purchased_at: string;
   expires_at: string;
+  /** Negotiated at sale. null = credits are never restored on cancellation. */
+  cancellation_window_hours?: number | null;
+  /** Locations this package can be redeemed at. Empty on legacy purchases = everywhere. */
+  locations?: { location: { id: string; name: string } | null }[];
   status: PrepaidPurchaseStatus;
   payment_status: 'pending_payment' | 'paid';
   razorpay_payment_link_id?: string;
@@ -3110,6 +3178,7 @@ export interface PettyCashEntry {
   description: string;
   receipt_url?: string;
   po_id?: string;
+  location_id?: string | null;
   status: PcEntryStatus;
   rejection_note?: string;
   submitted_by: string;
@@ -3120,6 +3189,8 @@ export interface PettyCashEntry {
   category?: PettyCashCategory;
   submitter?: Pick<User, "id" | "full_name" | "email">;
   purchase_order?: { id: string; po_number: string };
+  attachments?: { id: string }[];
+  withdrawn_at?: string | null;
 }
 
 export interface PettyCashApproval {
@@ -3582,6 +3653,8 @@ export interface FacilityAsset {
   open_issue_count?: number;
   total_issue_count?: number;
   last_issue_at?: string | null;
+  /** True when no purchase invoice is attached; undefined when it could not be checked. */
+  invoice_missing?: boolean;
 }
 
 // Non-secret fields only — the decrypted password is never part of this

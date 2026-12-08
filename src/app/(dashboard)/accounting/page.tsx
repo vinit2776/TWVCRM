@@ -1,5 +1,6 @@
 "use client";
 
+import { RetiredAmcChip } from "@/components/procurement/retired-amc-banner";
 import { ExitSettlementsPanel } from "@/components/accounting/exit-settlements-panel";
 import { DepositRefundsPanel } from "@/components/accounting/deposit-refunds-panel";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -8,6 +9,7 @@ import Link from "next/link";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PettyCashIssuance } from "@/components/accounting/petty-cash-issuance";
+import { PettyCashRequestsPanel } from "@/components/accounting/petty-cash-requests-panel";
 import TdsPayablePage from "./tds/page";
 import {
   Calculator,
@@ -93,6 +95,9 @@ type VendorBillItem = {
   purchase_orders: {
     id: string;
     po_number: string;
+    status?: string;
+    amc_terminated_at?: string | null;
+    amc_termination_reason?: string | null;
     purchase_requests?: { department: string; expenditure_type: string } | null;
   } | null;
   manual_department: string | null;
@@ -636,7 +641,7 @@ export default function AccountingPage() {
           {
             number: 6,
             title: "Petty cash",
-            description: "For small cash expenses (not vendor bills), use the Petty Cash tab to issue or record a disbursement.",
+            description: "Approved petty cash fund requests appear at the top of Vendor Payments. Pay them, enter the payment reference and confirm. The Petty Cash tab is for second approvals of large expenses.",
           },
         ]}
         tip="If a vendor's email is missing, a banner will prompt you to add it before recording payment — confirmations can't be sent without it."
@@ -673,6 +678,7 @@ export default function AccountingPage() {
 
         {/* ── Vendor Payments ──────────────────────────────────────────── */}
         <TabsContent value="vendor-payments" className="mt-4">
+          <PettyCashRequestsPanel role={currentUserRole} />
           <ExitSettlementsPanel />
           <DepositRefundsPanel role={currentUserRole} />
           {billsLoading ? (
@@ -1187,6 +1193,7 @@ export default function AccountingPage() {
                               <td className="px-4 py-3 font-mono text-xs font-medium">
                                 {bill.bill_number}
                                 <BillEditedBadge editCount={bill.edit_count} editedAt={bill.last_edited_at} summary={bill.last_edit_summary} className="ml-1.5 align-middle" />
+                                {bill.purchase_orders && bill.approval_status === "approved" && <div><RetiredAmcChip po={bill.purchase_orders} /></div>}
                                 {bill.invoice_number && (
                                   <p className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-muted-foreground"
                                      onClick={(e) => e.stopPropagation()}>

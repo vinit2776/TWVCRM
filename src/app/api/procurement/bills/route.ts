@@ -1,3 +1,4 @@
+import { invoiceCheckRecordSchema } from "@/lib/procurement/invoice-check";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
@@ -14,6 +15,8 @@ import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-serve
 import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
 import { findDuplicateVendorBill, loadElectricityFacts, rememberConnectionName } from "@/lib/electricity-bill-context-server";
+import { newDeductionSchema } from "@/lib/procurement/bill-deductions";
+import { addBillDeduction } from "@/lib/procurement/bill-deductions-server";
 
 // Any 8-4-4-4-12 hex id, which is what Postgres accepts. Zod's strict .uuid() also demands an RFC version
 // nibble, which would reject perfectly valid database ids (e.g. a hand-seeded location).
@@ -34,6 +37,7 @@ const createBillSchema = z.object({
   gst_amount: z.number().min(0).default(0),
   notes: z.string().nullish(),
   invoice_file_url: z.string().url().nullish(),
+  invoice_check: invoiceCheckRecordSchema.nullish(),
   service_report_id: z.string().uuid().nullish(),
   replaces_bill_id: z.string().uuid().nullish(),
   // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
@@ -50,6 +54,8 @@ const createBillSchema = z.object({
   acknowledge_mismatch: z.boolean().default(false),
   // Required when the invoice falls outside the PO's price tolerance.
   tolerance_exception_reason: z.string().trim().max(500).optional().nullable(),
+  // Discounts / credit notes / damage the uploader is claiming against this bill (proof already uploaded).
+  deductions: z.array(newDeductionSchema).max(10).default([]),
   // Teach the connection this wording so the next bill carrying it is recognised by itself.
   remember_name: z.boolean().default(false),
 }).refine(
@@ -95,7 +101,7 @@ export async function GET(request: NextRequest) {
     .from("vendor_bills")
     .select(
       `*, procurement_vendors(id, name, contact_email, gstin),
-       purchase_orders(id, po_number, po_type, expected_delivery_date, purchase_requests(department, expenditure_type)),
+       purchase_orders(id, po_number, po_type, status, amc_terminated_at, amc_termination_reason, expected_delivery_date, purchase_requests(department, expenditure_type)),
        companies(id, name, brand_name),
        approver:users!vendor_bills_approved_by_fkey(id, full_name),
        vendor_bill_payments(id, payment_reference, reversed_at)`,
@@ -210,7 +216,6 @@ export async function POST(request: NextRequest) {
 
   // ── PO validation ──────────────────────────────────────────────────────────
   let poTotalAmount: number | null = null;
-  let poAdvanceCredit = 0;
   let toleranceFacts: ToleranceFacts | null = null;
   // Price tolerance (goods POs only): how far past the PO value / received value
   // the invoice may go before it needs a special approval. 0 = firm price.
@@ -396,26 +401,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Pre-credit advance if already processed
-    if (po.advance_status === "processed" && po.advance_amount) {
-      poAdvanceCredit = Math.min(Number(po.advance_amount), parsed.data.total_amount);
-    }
+    // A processed advance is no longer credited here. Accounts apply it to the bill once it is
+    // approved (POST /api/procurement/bills/[id]/apply-advance), so it is counted once and has a payment line.
   }
 
   // ── Hard-block exact duplicate invoices ───────────────────────────────────
   // Same vendor + same invoice number on any non-rejected bill = duplicate.
   // Rejected bills are excluded so a re-submission after rejection is allowed.
   if (parsed.data.invoice_number?.trim()) {
-    const { count: dupCount } = await supabase
+    const { data: dupRows } = await supabase
       .from("vendor_bills")
-      .select("*", { count: "exact", head: true })
+      .select("bill_number, approval_status, purchase_orders(po_number, amc_terminated_at)")
       .eq("vendor_id", parsed.data.vendor_id)
       .eq("invoice_number", parsed.data.invoice_number.trim())
-      .not("approval_status", "in", DEAD_BILL_STATUSES_FILTER);
+      .not("approval_status", "in", DEAD_BILL_STATUSES_FILTER)
+      .limit(1);
 
-    if (dupCount && dupCount > 0) {
+    if (dupRows && dupRows.length > 0) {
+      const d = dupRows[0] as unknown as { bill_number: string; approval_status: string; purchase_orders: { po_number: string; amc_terminated_at: string | null } | { po_number: string; amc_terminated_at: string | null }[] | null };
+      const po = Array.isArray(d.purchase_orders) ? d.purchase_orders[0] : d.purchase_orders;
+      const where = po ? ` on ${po.po_number}${po.amc_terminated_at ? " (a terminated AMC)" : ""}` : "";
       return NextResponse.json(
-        { error: `Invoice number "${parsed.data.invoice_number.trim()}" already exists for this vendor. Check Vendor Payments to avoid duplicate processing.` },
+        { error: `Invoice number "${parsed.data.invoice_number.trim()}" already exists for this vendor: ${d.bill_number}${where}, ${d.approval_status}. Open that bill and withdraw it if it was raised in error.` },
         { status: 409 }
       );
     }
@@ -467,11 +474,6 @@ export async function POST(request: NextRequest) {
   }
 
   // ── Create the bill (number generation, insert, PO status update, audit) ───
-  const initialPaymentStatus =
-    poAdvanceCredit >= parsed.data.total_amount ? "paid" :
-    poAdvanceCredit > 0 ? "partially_paid" :
-    "unpaid";
-
   let bill: { id: string; bill_number: string };
   try {
     bill = await createVendorBill(supabase, {
@@ -485,10 +487,11 @@ export async function POST(request: NextRequest) {
       gst_amount: parsed.data.gst_amount ?? 0,
       notes: parsed.data.notes ?? null,
       invoice_file_url: parsed.data.invoice_file_url ?? null,
+      invoice_check: parsed.data.invoice_check ?? null,
       service_report_id: parsed.data.service_report_id ?? null,
       replaces_bill_id: parsed.data.replaces_bill_id ?? null,
-      amount_paid: poAdvanceCredit,
-      payment_status: initialPaymentStatus,
+      amount_paid: 0,
+      payment_status: "unpaid",
       created_by: dbUser.id,
       ...(toleranceFacts ?? {}),
       ...(electricityExtra ?? {}),
@@ -498,10 +501,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 
+  // Deductions claimed with the bill. Added before the auto-approval check so a bill that
+  // carries a claim always waits for a person, never waved through by a rule. A failed claim
+  // never undoes the bill; the uploader is told to add it from the bill page.
+  const deductionWarnings: string[] = [];
+  let deductionsClaimed = 0;
+  for (const d of parsed.data.deductions) {
+    const r = await addBillDeduction(createAdminClient(), { billId: bill.id, userId: dbUser.id, input: d, notify: false });
+    if (r.ok) deductionsClaimed += 1;
+    else deductionWarnings.push(`A deduction of ₹${d.claimed_amount.toLocaleString("en-IN")} was not saved: ${r.error} Add it again from the bill page.`);
+  }
+
   // If this vendor has an active recurring bill rule, see if it clears the
   // guardrails to skip manual approval entirely.
   // An out-of-tolerance bill always waits for a human; no rule may wave it through.
-  const needsHumanReview = !!toleranceFacts?.out_of_tolerance;
+  const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
   if (!needsHumanReview) autoApproval = await tryAutoApproveBill(supabase, bill.id, parsed.data.vendor_id);
   let autoApprovalSource: "recurring_rule" | "amc_cycle" | null = autoApproval.autoApproved ? "recurring_rule" : null;
@@ -535,7 +549,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Teach the connection the wording on this bill, if asked. Best-effort: it never undoes the bill.
-  const warnings: string[] = [];
+  const warnings: string[] = [...deductionWarnings];
   if (rememberName) {
     const r = await rememberConnectionName(createAdminClient(), {
       connectionId: rememberName.connection_id,
