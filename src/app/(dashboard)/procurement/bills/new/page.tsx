@@ -22,6 +22,7 @@ import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procureme
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
 import type { Verdict } from "@/lib/procurement/billing-accounts";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { ApprovalVerdict, BillAccountFields, useBillAccount } from "@/components/procurement/bill-account-fields";
 import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
@@ -54,7 +55,8 @@ function NewVendorBillForm() {
 
   const today = new Date().toISOString().split("T")[0];
 
-  const [vendorId, setVendorId] = useState("");
+  const presetAccountId = searchParams.get("account_id");
+  const [vendorId, setVendorId] = useState(searchParams.get("vendor_id") ?? "");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [dueDate, setDueDate] = useState("");
@@ -425,6 +427,7 @@ function NewVendorBillForm() {
     enabled: showAccount,
     amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
     invoiceNumbers: invoiceAccountNumbers,
+    preselectAccountId: presetAccountId,
   });
 
   const verdict: Verdict = (() => {
@@ -631,6 +634,7 @@ function NewVendorBillForm() {
           <CardTitle className="text-base">Invoice Details</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          {!poId && !replacesId && !presetAccountId && <RecurringBillCard context="bill" />}
           {/* Vendor */}
           <div className="space-y-1.5">
             <Label htmlFor="vendor">Vendor <span className="text-red-500">*</span></Label>

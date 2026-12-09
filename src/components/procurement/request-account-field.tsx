@@ -82,6 +82,9 @@ export function RequestAccountField({
             {canAdd && <SelectItem value={NEW_ACCOUNT}>+ Add a new account</SelectItem>}
           </SelectContent>
         </Select>
+        <p className="text-xs text-muted-foreground">
+          Needed for the first bill only. Later bills go under Vendor Bills, with no new request.
+        </p>
       </div>
       {value.choice === NEW_ACCOUNT && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
