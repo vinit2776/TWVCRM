@@ -1050,6 +1050,19 @@ export const AGGREGATOR_STATUS_COLORS: Record<string, string> = {
   suspended: "bg-red-100 text-red-800",
 };
 
+// Which invoice a direct-client case receives first. Stored as cases.billing_mode.
+export const CASE_INVOICE_TYPES = ["proforma_first", "gst_direct"] as const;
+
+export const CASE_INVOICE_TYPE_LABELS: Record<string, string> = {
+  proforma_first: "Proforma First",
+  gst_direct: "GST Direct",
+};
+
+export const CASE_INVOICE_TYPE_DESCRIPTIONS: Record<string, string> = {
+  proforma_first: "A proforma invoice with a payment link is sent first. The GST invoice is issued once it is paid.",
+  gst_direct: "The GST tax invoice is issued directly, created by accounts in Tally. No proforma is sent.",
+};
+
 export const AGGREGATOR_BILLING_METHODS = ["postpaid", "prepaid"] as const;
 
 export const AGGREGATOR_BILLING_METHOD_LABELS: Record<string, string> = {
@@ -1126,6 +1139,9 @@ export const CASE_DESIGNATION_OPTIONS = [
 // ==========================================
 // KYC Documents Required per Entity Type
 // ==========================================
+/** A Virtual Office renewal is priced at the current fee plus this, unless the case says otherwise. */
+export const DEFAULT_RENEWAL_ESCALATION_PERCENT = 5;
+
 export const KYC_DOCUMENTS: Record<string, string[]> = {
   individual: [
     "Aadhaar Card",
@@ -1295,6 +1311,48 @@ export const CASE_STATUS_TRANSITIONS: Record<string, string[]> = {
   executed: ["active", "paid"],
 };
 
+// Who may pass, fail or waive a case's compliance checks.
+export const CASE_COMPLIANCE_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
+
+// Who may approve or reject an uploaded case document.
+export const CASE_DOCUMENT_REVIEW_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
+
+// Waiving a check sets the requirement aside, so it takes more authority and a reason.
+export const COMPLIANCE_WAIVE_ROLES = ["admin", "manager"] as const;
+export const COMPLIANCE_NOTE_MIN = 10;
+
+// Statuses before a case is live, where "what is still pending" applies.
+export const CASE_PRE_ACTIVATION_STATUSES = [
+  "intake_received", "docs_requested", "docs_received", "under_review",
+  "compliance_check", "internal_approved", "sent_for_client_approval",
+  "client_approved", "signing_in_progress", "executed", "invoiced", "paid",
+] as const;
+
+// Statuses that claim the money is in, so a prepaid or direct case needs it first.
+export const CASE_PAYMENT_GATED_STATUSES = ["paid", "active"] as const;
+
+export const CASE_PAYMENT_OVERRIDE_ROLES = ["admin"] as const;
+export const CASE_PAYMENT_OVERRIDE_MIN_REASON = 10;
+
+// The people behind a case, by ownership type. The minimums are what we expect to
+// see and only ever raise a warning.
+export const CASE_PEOPLE_RULES: Record<string, { role: string; title: string; min: number }> = {
+  individual: { role: "Person", title: "Person", min: 1 },
+  proprietorship: { role: "Proprietor", title: "Proprietor", min: 1 },
+  partnership: { role: "Partner", title: "Partners", min: 2 },
+  llp: { role: "Designated partner", title: "Designated partners", min: 2 },
+  pvt_ltd: { role: "Director", title: "Directors", min: 2 },
+  public_ltd: { role: "Director", title: "Directors", min: 3 },
+  trust: { role: "Trustee", title: "Trustees", min: 2 },
+  society: { role: "Office bearer", title: "Office bearers", min: 2 },
+  huf: { role: "Karta", title: "Karta", min: 1 },
+  other: { role: "Authorised person", title: "Authorised persons", min: 1 },
+};
+
+// Who may see and edit the people list, which holds PAN numbers.
+export const CASE_PEOPLE_ROLES = ["admin", "manager", "sales_rep", "coordinator", "office_admin"] as const;
+export const CASE_PEOPLE_MAX = 30;
+
 // Statuses where the agreement is actually live, so its end_date means
 // something. The 00525 backfill derived end_date for every case from
 // start_date + tenure_months regardless of whether the agreement was ever
@@ -1437,6 +1495,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "aadhaar_card", label: "Aadhaar Card", required: true },
       { type: "photograph", label: "Passport Size Photo", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     proprietorship: [
       { type: "pan_card", label: "Proprietor PAN Card", required: true },
@@ -1444,6 +1503,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "photograph", label: "Passport Size Photo", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
       { type: "trade_license", label: "Trade License / Shop Establishment / Other certificates", required: false },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     partnership: [
       { type: "partnership_deed", label: "Partnership Deed", required: true },
@@ -1451,6 +1511,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "partner_pan", label: "All Partners PAN Cards", required: true },
       { type: "partner_aadhaar", label: "All Partners Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     llp: [
       { type: "llp_agreement", label: "LLP Agreement", required: true },
@@ -1459,6 +1520,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "partner_pan", label: "Designated Partners PAN Cards", required: true },
       { type: "partner_aadhaar", label: "Designated Partners Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     pvt_ltd: [
       { type: "coi", label: "Certificate of Incorporation", required: true },
@@ -1469,6 +1531,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "director_pan", label: "All Directors PAN Cards", required: true },
       { type: "director_aadhaar", label: "All Directors Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     public_ltd: [
       { type: "coi", label: "Certificate of Incorporation", required: true },
@@ -1479,6 +1542,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "director_pan", label: "All Directors PAN Cards", required: true },
       { type: "director_aadhaar", label: "All Directors Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     trust: [
       { type: "trust_deed", label: "Trust Deed", required: true },
@@ -1488,6 +1552,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "trustee_pan", label: "Trustees PAN Cards", required: true },
       { type: "trustee_aadhaar", label: "Trustees Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     society: [
       { type: "registration_certificate", label: "Society Registration Certificate", required: true },
@@ -1496,6 +1561,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "member_pan", label: "Office Bearers PAN Cards", required: true },
       { type: "member_aadhaar", label: "Office Bearers Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     huf: [
       { type: "huf_deed", label: "HUF Deed", required: true },
@@ -1503,6 +1569,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "karta_pan", label: "Karta PAN Card", required: true },
       { type: "karta_aadhaar", label: "Karta Aadhaar Card", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     other: [
       { type: "registration_proof", label: "Registration / Constitution Proof (if applicable)", required: false },
@@ -1510,6 +1577,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "authorization_letter", label: "Authority Letter (in favour of authorised signatory, if applicable)", required: false },
       { type: "aadhaar_card", label: "Aadhaar Card of Authorised Signatory", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
   },
   mca_registration: {

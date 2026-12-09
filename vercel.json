@@ -95,6 +95,10 @@
       "schedule": "0 4 * * *"
     },
     {
+      "path": "/api/cron/vo-payment-reminder",
+      "schedule": "20 4 * * *"
+    },
+    {
       "path": "/api/cron/auto-renew",
       "schedule": "30 0 * * *"
     },
@@ -105,10 +109,6 @@
     {
       "path": "/api/cron/lead-reminder-digest",
       "schedule": "30 3 * * *"
-    },
-    {
-      "path": "/api/cron/aggregator-invoicing",
-      "schedule": "0 4 1 * *"
     },
     {
       "path": "/api/cron/renewal-reminders",

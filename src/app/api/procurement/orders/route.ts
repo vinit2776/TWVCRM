@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requestAccountVendorProblem } from "@/lib/procurement/billing-accounts-server";
 import { ITEM_UNITS } from "@/lib/constants";
 import { computeOrderedQtyMap, recalculatePrStatus } from "@/lib/procurement/pr-status";
+import { isPaidEarlierRequest } from "@/lib/task-spend-server";
 import { canCombineLines, combinedPerCycleCost } from "@/lib/procurement/amc-lines";
 import { cycleFromUnit } from "@/lib/procurement/amc-billing";
 
@@ -344,6 +345,9 @@ export async function POST(request: NextRequest) {
       if (parentPrError || !parentPr) {
         return NextResponse.json({ error: "Purchase request not found" }, { status: 404 });
       }
+      if (await isPaidEarlierRequest(supabase, parsed.data.pr_id)) {
+        return NextResponse.json({ error: "This is a record of a past payment, so there is nothing to order" }, { status: 422 });
+      }
       fromAmcRequest = parentPr.department === "amc" || parentPr.expenditure_type === "amc";
       // Mirror of the goods-PO guard: a service PO that points at a request must
       // come from an AMC request, and one that is actually ready to order.
@@ -594,6 +598,9 @@ export async function POST(request: NextRequest) {
 
   if (prFetchError || !pr) {
     return NextResponse.json({ error: "Purchase request not found" }, { status: 404 });
+  }
+  if (await isPaidEarlierRequest(supabase, pr.id)) {
+    return NextResponse.json({ error: "This is a record of a past payment, so there is nothing to order" }, { status: 422 });
   }
 
   // A goods PO has no billing cycles, service reports or one-invoice-per-cycle

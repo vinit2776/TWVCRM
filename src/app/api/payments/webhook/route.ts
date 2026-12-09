@@ -7,7 +7,7 @@ import { enqueueTallyReceiptVoucher } from "@/lib/tally/enqueue";
 import { isHandoffV2Enabled, handleStatementPaid } from "@/lib/tally-handoff-server";
 import { handleRenewalPayment } from "@/lib/vo-renewal";
 import { computeSettlement } from "@/lib/settlement";
-import { finalizeBillingPayment } from "@/lib/billing-payment-settlement";
+import { finalizeBillingPayment, advanceCaseForPaidStatement } from "@/lib/billing-payment-settlement";
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { sendPartEmail } from "@/lib/deposit-instalment-email-server";
@@ -390,6 +390,36 @@ export async function POST(request: NextRequest) {
     // payment, and would queue a second Tally handoff for the same booking.
     const isBookingPiStatement = !!billingStatement?.booking_id && billingStatement.created_via === "booking_pi";
 
+    // Money arriving for an invoice already settled (say by a bank receipt, with
+    // the link not yet cancelled) must be visible to accounts, not dropped.
+    if (billingStatement && !isBookingPiStatement && billingStatement.payment_status === "paid" && razorpayPaymentId) {
+      const { data: known } = await supabase
+        .from("billing_payments")
+        .select("id")
+        .eq("razorpay_payment_id", razorpayPaymentId)
+        .limit(1);
+      if (!known?.length) {
+        const detail = `Statement ${billingStatement.id} is already paid — ₹${amountPaid} received through its link needs refunding or allocating`;
+        console.error(`[razorpay webhook] ${detail}`);
+        logWebhookReceipt(supabase, {
+          event,
+          razorpay_payment_id: razorpayPaymentId,
+          razorpay_payment_link_id: paymentLinkId,
+          entity: "billing_statement",
+          outcome: "ignored",
+          outcome_detail: detail,
+        });
+        void logAudit(supabase, {
+          entityType: "billing_statement",
+          entityId: billingStatement.id,
+          action: "update",
+          performedBy: "system:razorpay-webhook",
+          changes: { payment_on_settled_invoice: { old: null, new: `₹${amountPaid} · ${razorpayPaymentId}` } },
+        });
+        return NextResponse.json({ status: "ok", entity: "billing_statement", ignored: "already_paid" });
+      }
+    }
+
     if (billingStatement && !isBookingPiStatement && billingStatement.payment_status !== "paid") {
       // Record payment
       const { data: insertedPayment } = await supabase
@@ -471,6 +501,10 @@ export async function POST(request: NextRequest) {
           .select("case_id, statement_type")
           .eq("id", billingStatement.id)
           .single();
+
+        // A paid case invoice moves its case to Paid; the link payment used to
+        // settle the statement without telling the case.
+        await advanceCaseForPaidStatement(supabase, stmtFull);
 
         if (stmtFull?.case_id && stmtFull.statement_type === "vo_renewal") {
           // Awaited: a fire-and-forget promise can be cut off when the

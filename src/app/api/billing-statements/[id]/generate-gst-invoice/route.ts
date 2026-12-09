@@ -10,7 +10,7 @@ import { routeGstGenerationToTally, isCrmGstEnabled } from "@/lib/tally/enqueue"
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from "@/lib/billing-pdf-utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
 
 export const maxDuration = 30;
@@ -207,9 +207,7 @@ export async function POST(
   // pages after the PDF is generated below (see mergeSupportingDocuments in
   // reimbursement-supporting-docs.ts). Mirrors dispatchGstDirect's handling
   // in send-proforma.ts, the other path that self-generates a GST invoice.
-  const supportingDocs = (statement.statement_type as string) === "reimbursement"
-    ? await fetchSupportingDocuments(adminSupabase, statement.id)
-    : [];
+  const { docs: supportingDocs, strict: strictDocs } = await invoiceAttachments(adminSupabase, statement as unknown as { id: string; statement_type: string | null; case_id: string | null });
 
   // Generate GST invoice PDF
   const invoiceData: GstInvoiceData = {
@@ -240,7 +238,7 @@ export async function POST(
   const doc = generateGstInvoicePDF(invoiceData);
   let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
-    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs);
+    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
 
   const storagePath = `invoices/${invoiceNumber.replace(/\//g, "-")}.pdf`;

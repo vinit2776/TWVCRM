@@ -84,48 +84,16 @@ export async function advanceCaseStage(
 }
 
 /**
- * The Leave & License agreement executing is what makes a case live — but
- * only once it is actually paid for. checkVoExecutionPaymentGate already
- * blocks execution before payment for direct clients and prepaid
- * aggregators; this re-checks rather than assuming, so a case cannot go
- * active on an unpaid invoice if that gate is ever bypassed or changed.
- * Postpaid aggregators are billed monthly in arrears, so execution alone
- * activates them.
+ * The agreement executing is often the last thing a case waits for. Whether it
+ * goes live is decided by the same list the case screen shows: documents,
+ * compliance, and for cases that pay up front the invoice, its delivery and the
+ * payment. Postpaid cases skip the money steps.
  */
 export async function advanceCaseOnAgreementExecuted(
   supabase: SupabaseClient,
   caseId: string,
 ): Promise<void> {
-  try {
-    const { data: caseRow } = await supabase
-      .from("cases")
-      .select("aggregator_id, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
-      .eq("id", caseId)
-      .maybeSingle();
-
-    if (!caseRow) return;
-
-    const aggregator = caseRow.aggregator as unknown as { billing_method?: string } | null;
-    const isPostpaid = !!caseRow.aggregator_id && aggregator?.billing_method === "postpaid";
-
-    if (!isPostpaid) {
-      const { data: statement } = await supabase
-        .from("billing_statements")
-        .select("payment_status")
-        .eq("case_id", caseId)
-        .eq("statement_type", "vo_case")
-        .is("voided_at", null)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      // Executed but not yet paid: hold at 'paid'-minus — leave the case
-      // wherever it is rather than claiming it is live.
-      if (statement?.payment_status !== "paid") return;
-    }
-
-    await advanceCaseStage(supabase, caseId, "active");
-  } catch (err) {
-    console.error(`[case-status] failed to evaluate activation for case ${caseId}:`, err);
-  }
+  // Loaded here because auto-activation itself uses this module.
+  const { activateCaseIfReady } = await import("@/lib/case-auto-activation");
+  await activateCaseIfReady(supabase, caseId, "agreement_executed");
 }

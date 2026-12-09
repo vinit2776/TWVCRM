@@ -141,6 +141,15 @@ export async function GET(request: NextRequest) {
   const { data, error, count } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // Tag requests raised from a ticket. A second query, not a join, so the list still
+  // loads if the link column is not there yet.
+  const rows = (data ?? []) as unknown as Array<{ facility_issue_id?: string | null; facility_issue?: unknown }>;
+  const issueIds = [...new Set(rows.map((r) => r.facility_issue_id).filter((v): v is string => !!v))];
+  if (issueIds.length) {
+    const { data: issues } = await supabase.from("facility_issues").select("id, issue_number").in("id", issueIds);
+    for (const row of rows) row.facility_issue = issues?.find((i) => i.id === row.facility_issue_id) ?? null;
+  }
+
   return NextResponse.json({
     data,
     pagination: {
