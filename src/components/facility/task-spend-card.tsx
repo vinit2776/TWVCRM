@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { PaidDetails, RecordPaidForm, type PaidOptions, type PaidRecord } from "@/components/facility/task-spend-paid";
 import { PROCUREMENT_DEPARTMENT_LABELS } from "@/lib/constants";
 import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendState } from "@/lib/task-spend";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
@@ -21,7 +22,7 @@ export const SPEND_TONE_CLASSES: Record<SpendState["tone"], string> = {
   grey: "bg-muted text-muted-foreground",
 };
 
-interface SpendRequestView {
+interface SpendRequestView extends PaidRecord {
   id: string;
   pr_number: string;
   status: string;
@@ -51,6 +52,9 @@ interface SpendData {
   companies: { id: string; name: string; brand_name: string | null }[];
   default_company_id: string | null;
   vendors: { id: string; name: string }[];
+  staff: PaidOptions["staff"];
+  approvers: PaidOptions["approvers"];
+  viewer_id: string;
 }
 
 const NO_VENDOR = "none";
@@ -68,7 +72,7 @@ export function TaskSpendCard({
   onChanged?: () => void;
 }) {
   const [data, setData] = useState<SpendData | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"request" | "paid" | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
 
@@ -123,18 +127,31 @@ export function TaskSpendCard({
         />
       ))}
 
-      {adding ? (
+      {adding === "paid" ? (
+        <RecordPaidForm
+          options={data}
+          issueId={issueId}
+          defaultPurpose={title}
+          onClose={() => setAdding(null)}
+          onSaved={async () => { setAdding(null); await refresh(); }}
+        />
+      ) : adding === "request" ? (
         <AddSpendForm
           data={data}
           issueId={issueId}
           defaultPurpose={title}
-          onClose={() => setAdding(false)}
-          onSaved={async () => { setAdding(false); await refresh(); }}
+          onClose={() => setAdding(null)}
+          onSaved={async () => { setAdding(null); await refresh(); }}
         />
       ) : data.can_raise ? (
-        <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
-          <Plus className="h-4 w-4 mr-1" /> {live.length ? "Add another spend" : "Add spend"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => setAdding("request")}>
+            <Plus className="h-4 w-4 mr-1" /> {live.length ? "Add another spend" : "Add spend"}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setAdding("paid")}>
+            Already paid? Record it
+          </Button>
+        </div>
       ) : live.length === 0 ? (
         <p className="text-sm text-muted-foreground">The person working on this ticket can add a spend.</p>
       ) : null}
@@ -148,6 +165,7 @@ export function TaskSpendCard({
           <li>It becomes a material request. A manager approves up to {formatCurrency(data.threshold)}, an admin above that. Nobody approves their own.</li>
           <li>The approver decides whether a purchase order is needed.</li>
           <li>Closing the ticket does not wait for any of this.</li>
+          <li>Money already paid and approved verbally goes under “Already paid”. The person named confirms it.</li>
         </ol>
       </details>
     </div>
@@ -176,7 +194,9 @@ function SpendItem({
   const [purpose, setPurpose] = useState(r.notes ?? "");
 
   const { state } = r;
-  const since = r.status === "submitted" ? r.created_at : r.approved_at;
+  const paidEarlier = !!r.spend_paid_on;
+  // A past payment is dated to the day paid; "waiting since" means since it was entered.
+  const since = paidEarlier ? r.spend_recorded_at : r.status === "submitted" ? r.created_at : r.approved_at;
 
   const shareText = () =>
     spendShareMessage({
@@ -238,11 +258,14 @@ function SpendItem({
         ) : (
           <span className="font-mono">{r.pr_number}</span>
         )}
-        {" · raised by "}{r.requester_name ?? "—"} on {formatDate(r.created_at)}
-        {r.approved_at && r.approver_name ? ` · ${r.status === "rejected" ? "rejected" : "approved"} by ${r.approver_name} on ${formatDate(r.approved_at)}` : ""}
+        {paidEarlier ? " · entered by " : " · raised by "}{r.requester_name ?? "—"}
+        {paidEarlier ? "" : ` on ${formatDate(r.created_at)}`}
+        {paidEarlier && r.approver_name ? ` · ${r.status === "rejected" ? "not approved, says" : "approval confirmed by"} ${r.approver_name}` : ""}
+        {!paidEarlier && r.approved_at && r.approver_name ? ` · ${r.status === "rejected" ? "rejected" : "approved"} by ${r.approver_name} on ${formatDate(r.approved_at)}` : ""}
         {r.po_numbers?.length ? ` · ${r.po_numbers.join(", ")}` : ""}
       </p>
-      {r.spend_after_work && <span className="inline-block rounded-full px-2 py-0.5 text-xs bg-red-100 text-red-800">Raised after the work was done</span>}
+      {paidEarlier && <PaidDetails record={r} issueId={issueId} onChanged={onChanged} />}
+      {r.spend_after_work && !paidEarlier && <span className="inline-block rounded-full px-2 py-0.5 text-xs bg-red-100 text-red-800">Raised after the work was done</span>}
       {r.status === "rejected" && r.rejection_reason && (
         <p className="text-sm text-red-700">Reason: {r.rejection_reason}</p>
       )}
@@ -280,7 +303,7 @@ function SpendItem({
         <Link2 className="h-4 w-4 mr-1" /> Copy link for WhatsApp
       </Button>
 
-      {r.status === "submitted" && data.can_decide_role && (
+      {r.status === "submitted" && !paidEarlier && data.can_decide_role && (
         r.decision_block ? (
           <p className="text-xs text-muted-foreground">{r.decision_block}.</p>
         ) : (
@@ -312,7 +335,7 @@ function SpendItem({
         )
       )}
 
-      {r.status === "rejected" && r.can_change && (
+      {r.status === "rejected" && !paidEarlier && r.can_change && (
         <div className="border-t pt-2 space-y-2">
           <div className="grid grid-cols-3 gap-2">
             <Input type="number" min={1} value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount" />

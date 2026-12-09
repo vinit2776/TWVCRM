@@ -49,7 +49,7 @@ function TicketTag({ pr }: { pr: PurchaseRequest }) {
       className="mt-1 block w-fit whitespace-nowrap rounded-full bg-blue-100 px-2 py-0.5 font-sans text-[11px] text-blue-800"
       onClick={(e) => e.stopPropagation()}
     >
-      From {pr.facility_issue.issue_number}
+      From {pr.facility_issue.issue_number}{pr.spend_paid_on ? " · paid earlier" : ""}
     </Link>
   );
 }

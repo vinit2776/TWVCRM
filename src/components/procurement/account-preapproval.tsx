@@ -134,8 +134,9 @@ export function AutoApprovalBanner({ bill }: { bill: VendorBill }) {
       <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-start gap-3" data-testid="auto-approval-banner">
         <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
         <p>
-          <span className="font-medium">Auto-approved and sent to Accounts.</span>
-          {bill.payment_batch_date ? ` Payment date ${formatDate(bill.payment_batch_date)}.` : ""}
+          {/* Once money has moved, a scheduled date would only mislead. */}
+          <span className="font-medium">{bill.payment_status === "unpaid" ? "Auto-approved and sent to Accounts." : "Auto-approved."}</span>
+          {bill.payment_status === "unpaid" && bill.payment_batch_date ? ` Payment date ${formatDate(bill.payment_batch_date)}.` : ""}
           {bill.auto_approval_note ? ` ${bill.auto_approval_note.replace("Auto-approved · ", "")}` : ""}
         </p>
       </div>

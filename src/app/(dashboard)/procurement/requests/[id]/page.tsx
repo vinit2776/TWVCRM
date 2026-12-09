@@ -441,6 +441,7 @@ export default function PurchaseRequestDetailPage() {
   const canSeePrices = ["admin", "manager", "office_admin"].includes(userRole);
   // Everything on an MR stays editable until it's approved — see MR_EDITABLE_STATUSES.
   const canEditRequest =
+    !pr.spend_paid_on &&
     MR_EDITABLE_STATUSES.includes(pr.status) &&
     (["admin", "manager", "office_admin"].includes(userRole) ||
       (userRole === "coordinator" && pr.requested_by === user?.id));
@@ -548,7 +549,7 @@ export default function PurchaseRequestDetailPage() {
             isAdmin={userRole === "admin"}
             onDone={() => { fetchPr(); reloadChain(); }}
           />
-          {["approved", "partially_ordered"].includes(pr.status) && !(pr.department === "amc" && (pr.purchase_request_items?.length ?? 0) > 1) && (
+          {!pr.spend_paid_on && ["approved", "partially_ordered"].includes(pr.status) && !(pr.department === "amc" && (pr.purchase_request_items?.length ?? 0) > 1) && (
             <Button
               size="sm"
               className="bg-blue-600 hover:bg-blue-700"
@@ -600,7 +601,7 @@ export default function PurchaseRequestDetailPage() {
               <Receipt className="h-4 w-4 mr-1" /> Bill Customer
             </Button>
           )}
-          {pr.status === "submitted" && (
+          {pr.status === "submitted" && !pr.spend_paid_on && (
             <>
               <Button
                 size="sm"
@@ -663,13 +664,15 @@ export default function PurchaseRequestDetailPage() {
             {pr.facility_issue.issue_number} — {pr.facility_issue.title}
           </Link>
           {pr.spend_vendor_name ? ` · vendor: ${pr.spend_vendor_name}` : ""}
-          {pr.spend_po_required != null ? ` · ${pr.spend_po_required ? "purchase order required" : "no purchase order"}` : ""}
-          {pr.spend_after_work ? " · raised after the work was done" : ""}
+          {pr.spend_paid_on ? ` · already paid on ${formatDate(pr.spend_paid_on)}; confirmed on the ticket, nothing to order` : ""}
+          {!pr.spend_paid_on && pr.spend_po_required != null ? ` · ${pr.spend_po_required ? "purchase order required" : "no purchase order"}` : ""}
+          {pr.spend_after_work && !pr.spend_paid_on ? " · raised after the work was done" : ""}
           {ownTaskSpend && pr.status === "submitted" ? " · you raised this, so someone else has to approve it" : ""}
         </div>
       )}
       <ChainLockBanner chain={cycle} ref={{ prId: id }} isAdmin={userRole === "admin"} onChanged={reloadChain} />
-      {cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr?.status ?? "") && <ChainStatusCard chain={cycle} />}
+      {/* A past payment is never ordered, so the order-to-payment checklist could never clear. */}
+      {!pr.spend_paid_on && cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr.status) && <ChainStatusCard chain={cycle} />}
 
       {/* Rejection reason callout */}
       {pr.status === "rejected" && pr.rejection_reason && (
@@ -867,6 +870,12 @@ export default function PurchaseRequestDetailPage() {
                   <span className="text-muted-foreground">Approval Code: </span>
                   <span className="font-mono font-medium">{pr.approval_code}</span>
                 </span>
+              </div>
+            )}
+            {pr.billing_account && (
+              <div className="text-sm">
+                <span className="text-muted-foreground">Account: </span>
+                {pr.billing_account.account_number} · {pr.billing_account.label}
               </div>
             )}
             {pr.notes && (

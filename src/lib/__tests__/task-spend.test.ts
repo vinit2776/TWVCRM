@@ -5,6 +5,7 @@ import {
   headlineRequest,
   isSpendSchemaMissing,
   spendState,
+  verbalApproverBlockReason,
   whatsappLink,
   type SpendPerson,
   type SpendRequest,
@@ -70,6 +71,36 @@ describe("spendState", () => {
     expect(spendState(request({ status: "approved", spend_po_required: true }), ctx).label).toMatch(/PO to issue/);
     expect(spendState(request({ status: "po_created", spend_po_required: true, po_numbers: ["PO-1"] }), ctx).label).toMatch(/PO issued/);
     expect(spendState(request({ status: "approved", spend_po_required: false }), ctx).waitingOn).toBe("Facility One");
+  });
+});
+
+describe("already paid", () => {
+  const withAccounts = [...people, { id: "c", full_name: "Accounts One", role: "accounts" }];
+  const ctx = { people: withAccounts, threshold: 20000 };
+  const paid = (over: Partial<SpendRequest> = {}) =>
+    request({ spend_paid_on: "2026-11-23", spend_paid_by: "company", spend_verbal_approver_id: "m", ...over });
+
+  it("waits only on the person named as having approved it", () => {
+    expect(eligibleApprovers(withAccounts, paid(), 20000).map((p) => p.id)).toEqual(["m"]);
+    expect(spendState(paid(), ctx).waitingOn).toBe("Manager One");
+  });
+
+  it("is finished once confirmed, unless a staff member is owed", () => {
+    expect(spendState(paid({ status: "approved" }), ctx).bucket).toBe("paid");
+    const owed = spendState(paid({ status: "approved", spend_paid_by: "staff", spend_paid_staff_id: "f" }), ctx);
+    expect(owed.bucket).toBe("to_repay");
+    expect(owed.contacts.map((c) => c.id)).toEqual(["c"]);
+    expect(
+      spendState(paid({ status: "approved", spend_paid_by: "staff", spend_repaid_on: "2026-12-01" }), ctx).bucket
+    ).toBe("paid");
+  });
+
+  it("holds the named approver to the usual limits", () => {
+    const manager = { id: "m", role: "manager" };
+    expect(verbalApproverBlockReason(manager, { amount: 8500, staffPaidId: null }, 20000)).toBeNull();
+    expect(verbalApproverBlockReason(manager, { amount: 30000, staffPaidId: null }, 20000)).toMatch(/admin/);
+    expect(verbalApproverBlockReason(manager, { amount: 8500, staffPaidId: "m" }, 20000)).toMatch(/themselves/);
+    expect(verbalApproverBlockReason({ id: "o", role: "office_admin" }, { amount: 1, staffPaidId: null }, 20000)).toMatch(/manager or admin/);
   });
 });
 

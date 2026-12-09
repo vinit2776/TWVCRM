@@ -4,9 +4,6 @@ import { logIssueEvent } from "@/lib/facility";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { headlineRequest, spendState, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
 
-const SPEND_COLUMNS =
-  "id, pr_number, status, department, total_estimated_amount, requested_by, approved_by, approved_at, created_at, notes, rejection_reason, facility_issue_id, company_id, spend_vendor_id, spend_vendor_name, spend_po_suggested, spend_po_required, spend_after_work";
-
 export interface SpendRow extends SpendRequest {
   department: string;
   approved_by: string | null;
@@ -20,11 +17,19 @@ export interface SpendRow extends SpendRequest {
   spend_vendor_name: string | null;
   spend_po_suggested: boolean;
   spend_after_work: boolean;
+  spend_paid_mode?: string | null;
+  spend_paid_reference?: string | null;
+  spend_existing_ref?: string | null;
+  spend_recorded_at?: string | null;
+  spend_bill_path?: string | null;
+  spend_bill_name?: string | null;
+  spend_repaid_mode?: string | null;
+  spend_repaid_reference?: string | null;
 }
 
 /** People who can appear in "waiting on". Pass an admin client: phones are not readable by every role. */
 export async function loadSpendPeople(admin: SupabaseClient, extraIds: string[] = []): Promise<SpendPerson[]> {
-  const filter = ["role.in.(admin,manager,office_admin)"];
+  const filter = ["role.in.(admin,manager,office_admin,accounts)"];
   if (extraIds.length) filter.push(`id.in.(${[...new Set(extraIds)].join(",")})`);
   const { data, error } = await admin
     .from("users")
@@ -39,7 +44,7 @@ export async function loadSpendRows(
   client: SupabaseClient,
   issueId?: string
 ): Promise<{ rows: SpendRow[]; error: { code?: string; message: string } | null }> {
-  let query = client.from("purchase_requests").select(SPEND_COLUMNS).order("created_at", { ascending: false });
+  let query = client.from("purchase_requests").select("*").order("created_at", { ascending: false });
   query = issueId ? query.eq("facility_issue_id", issueId) : query.not("facility_issue_id", "is", null).limit(1000);
   const { data, error } = await query;
   if (error) return { rows: [], error };
@@ -111,4 +116,13 @@ export async function recordSpendDecision(
   } catch (err) {
     console.error("[task-spend] recording decision failed:", err instanceof Error ? err.message : "unknown");
   }
+}
+
+/**
+ * True for a record of money already paid. These are never ordered or approved
+ * through the normal route. Reads every column so it is safe before the migration.
+ */
+export async function isPaidEarlierRequest(client: SupabaseClient, prId: string): Promise<boolean> {
+  const { data } = await client.from("purchase_requests").select("*").eq("id", prId).maybeSingle();
+  return !!data?.spend_paid_on;
 }

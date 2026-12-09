@@ -2628,6 +2628,8 @@ export interface PurchaseRequestItem {
 }
 
 export interface PurchaseRequest {
+  billing_account_id?: string | null;
+  billing_account?: VendorBillingAccount | null;
   id: string;
   pr_number: string;
   // Set when the request is a spend raised from a task / work order.
@@ -2637,6 +2639,7 @@ export interface PurchaseRequest {
   spend_po_suggested?: boolean;
   spend_po_required?: boolean | null;
   spend_after_work?: boolean;
+  spend_paid_on?: string | null;
   company_id: string;
   department: ProcurementDepartment;
   location_id?: string;
