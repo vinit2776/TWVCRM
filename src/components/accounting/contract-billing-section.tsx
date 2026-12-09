@@ -42,6 +42,7 @@ interface BillingSummary {
     total_paid: number;
     total_outstanding: number;
     months_elapsed: number;
+    invoice_count: number;
   };
   current_month: {
     year: number;
@@ -101,7 +102,11 @@ export function ContractBillingSection({ contractId }: ContractBillingSectionPro
           <div className="rounded-md bg-muted/50 p-3">
             <p className="text-xs text-muted-foreground">Total Billed</p>
             <p className="text-lg font-bold">{formatCurrency(data.lifetime.total_billed)}</p>
-            <p className="text-[10px] text-muted-foreground">{data.lifetime.months_elapsed} months</p>
+            <p className="text-[10px] text-muted-foreground">
+              {data.lifetime.invoice_count > 0
+                ? `${data.lifetime.invoice_count} invoice${data.lifetime.invoice_count === 1 ? "" : "s"}`
+                : `${data.lifetime.months_elapsed} months, not yet invoiced`}
+            </p>
           </div>
           <div className="rounded-md bg-green-50 p-3">
             <p className="text-xs text-muted-foreground">Total Paid</p>

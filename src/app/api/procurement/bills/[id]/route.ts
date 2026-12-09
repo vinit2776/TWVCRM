@@ -1,5 +1,5 @@
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
-import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
+import { DEAD_BILL_STATUSES_FILTER, RECURRING_BILL_RULE_DEPARTMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
@@ -7,6 +7,7 @@ import { sendPushToProcurementRoles } from "@/lib/push";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { computeBatchDate, toISODateString } from "@/lib/payment-batch";
 import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules-server";
+import { loadAccountContext, preapproveAccount } from "@/lib/procurement/billing-accounts-server";
 import { z } from "zod";
 import { checkTieInvoiceToCycle } from "@/lib/procurement/tie-invoice";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
@@ -71,6 +72,14 @@ const patchBillSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("approve"),
+    /** Pre-approve later bills for this bill's vendor account, within these limits. */
+    preapprove_account: z.object({
+      expected_amount: z.number().positive(),
+      tolerance_percent: z.number().min(0).max(100),
+      max_auto_approve_amount: z.number().positive(),
+      billing_cycle: z.enum(["monthly", "quarterly", "yearly"]),
+      department: z.enum(RECURRING_BILL_RULE_DEPARTMENTS),
+    }).nullish(),
     approved_amount: z.number().positive().nullish(),
     approved_amount_note: z.string().nullish(),
     /** Required when approved_amount < total_amount (partial approval). */
@@ -212,7 +221,12 @@ export async function GET(
 
   if (error || !data) return NextResponse.json({ error: "Bill not found" }, { status: 404 });
 
-  return NextResponse.json({ data });
+  // Looked up separately so the bill still loads before the account tables exist.
+  const accountContext = data.billing_account_id
+    ? await loadAccountContext(supabase, data.billing_account_id)
+    : {};
+
+  return NextResponse.json({ data: { ...data, ...accountContext } });
 }
 
 export async function PATCH(
@@ -271,6 +285,10 @@ export async function PATCH(
     return NextResponse.json({ error: message, details: fieldErrors }, { status: 400 });
   }
 
+  // Signed-in users cannot write bills, payments or TDS rows directly (migration 00789),
+  // so these writes use the service role. The role checks in this handler are the gate.
+  const billWriter = createAdminClient();
+
   let updatePayload: Record<string, unknown> = {};
   // Extra audit-trail entries that don't come from the vendor_bills row diff
   // (e.g. partial_reason lives on vendor_bill_payments, but we want it
@@ -280,6 +298,7 @@ export async function PATCH(
   let extraPoChange: { old: string; new: string } | null = null;
   // Side effects that must only run once the bill row itself has been updated.
   let afterBillUpdate: (() => Promise<void>) | null = null;
+  let approvalWarning: string | null = null;
   // Set by edit_invoice_details when the invoice file itself was replaced —
   // keeps the vendor_bill_documents "invoice" row in sync so the Supporting
   // Documents list (seeded from invoice_file_url at migration time) doesn't
@@ -374,7 +393,7 @@ export async function PATCH(
       const paymentDate = parsed.data.payment_date ?? today;
 
       // Insert payment history record — capture ID for TDS linkage
-      const { data: paymentRow } = await supabase
+      const { data: paymentRow } = await billWriter
         .from("vendor_bill_payments")
         .insert({
           bill_id: id,
@@ -394,7 +413,7 @@ export async function PATCH(
       if (parsed.data.tds && paymentRow?.id) {
         const tds = parsed.data.tds;
         const pd = new Date(paymentDate);
-        await supabase.from("vendor_bill_tds").insert({
+        await billWriter.from("vendor_bill_tds").insert({
           bill_id: id,
           payment_id: paymentRow.id,
           section_code: tds.section_code,
@@ -563,6 +582,17 @@ export async function PATCH(
       extraAuditChanges.rollback_kind = { old: null, new: "approval_reversed" };
       extraAuditChanges.rollback_reason = { old: null, new: parsed.data.reason };
 
+      // Reversing the approval that set up an account's pre-approval withdraws it too.
+      if (bill.billing_account_id) {
+        afterBillUpdate = async () => {
+          await supabase
+            .from("procurement_recurring_bill_rules")
+            .update({ status: "paused" })
+            .eq("anchor_bill_id", id)
+            .eq("account_id", bill.billing_account_id);
+        };
+      }
+
       // Goods PO: approving moved it to invoice_approved; put it back.
       if (bill.po_id) {
         const { data: linkedPo } = await supabase
@@ -666,6 +696,31 @@ export async function PATCH(
         }
       }
 
+      const preapproval = parsed.data.preapprove_account;
+      if (preapproval) {
+        if (!bill.billing_account_id) {
+          return NextResponse.json({ error: "This bill has no vendor account to pre-approve" }, { status: 422 });
+        }
+        if (approvedAmt !== null && approvedAmt < Number(bill.total_amount) - 0.01) {
+          return NextResponse.json({ error: "A partly approved bill cannot set up pre-approval" }, { status: 422 });
+        }
+        if (preapproval.max_auto_approve_amount < preapproval.expected_amount) {
+          return NextResponse.json({ error: "The limit cannot be lower than the usual amount" }, { status: 422 });
+        }
+        const batchType = parsed.data.batch_type;
+        afterBillUpdate = async () => {
+          const failure = await preapproveAccount(supabase, {
+            ...preapproval,
+            vendorId: bill.vendor_id,
+            accountId: bill.billing_account_id,
+            billId: id,
+            batchType,
+            userId: dbUser.id,
+          });
+          if (failure) approvalWarning = `The bill is approved, but pre-approval was not saved: ${failure}`;
+        };
+      }
+
       const { count: billApprovalCount } = await supabase
         .from("vendor_bills")
         .select("*", { count: "exact", head: true })
@@ -763,7 +818,7 @@ export async function PATCH(
       // If this vendor has an active recurring rule still waiting on its first
       // post-rule confirmation, this manual approval establishes it — every
       // later bill against the rule becomes eligible to auto-approve.
-      await confirmFirstBillIfNeeded(supabase, id, bill.vendor_id);
+      await confirmFirstBillIfNeeded(supabase, id, bill.vendor_id, bill.billing_account_id ?? null);
 
       break;
     }
@@ -1117,7 +1172,7 @@ export async function PATCH(
       // together (same vendor, reference and signing moment) — clear them together.
       afterBillUpdate = async () => {
         if (!bill.payment_reference || !bill.vendor_id) return;
-        const { data: siblings } = await supabase
+        const { data: siblings } = await billWriter
           .from("vendor_bills")
           .update({ cheque_signed_at: null, cheque_signed_by: null })
           .eq("vendor_id", bill.vendor_id)
@@ -1159,7 +1214,7 @@ export async function PATCH(
       }
       const signedAt = new Date().toISOString();
       // Sign this bill
-      const { error: signErr } = await supabase
+      const { error: signErr } = await billWriter
         .from("vendor_bills")
         .update({ cheque_signed_at: signedAt, cheque_signed_by: dbUser.id })
         .eq("id", id);
@@ -1190,7 +1245,7 @@ export async function PATCH(
 
         if (siblings && siblings.length > 0) {
           const siblingIds = siblings.map((s: { id: string }) => s.id);
-          await supabase
+          await billWriter
             .from("vendor_bills")
             .update({ cheque_signed_at: signedAt, cheque_signed_by: dbUser.id })
             .in("id", siblingIds);
@@ -1487,7 +1542,7 @@ export async function PATCH(
     }
   }
 
-  const { data: updated, error: updateError } = await supabase
+  const { data: updated, error: updateError } = await billWriter
     .from("vendor_bills")
     .update(updatePayload)
     .eq("id", id)
@@ -1556,5 +1611,5 @@ export async function PATCH(
     },
   });
 
-  return NextResponse.json({ data: updated });
+  return NextResponse.json({ data: updated, ...(approvalWarning ? { warning: approvalWarning } : {}) });
 }

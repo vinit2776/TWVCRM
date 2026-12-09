@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import { logAudit, diffChanges } from "@/lib/audit";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { logAudit } from "@/lib/audit";
 import { canRecordPayments } from "@/lib/constants";
+import { parseReceiptForm, uploadReceiptProof } from "@/lib/receipt-input";
+import { instalmentErrorMessage } from "@/lib/deposit-instalments";
+import { finalizeBillingPayment } from "@/lib/billing-payment-settlement";
+import { closeReportForRecordedPayment } from "@/lib/queries/close-report-on-payment";
+import { OVERPAYMENT_CODE, overpaymentMessage } from "@/lib/overpayment-guard";
+import { loadFirstPaymentStatement } from "@/lib/proposal-first-payment-server";
 
 /**
  * POST /api/proposals/[id]/payment
@@ -20,13 +26,18 @@ import { canRecordPayments } from "@/lib/constants";
  * a second "payment received" mail reads like a duplicate charge. The deposit
  * mail exists because a deposit has no other receipt path.
  *
+ * The amount is whatever arrived; the payment is marked paid only when the
+ * receipts add up. With a proforma statement the receipt goes on that statement
+ * (billing_payments), so its balance stays in Receivables and settling it marks
+ * the proposal paid. Without one it is kept in proposal_first_payment_receipts.
+ *
  * Accepts multipart/form-data:
  *   - amount         (required) numeric string
+ *   - payment_date   (optional) YYYY-MM-DD, defaults to today
  *   - reference      (optional) UTR / transaction ID
  *   - payment_medium (optional) neft | rtgs | upi | cheque | cash | razorpay
  *   - notes          (required, ≥10 chars) internal note for accounts
  *   - payment_proof  (optional) image or PDF
- *   - shortfall_approved (optional) "true" — admin/manager only, ≤10% short
  */
 export async function POST(
   request: NextRequest,
@@ -51,28 +62,12 @@ export async function POST(
     );
   }
 
-  const formData = await request.formData();
-  const amountRaw = formData.get("amount") as string | null;
-  const reference = (formData.get("reference") as string | null)?.trim() || null;
-  const paymentMedium = (formData.get("payment_medium") as string | null)?.trim() || null;
-  const notes = (formData.get("notes") as string | null)?.trim() || null;
-  const proofFile = formData.get("payment_proof") as File | null;
-  const shortfallApproved = formData.get("shortfall_approved") === "true";
-
-  const amount = parseFloat(amountRaw || "");
-  if (!amountRaw || isNaN(amount) || amount <= 0) {
-    return NextResponse.json({ error: "Valid payment amount is required" }, { status: 400 });
-  }
-  if (!notes || notes.length < 10) {
-    return NextResponse.json(
-      { error: "Add an internal note (at least 10 characters) so accounts can book this correctly" },
-      { status: 400 }
-    );
-  }
+  const input = parseReceiptForm(await request.formData());
+  if ("error" in input) return NextResponse.json({ error: input.error }, { status: 400 });
 
   const { data: proposal } = await supabase
     .from("proposals")
-    .select("*")
+    .select("id, payment_status, deposit_payment_status, security_deposit_months")
     .eq("id", id)
     .single();
 
@@ -82,93 +77,63 @@ export async function POST(
     return NextResponse.json({ error: "This payment is already marked as paid" }, { status: 400 });
   }
 
-  // Shortfall tolerance, measured against the proposal's own total. Mirrors the
-  // deposit rule: >10% short is a hard block, within 10% needs admin/manager
-  // sign-off. Without it a part-payment could settle the whole obligation and
-  // open the contract activation gate.
-  const expectedAmount = Number(proposal.total_amount || 0);
-  let shortfallApprovedById: string | null = null;
+  const admin = createAdminClient();
+  const statement = await loadFirstPaymentStatement(admin, id);
+  const proof = await uploadReceiptProof(supabase, input.proof, `proposals/${id}/payment-proof`);
 
-  if (expectedAmount > 0 && amount < expectedAmount) {
-    const shortfallPct = (expectedAmount - amount) / expectedAmount;
-
-    if (shortfallPct > 0.10) {
-      const shortfallAmt = (expectedAmount - amount).toLocaleString("en-IN");
-      return NextResponse.json(
-        {
-          error: `Amount is more than 10% below the expected ₹${expectedAmount.toLocaleString("en-IN")} (shortfall ₹${shortfallAmt}). Cannot record.`,
-        },
-        { status: 400 }
-      );
+  let complete: boolean;
+  let balance: number;
+  if (statement) {
+    const guarded = await admin.rpc("record_billing_payment_guarded", {
+      p_statement_id: statement.id,
+      p_amount: input.amount,
+      p_payment_date: input.receivedDate,
+      p_payment_mode: input.medium || "bank_transfer",
+      p_payment_reference: input.reference,
+      p_proof_path: proof?.path ?? null,
+      p_notes: input.notes,
+      p_tds_amount: 0,
+      p_tds_section: null,
+      p_recorded_by: actor.id,
+    });
+    const outcome = (guarded.data as Array<{ success: boolean; error_code: string | null; outstanding: number | null; settled: number | null; payment: { id: string } | null }> | null)?.[0];
+    if (guarded.error || !outcome) {
+      console.error("[proposal-payment] record failed:", guarded.error?.message);
+      return NextResponse.json({ error: "Could not record payment" }, { status: 500 });
     }
-
-    const SHORTFALL_APPROVER_ROLES = ["admin", "manager"];
-    if (!SHORTFALL_APPROVER_ROLES.includes(actor.role)) {
-      return NextResponse.json(
-        { error: "Only an admin or manager can approve a shortfall. Record the exact expected amount or ask a manager." },
-        { status: 403 }
-      );
+    if (!outcome.success || !outcome.payment) {
+      const error = outcome.error_code === OVERPAYMENT_CODE
+        ? overpaymentMessage({ outstanding: Number(outcome.outstanding ?? 0), settled: Number(outcome.settled ?? 0), attempted: input.amount })
+        : "Could not record payment";
+      return NextResponse.json({ error }, { status: 409 });
     }
-
-    if (!shortfallApproved) {
-      return NextResponse.json(
-        { error: "Shortfall approval is required. Check the approval box before submitting." },
-        { status: 400 }
-      );
+    const settlement = await finalizeBillingPayment(supabase, {
+      statementId: statement.id,
+      statementTotalAmount: statement.total_amount,
+      previousPaymentStatus: statement.payment_status,
+      reason: "manual_payment_entry",
+      performedBy: actor.id,
+    });
+    complete = settlement.paymentStatus === "paid";
+    balance = settlement.balanceDue;
+    await closeReportForRecordedPayment(admin, { id: outcome.payment.id }, { id: actor.id, role: actor.role, full_name: actor.full_name ?? "Accounts" });
+  } else {
+    const { data: res, error } = await admin.rpc("record_proposal_first_payment", {
+      p_proposal_id: id,
+      p_amount: input.amount,
+      p_reference: input.reference,
+      p_medium: input.medium,
+      p_received_at: input.receivedAt,
+      p_screenshot: proof?.url ?? null,
+      p_recorded_by: actor.id,
+      p_notes: input.notes,
+    });
+    if (error || !res?.success) {
+      console.error("[proposal-payment] record failed:", error?.message || res?.error);
+      return NextResponse.json({ error: instalmentErrorMessage(res?.error) }, { status: error ? 500 : 409 });
     }
-
-    shortfallApprovedById = actor.id;
-  }
-
-  // Upload proof if provided — non-fatal, the record is worth keeping either way.
-  let screenshotUrl: string | null = null;
-  if (proofFile && proofFile.size > 0) {
-    const ext = proofFile.name.split(".").pop()?.toLowerCase() || "jpg";
-    const path = `proposals/${id}/payment-proof-${Date.now()}.${ext}`;
-    const buffer = Buffer.from(await proofFile.arrayBuffer());
-
-    const { error: uploadError } = await supabase.storage
-      .from("crm-documents")
-      .upload(path, buffer, {
-        contentType: proofFile.type || "application/octet-stream",
-        upsert: false,
-      });
-
-    if (uploadError) {
-      console.error("[proposal-payment] storage upload error:", uploadError);
-    } else {
-      const { data: urlData } = supabase.storage.from("crm-documents").getPublicUrl(path);
-      screenshotUrl = urlData?.publicUrl || null;
-      if (!screenshotUrl) {
-        const { data: signed } = await supabase.storage
-          .from("crm-documents")
-          .createSignedUrl(path, 60 * 60 * 24 * 365);
-        screenshotUrl = signed?.signedUrl || null;
-      }
-    }
-  }
-
-  const receivedAt = new Date().toISOString();
-  const paymentUpdate = {
-    payment_status: "paid",
-    payment_amount: amount,
-    payment_reference: reference,
-    payment_medium: paymentMedium,
-    payment_received_at: receivedAt,
-    payment_screenshot_url: screenshotUrl,
-    payment_internal_notes: notes,
-    payment_recorded_by: actor.id,
-    ...(shortfallApprovedById ? { payment_shortfall_approved_by: shortfallApprovedById } : {}),
-  };
-
-  const { error: updateError } = await supabase
-    .from("proposals")
-    .update(paymentUpdate)
-    .eq("id", id);
-
-  if (updateError) {
-    console.error("[proposal-payment] update error:", updateError);
-    return NextResponse.json({ error: "Failed to update proposal" }, { status: 500 });
+    complete = !!res.complete;
+    balance = Number(res.balance);
   }
 
   logAudit(supabase, {
@@ -176,7 +141,10 @@ export async function POST(
     entityId: id,
     action: "update",
     performedBy: actor.id,
-    changes: diffChanges(proposal, paymentUpdate),
+    changes: {
+      first_payment_received: { old: null, new: { amount: input.amount, reference: input.reference, medium: input.medium, received_on: input.receivedDate } },
+      first_payment_balance: { old: null, new: balance },
+    },
   }).catch(() => {});
 
   // Surfaced by the dialog so the person recording knows the contract is now
@@ -187,7 +155,8 @@ export async function POST(
 
   return NextResponse.json({
     message: "Payment recorded successfully",
-    screenshot_url: screenshotUrl,
+    complete,
+    balance,
     deposit_settled: depositSettled,
   });
 }

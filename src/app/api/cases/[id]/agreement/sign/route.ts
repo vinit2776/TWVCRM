@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { LL_MARK_EXECUTED_REFUSAL } from "@/lib/agreement-signature-state";
 import { createClient } from "@/lib/supabase/server";
 import { uploadDocumentForSigning, getSigningStatus } from "@/lib/digio";
 import { logAudit } from "@/lib/audit";
+import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 
 /**
  * POST: Initiate e-signing via Digio OR handle Digio webhook callback.
@@ -60,6 +62,12 @@ async function handleInitiate(
   caseId: string,
   userId?: string
 ) {
+  // Same rule as execution: no signing link while the case invoice is unpaid.
+  const unpaidMessage = await checkVoExecutionPaymentGate(supabase, caseId);
+  if (unpaidMessage) {
+    return NextResponse.json({ error: unpaidMessage }, { status: 403 });
+  }
+
   // Get the agreement
   const { data: agreement, error } = await supabase
     .from("case_agreements")
@@ -182,7 +190,7 @@ async function handleWebhook(
   // Find the agreement
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id")
+    .select("id, type")
     .eq("case_id", caseId)
     .eq("digio_document_id", digioDocumentId)
     .single();
@@ -192,6 +200,11 @@ async function handleWebhook(
       { error: "Agreement not found for this Digio document" },
       { status: 404 }
     );
+  }
+
+  // This callback carries no signature check and no signed copy.
+  if (agreement.type === "leave_license") {
+    return NextResponse.json({ error: LL_MARK_EXECUTED_REFUSAL }, { status: 409 });
   }
 
   const updateData: Record<string, unknown> = {

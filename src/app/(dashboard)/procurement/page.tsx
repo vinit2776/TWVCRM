@@ -21,6 +21,7 @@ import {
   BILL_PAYMENT_STATUS_LABELS, BILL_PAYMENT_STATUS_COLORS,
 } from "@/lib/constants";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { Company } from "@/types";
@@ -715,6 +716,8 @@ export default function ProcurementDashboard() {
           </CardContent>
         </Card>
       )}
+
+      <RecurringDueCard />
 
       {/* ── Intelligence Panels ──────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

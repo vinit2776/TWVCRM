@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -107,7 +107,8 @@ export async function POST(req: NextRequest) {
   }
 
   // Mark all linked TDS entries as deposited
-  const { error: updateError } = await supabase
+  // Signed-in users cannot write TDS rows directly (migration 00789).
+  const { error: updateError } = await createAdminClient()
     .from("vendor_bill_tds")
     .update({ status: "deposited", challan_id: challan.id })
     .in("id", d.tds_entry_ids)

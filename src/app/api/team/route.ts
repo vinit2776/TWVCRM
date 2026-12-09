@@ -10,11 +10,11 @@ export async function POST(request: NextRequest) {
   // Check if current user is admin
   const { data: currentUser } = await supabase
     .from("users")
-    .select("role")
+    .select("role, is_active")
     .eq("auth_id", user.id)
     .single();
 
-  if (!currentUser || currentUser.role !== "admin") {
+  if (!currentUser || currentUser.role !== "admin" || !currentUser.is_active) {
     return NextResponse.json({ error: "Only admins can create users" }, { status: 403 });
   }
 
@@ -62,6 +62,9 @@ export async function POST(request: NextRequest) {
         role: userRole,
         phone: phone || null,
         full_name,
+        // The new-login trigger starts every row inactive (00798); an admin
+        // creating staff is the one path that switches it on.
+        is_active: true,
       })
       .eq("auth_id", authData.user.id);
 

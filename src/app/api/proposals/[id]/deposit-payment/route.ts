@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { requiredDeposit } from "@/lib/deposit-instalments";
+import { parseReceiptForm, uploadReceiptProof } from "@/lib/receipt-input";
+import { recordDepositReceipt } from "@/lib/deposit-receipt-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
 import { logAudit, diffChanges } from "@/lib/audit";
@@ -8,9 +11,12 @@ import { canRecordPayments } from "@/lib/constants";
 
 /**
  * POST /api/proposals/[id]/deposit-payment
- * Records a manually-verified deposit payment (bank transfer).
+ * Records a manually-verified deposit payment (bank transfer). The amount is
+ * whatever arrived: a receipt that settles the whole deposit in one go marks it
+ * paid; anything less is kept as a receipt and the balance stays due.
  * Accepts multipart/form-data with:
  *   - amount       (required) numeric string
+ *   - payment_date (optional) YYYY-MM-DD, defaults to today
  *   - reference    (optional) UTR / transaction ID
  *   - notes        (required, ≥10 chars) internal note for accounts — never shown to the customer
  *   - payment_proof (optional) image or PDF file — uploaded to crm-documents storage
@@ -38,22 +44,9 @@ export async function POST(
     );
   }
 
-  // Parse multipart form
-  const formData = await request.formData();
-  const amountRaw = formData.get("amount") as string | null;
-  const reference = (formData.get("reference") as string | null)?.trim() || null;
-  const paymentMedium = (formData.get("payment_medium") as string | null)?.trim() || null;
-  const notes = (formData.get("notes") as string | null)?.trim() || null;
-  const proofFile = formData.get("payment_proof") as File | null;
-  const shortfallApproved = formData.get("shortfall_approved") === "true";
-
-  const amount = parseFloat(amountRaw || "");
-  if (!amountRaw || isNaN(amount) || amount <= 0) {
-    return NextResponse.json({ error: "Valid payment amount is required" }, { status: 400 });
-  }
-  if (!notes || notes.length < 10) {
-    return NextResponse.json({ error: "Add an internal note (at least 10 characters) so accounts can book this correctly" }, { status: 400 });
-  }
+  const input = parseReceiptForm(await request.formData());
+  if ("error" in input) return NextResponse.json({ error: input.error }, { status: 400 });
+  const { amount, reference, medium: paymentMedium, notes } = input;
 
   // Fetch proposal + lead
   const { data: proposal } = await supabase
@@ -72,80 +65,23 @@ export async function POST(
     return NextResponse.json({ error: "No deposit required for this proposal" }, { status: 400 });
   }
 
-  // Collected in parts: record against the specific part, never the whole deposit.
-  if (await hasLiveInstalments(createAdminClient(), id)) {
-    return NextResponse.json({ error: "This deposit is being collected in parts — record the payment against the part it belongs to." }, { status: 409 });
+  const admin = createAdminClient();
+  const expectedAmount = requiredDeposit(proposal);
+  if ((await hasLiveInstalments(admin, id)) || (expectedAmount > 0 && amount < expectedAmount)) {
+    const result = await recordDepositReceipt(supabase, admin, { proposalId: id, instalmentId: null, actorId: actor.id, input });
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json({
+      message: result.complete ? "Deposit is now fully paid" : "Receipt recorded. The balance stays due.",
+      data: result,
+      confirmation_email_sent: result.receipt_emailed,
+    });
   }
 
-  // Shortfall tolerance check — expected deposit amount (pre-GST), net of any credit applied and exception
-  const expectedAmount = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
-  let shortfallApprovedById: string | null = null;
-
-  if (expectedAmount > 0 && amount < expectedAmount) {
-    const shortfallPct = (expectedAmount - amount) / expectedAmount; // e.g. 0.048 for 4.8%
-
-    if (shortfallPct > 0.10) {
-      // More than 10% short — hard block
-      const shortfallAmt = (expectedAmount - amount).toLocaleString("en-IN");
-      return NextResponse.json(
-        { error: `Amount is more than 10% below the expected deposit of ₹${expectedAmount.toLocaleString("en-IN")} (shortfall ₹${shortfallAmt}). Cannot record.` },
-        { status: 400 }
-      );
-    }
-
-    // Within 10% shortfall — requires explicit approval from admin or manager only
-    const SHORTFALL_APPROVER_ROLES = ["admin", "manager"];
-    if (!SHORTFALL_APPROVER_ROLES.includes(actor.role)) {
-      return NextResponse.json(
-        { error: "Only an admin or manager can approve a deposit shortfall. Please record the exact expected amount or ask a manager." },
-        { status: 403 }
-      );
-    }
-
-    if (!shortfallApproved) {
-      return NextResponse.json(
-        { error: "Shortfall approval is required. Check the approval box before submitting." },
-        { status: 400 }
-      );
-    }
-
-    shortfallApprovedById = actor.id;
-  }
-
-  // Upload proof to Supabase Storage if provided
-  let screenshotUrl: string | null = null;
-  if (proofFile && proofFile.size > 0) {
-    const ext = proofFile.name.split(".").pop()?.toLowerCase() || "jpg";
-    const path = `proposals/${id}/deposit-proof-${Date.now()}.${ext}`;
-    const buffer = Buffer.from(await proofFile.arrayBuffer());
-
-    const { error: uploadError } = await supabase.storage
-      .from("crm-documents")
-      .upload(path, buffer, {
-        contentType: proofFile.type || "application/octet-stream",
-        upsert: false,
-      });
-
-    if (uploadError) {
-      console.error("[deposit-payment] storage upload error:", uploadError);
-      // Non-fatal: proceed without screenshot
-    } else {
-      const { data: urlData } = supabase.storage
-        .from("crm-documents")
-        .getPublicUrl(path);
-      screenshotUrl = urlData?.publicUrl || null;
-      // Fall back to signed URL if bucket is private
-      if (!screenshotUrl) {
-        const { data: signed } = await supabase.storage
-          .from("crm-documents")
-          .createSignedUrl(path, 60 * 60 * 24 * 365); // 1 year
-        screenshotUrl = signed?.signedUrl || null;
-      }
-    }
-  }
+  const proof = await uploadReceiptProof(supabase, input.proof, `proposals/${id}/deposit-proof`);
+  const screenshotUrl = proof?.url ?? null;
 
   // Update proposal
-  const receivedAt = new Date().toISOString();
+  const receivedAt = input.receivedAt;
   const depositUpdate = {
     deposit_payment_status: "paid",
     deposit_payment_amount: amount,
@@ -155,7 +91,6 @@ export async function POST(
     deposit_payment_screenshot_url: screenshotUrl,
     deposit_internal_notes: notes,
     deposit_payment_recorded_by: actor.id,
-    ...(shortfallApprovedById ? { deposit_shortfall_approved_by: shortfallApprovedById } : {}),
   };
   const { error: updateError } = await supabase
     .from("proposals")

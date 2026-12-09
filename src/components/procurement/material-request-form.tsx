@@ -32,7 +32,11 @@ import { uploadQuotation } from "@/lib/procurement/upload-quotation";
 import { cyclesBetween, cycleFromUnit, CYCLE_COST_LABEL, CYCLE_ITEM_UNIT, CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { PROPOSAL_CAP_TOLERANCE, proposalCapMessage } from "@/lib/procurement/proposal-cap";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PriceToleranceField } from "@/components/procurement/price-tolerance-field";
+import {
+  emptyRequestAccount, RequestAccountField, requestAccountPayload, requestAccountProblem,
+} from "@/components/procurement/request-account-field";
 import type { ProcurementItem, Location, Company, ProcurementDepartment, ItemUnit, FacilityAsset, PurchaseRequest } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { AmcStepHeader, AmcReviewCard, AmcRunningNotice, AmcRunningStep } from "@/components/procurement/amc-wizard-parts";
@@ -335,6 +339,8 @@ export function MaterialRequestForm(props: MaterialRequestFormProps) {
     }
   };
   const [notes, setNotes] = useState(pr?.notes ?? "");
+  const [account, setAccount] = useState(() => emptyRequestAccount(pr?.billing_account_id));
+  const showAccount = department !== "amc" && department !== "reimbursement";
   const [tolerancePercent, setTolerancePercent] = useState<number>(pr?.tolerance_requested_percent ?? 0);
   const [toleranceReason, setToleranceReason] = useState(pr?.tolerance_reason ?? "");
   const [items, setItems] = useState<LineItem[]>(() => (pr ? hydrateItems(pr) : [emptyItem()]));
@@ -556,6 +562,7 @@ export function MaterialRequestForm(props: MaterialRequestFormProps) {
       location_id: locationId || null,
       expenditure_type: expenditureType,
       notes: notes.trim() || undefined,
+      ...(showAccount ? requestAccountPayload(account) : {}),
       // AMC contracts bill fixed cycle amounts, so tolerance is never offered for them.
       tolerance_requested_percent: isAmc ? 0 : tolerancePercent,
       tolerance_reason: !isAmc && tolerancePercent > 0 ? toleranceReason.trim() || null : null,
@@ -649,6 +656,8 @@ export function MaterialRequestForm(props: MaterialRequestFormProps) {
   };
 
   const validate = (): string | null => {
+    const accountProblem = showAccount ? requestAccountProblem(account) : null;
+    if (accountProblem) return accountProblem;
     if (!companyId) return "Select which company this request is for";
     if (isEdit && department !== pr!.department && !canCrossReimbursementBoundary) {
       if (department === "reimbursement" || pr!.department === "reimbursement") {
@@ -1136,6 +1145,13 @@ export function MaterialRequestForm(props: MaterialRequestFormProps) {
               <p className="text-xs text-muted-foreground">
                 This spend is outside department budgets and will be recovered from this customer once approved — via a manually marked-up invoice, from the Material Request page.
               </p>
+            </div>
+          )}
+
+          {showAccount && (
+            <div className="space-y-3 sm:col-span-2">
+              <RecurringBillCard context="request" />
+              <RequestAccountField value={account} onChange={setAccount} canAdd={["admin", "manager", "office_admin"].includes(userRole)} />
             </div>
           )}
 

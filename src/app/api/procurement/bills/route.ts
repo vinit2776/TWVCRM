@@ -12,6 +12,9 @@ import { applyBillFilters, resolveFreeTextIds } from "@/lib/bills-query";
 import { createVendorBill, type ToleranceFacts } from "@/lib/vendor-bills";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-server";
+import { HELD_NOTE_PREFIX, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber } from "@/lib/procurement/billing-accounts";
+import { poSkipsDelivery } from "@/lib/procurement/recurring-bill-po";
+import { linkBillToAccount, loadBillingAccounts, loadRequestAccount } from "@/lib/procurement/billing-accounts-server";
 import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
 import { findDuplicateVendorBill, loadElectricityFacts, rememberConnectionName } from "@/lib/electricity-bill-context-server";
@@ -40,6 +43,8 @@ const createBillSchema = z.object({
   invoice_check: invoiceCheckRecordSchema.nullish(),
   service_report_id: z.string().uuid().nullish(),
   replaces_bill_id: z.string().uuid().nullish(),
+  // An approved task spend with no PO that this bill pays.
+  task_spend_pr_id: z.string().uuid().nullish(),
   // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
   // an amount or date that looks off) even though later cycles on an
   // approved AMC contract would otherwise auto-approve.
@@ -58,6 +63,14 @@ const createBillSchema = z.object({
   deductions: z.array(newDeductionSchema).max(10).default([]),
   // Teach the connection this wording so the next bill carrying it is recognised by itself.
   remember_name: z.boolean().default(false),
+  // Which of the vendor's accounts this bill is for (or one to add), and the account-like
+  // numbers read off the uploaded invoice. Both only matter for auto-approval.
+  billing_account_id: idShaped.nullish(),
+  new_account: z.object({
+    account_number: z.string().trim().min(4).max(60),
+    label: z.string().trim().min(1).max(80),
+  }).nullish(),
+  invoice_account_numbers: z.array(z.string().max(60)).max(20).default([]),
 }).refine(
   (d) => (d.gst_amount ?? 0) <= Math.round(d.total_amount * 0.28 * 100) / 100,
   {
@@ -214,6 +227,24 @@ export async function POST(request: NextRequest) {
     if (lockedChain) return lockedChain;
   }
 
+  // A bill for a task spend: the request must be approved with no PO, and not a past payment.
+  if (parsed.data.task_spend_pr_id) {
+    if (parsed.data.po_id) {
+      return NextResponse.json({ error: "A bill against a purchase order is linked through the order, not the task spend" }, { status: 400 });
+    }
+    const { data: spendPr } = await supabase
+      .from("purchase_requests")
+      .select("*")
+      .eq("id", parsed.data.task_spend_pr_id)
+      .maybeSingle();
+    if (!spendPr || !spendPr.facility_issue_id) {
+      return NextResponse.json({ error: "That is not a task spend" }, { status: 400 });
+    }
+    if (spendPr.status !== "approved" || spendPr.spend_po_required !== false || spendPr.spend_paid_on) {
+      return NextResponse.json({ error: "Only an approved task spend with no purchase order can take a bill directly" }, { status: 400 });
+    }
+  }
+
   // ── PO validation ──────────────────────────────────────────────────────────
   let poTotalAmount: number | null = null;
   let toleranceFacts: ToleranceFacts | null = null;
@@ -221,6 +252,7 @@ export async function POST(request: NextRequest) {
   // the invoice may go before it needs a special approval. 0 = firm price.
   let tolerancePercent = 0;
   let allGoodsReceived = true;
+  let poSkipsDeliveryForBill = false;
   let priorInvoiced = 0;
   let toleranceBase: number | null = null;
   // Company: inherited from the PO when one is linked (cross-checked against
@@ -247,6 +279,13 @@ export async function POST(request: NextRequest) {
 
     poTotalAmount = Number(po.total_ordered_amount);
     if (po.po_type !== "service") tolerancePercent = clampTolerancePercent(po.tolerance_percent);
+
+    const skipsDelivery = poSkipsDelivery({
+      poType: po.po_type,
+      requestBillingAccountId: (await loadRequestAccount(supabase, parsed.data.po_id))?.id,
+    });
+
+    poSkipsDeliveryForBill = skipsDelivery;
 
     // Invoice file is mandatory when linked to a PO
     if (!parsed.data.invoice_file_url) {
@@ -294,6 +333,11 @@ export async function POST(request: NextRequest) {
             error: `All ${cycleCap} billing cycle${cycleCap > 1 ? "s" : ""} on this purchase order have already been invoiced. Raise a new PO to bill beyond the contract term.`,
           }, { status: 422 });
         }
+      }
+    } else if (skipsDelivery) {
+      // ── Recurring-bill PO: the bill is the proof of supply, no delivery step ──
+      if (po.status === "pending") {
+        return NextResponse.json({ error: "Mark the purchase order as ordered before uploading its invoice" }, { status: 422 });
       }
     } else {
       // ── Goods PO: must have a delivery receipt ────────────────────────────
@@ -473,10 +517,28 @@ export async function POST(request: NextRequest) {
     rememberName = decision.rememberName;
   }
 
+  // ── Vendor account ────────────────────────────────────────────────────────
+  // An account named on the material request wins over whatever the uploader sent.
+  const requestAccount = parsed.data.po_id ? await loadRequestAccount(supabase, parsed.data.po_id) : null;
+  const orderAccountId = requestAccount?.vendor_id === parsed.data.vendor_id ? requestAccount.id : null;
+  if (!orderAccountId && parsed.data.billing_account_id) {
+    const accounts = await loadBillingAccounts(supabase, parsed.data.vendor_id);
+    if (!accounts.some((a) => a.id === parsed.data.billing_account_id)) {
+      return NextResponse.json({ error: "That account does not belong to this vendor" }, { status: 400 });
+    }
+  }
+  if (!orderAccountId && parsed.data.new_account && normaliseAccountNumber(parsed.data.new_account.account_number).length < MIN_ACCOUNT_KEY_LENGTH) {
+    return NextResponse.json({ error: "Enter the account number as printed on the bill (at least 4 letters or digits)" }, { status: 400 });
+  }
+
   // ── Create the bill (number generation, insert, PO status update, audit) ───
+  // Signed-in users cannot write bills directly (migration 00789), so creating and
+  // auto-approving use the service role. The checks above are the gate.
+  const billWriter = createAdminClient();
+
   let bill: { id: string; bill_number: string };
   try {
-    bill = await createVendorBill(supabase, {
+    bill = await createVendorBill(billWriter, {
       company_id: billCompanyId!,
       po_id: parsed.data.po_id ?? null,
       vendor_id: parsed.data.vendor_id,
@@ -490,6 +552,7 @@ export async function POST(request: NextRequest) {
       invoice_check: parsed.data.invoice_check ?? null,
       service_report_id: parsed.data.service_report_id ?? null,
       replaces_bill_id: parsed.data.replaces_bill_id ?? null,
+      task_spend_pr_id: parsed.data.task_spend_pr_id ?? null,
       amount_paid: 0,
       payment_status: "unpaid",
       created_by: dbUser.id,
@@ -500,6 +563,32 @@ export async function POST(request: NextRequest) {
     const msg = err instanceof Error ? err.message : "Failed to create bill";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
+
+  // A recurring-bill PO has no delivery step, so its lines count as received once billed.
+  // Otherwise the invoiced PO would read as undelivered in reports and "Release unreceived items".
+  if (parsed.data.po_id && poSkipsDeliveryForBill) {
+    const { data: lines } = await billWriter.from("purchase_order_items").select("id, quantity_ordered").eq("po_id", parsed.data.po_id);
+    for (const line of lines ?? []) {
+      await billWriter.from("purchase_order_items").update({ quantity_received: line.quantity_ordered }).eq("id", line.id);
+    }
+  }
+
+  // The account is added only once the bill exists, so a failed upload leaves nothing behind.
+  const accountWarnings: string[] = [];
+  let billingAccountId: string | null = null;
+  if (!electricityExtra) {
+    const linked = await linkBillToAccount(createAdminClient(), {
+      billId: bill.id,
+      vendorId: parsed.data.vendor_id,
+      userId: dbUser.id,
+      accountId: orderAccountId ?? parsed.data.billing_account_id ?? null,
+      newAccount: orderAccountId ? null : parsed.data.new_account ?? null,
+    });
+    billingAccountId = linked.accountId;
+    if (linked.warning) accountWarnings.push(linked.warning);
+  }
+  // A failed account save must not let a vendor-wide rule wave the bill through.
+  const accountFailed = accountWarnings.length > 0;
 
   // Deductions claimed with the bill. Added before the auto-approval check so a bill that
   // carries a claim always waits for a person, never waved through by a rule. A failed claim
@@ -512,23 +601,51 @@ export async function POST(request: NextRequest) {
     else deductionWarnings.push(`A deduction of ₹${d.claimed_amount.toLocaleString("en-IN")} was not saved: ${r.error} Add it again from the bill page.`);
   }
 
-  // If this vendor has an active recurring bill rule, see if it clears the
+  // If a recurring bill rule covers this bill, see if it clears the
   // guardrails to skip manual approval entirely.
   // An out-of-tolerance bill always waits for a human; no rule may wave it through.
   const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
-  if (!needsHumanReview) autoApproval = await tryAutoApproveBill(supabase, bill.id, parsed.data.vendor_id);
+  if (!needsHumanReview && !accountFailed) {
+    autoApproval = await tryAutoApproveBill(billWriter, bill.id, parsed.data.vendor_id, {
+      accountId: billingAccountId,
+      invoiceAccountNumbers: parsed.data.invoice_account_numbers,
+    });
+  }
   let autoApprovalSource: "recurring_rule" | "amc_cycle" | null = autoApproval.autoApproved ? "recurring_rule" : null;
 
   // Otherwise, for a service PO that's an AMC contract, a later cycle's
   // invoice can skip approval once the contract's first invoice has already
   // been through one manual approval — see tryAutoApproveAmcBill for why.
   if (!autoApproval.autoApproved && parsed.data.po_id && !needsHumanReview) {
+    // Keep the account rule's reason when the AMC check does not approve either.
+    const ruleNote = autoApproval.note;
     autoApproval = await tryAutoApproveAmcBill(
-      supabase, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
+      billWriter, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
     );
     if (autoApproval.autoApproved) autoApprovalSource = "amc_cycle";
+    else if (!autoApproval.note && ruleNote) autoApproval = { ...autoApproval, note: ruleNote };
   }
+
+  // Keep the reason a bill was held, and tell the uploader when the approved one will be paid.
+  let heldReason: string | null = null;
+  if (!autoApproval.autoApproved) {
+    if (toleranceFacts?.out_of_tolerance) heldReason = "The amount is outside the purchase order's tolerance.";
+    else if (deductionsClaimed > 0) heldReason = "A deduction was claimed on this bill.";
+    else if (autoApproval.note) {
+      heldReason = autoApproval.note.replace(HELD_NOTE_PREFIX, "");
+    }
+    if (heldReason) {
+      const { error: noteError } = await billWriter
+        .from("vendor_bills")
+        .update({ auto_approval_note: `${HELD_NOTE_PREFIX}${heldReason}` })
+        .eq("id", bill.id);
+      if (noteError) console.error("[bills] saving the held reason failed:", noteError.message);
+    }
+  }
+  const { data: scheduled } = autoApproval.autoApproved
+    ? await supabase.from("vendor_bills").select("payment_batch_date").eq("id", bill.id).single()
+    : { data: null };
 
   if (autoApproval.autoApproved) {
     sendPushToProcurementRoles({
@@ -549,7 +666,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Teach the connection the wording on this bill, if asked. Best-effort: it never undoes the bill.
-  const warnings: string[] = [...deductionWarnings];
+  const warnings: string[] = [...accountWarnings, ...deductionWarnings];
   if (rememberName) {
     const r = await rememberConnectionName(createAdminClient(), {
       connectionId: rememberName.connection_id,
@@ -565,6 +682,8 @@ export async function POST(request: NextRequest) {
       id: bill.id,
       bill_number: bill.bill_number,
       auto_approved: autoApproval.autoApproved,
+      payment_batch_date: scheduled?.payment_batch_date ?? null,
+      held_reason: heldReason,
       ...(electricityExtra ? { location_id: electricityExtra.location_id, connection_id: electricityExtra.connection_id } : {}),
     },
     ...(warnings.length ? { warnings } : {}),

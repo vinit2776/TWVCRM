@@ -4,6 +4,7 @@ import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { BillAmcPanel, type BillAmcPo } from "@/components/procurement/bill-amc-panel";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
+import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
@@ -47,6 +48,10 @@ import { VendorBillDocuments } from "@/components/procurement/vendor-bill-docume
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
 import { acceptedDeductionTotal, billGrossPayable, billPayableCeiling, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import {
+  AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
+  type PreapprovalValue,
+} from "@/components/procurement/account-preapproval";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
@@ -271,6 +276,8 @@ export default function VendorBillDetailPage() {
     }
   };
 
+  const [preapproval, setPreapproval] = useState<PreapprovalValue>(EMPTY_PREAPPROVAL);
+
   const handleApprove = async (forceAckBlankGst = false) => {
     if (!bill) return;
     if (!batchType) {
@@ -322,6 +329,15 @@ export default function VendorBillDetailPage() {
       body.approved_amount_note = approveNote.trim();
       body.approved_amount_reason = approveReason;
     }
+    if (preapproval.enabled && approveType === "full" && bill.billing_account) {
+      const problem = preapprovalProblem(preapproval, Number(bill.total_amount));
+      if (problem) {
+        toast.error(problem);
+        setApproveLoading(false);
+        return;
+      }
+      body.preapprove_account = preapprovalPayload(preapproval, Number(bill.total_amount));
+    }
     try {
       const res = await fetch(`/api/procurement/bills/${id}`, {
         method: "PATCH",
@@ -340,6 +356,8 @@ export default function VendorBillDetailPage() {
         return;
       }
       toast.success(approveType === "partial" ? "Invoice partially approved" : "Invoice approved");
+      if (json.warning) toast.warning(json.warning, { duration: 8000 });
+      setPreapproval(EMPTY_PREAPPROVAL);
       setApproveDialog(false);
       setBatchType("");
       setApproveGstAmount("");
@@ -631,6 +649,7 @@ export default function VendorBillDetailPage() {
         fallbackParent={{ href: "/procurement/bills", label: "Vendor Bills" }}
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
+      <AutoApprovalBanner bill={bill} />
 
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
@@ -662,8 +681,10 @@ export default function VendorBillDetailPage() {
             <div className="mt-2">
               <QueryButton entityType="vendor_bill" entityId={bill.id} />
             </div>
-            {bill.auto_approved && bill.auto_approval_note && (
-              <p className="text-xs text-muted-foreground mt-1">{bill.auto_approval_note}</p>
+            {bill.billing_account && (
+              <p className="text-xs text-muted-foreground mt-1">
+                Account {bill.billing_account.account_number} · {bill.billing_account.label}
+              </p>
             )}
           </div>
         </div>
@@ -1462,6 +1483,8 @@ export default function VendorBillDetailPage() {
               </div>
             )}
 
+            {chain.po && <BillItemHistory billId={id} />}
+
             {/* Delivery Challans (goods) */}
             {isGoods && chain.deliveryChallans.length > 0 && chain.deliveryChallans.map((dc) => (
               <div key={dc.id} className="flex items-start gap-3 p-3 rounded-lg border bg-blue-50/50">
@@ -1728,7 +1751,7 @@ export default function VendorBillDetailPage() {
 
       {/* Approve Invoice Dialog */}
       <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Approve Invoice</DialogTitle>
           </DialogHeader>
@@ -1873,6 +1896,13 @@ export default function VendorBillDetailPage() {
                 </button>
               </div>
             </div>
+            {approveType === "full" && bill.billing_account && (
+              <PreapproveAccountFields
+                bill={bill}
+                value={preapproval}
+                onChange={setPreapproval}
+              />
+            )}
             {approveType === "partial" && (
               <>
                 <div className="space-y-1.5">

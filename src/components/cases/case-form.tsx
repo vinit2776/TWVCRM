@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
+import { PRINT_FORMATS, PRINT_FORMAT_LABELS, type PrintFormat } from "@/lib/agreement-dates";
+import { DEFAULT_RENEWAL_ESCALATION_PERCENT } from "@/lib/constants";
 import {
   Select,
   SelectContent,
@@ -15,7 +18,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { createCaseSchema, type CreateCaseInput } from "@/lib/validations";
+import { VO_TERMS, VO_TERM_OTHER_KEY, termEndDate, termKeyFor } from "@/lib/vo-term";
+import { createCaseSchema, type CreateCaseInput, type CasePersonInput } from "@/lib/validations";
+import { CaseDetailWarnings, CasePeopleFields } from "@/components/cases/case-people-fields";
+import { caseDetailWarnings } from "@/lib/case-details-rules";
 import { toast } from "sonner";
 import {
   VO_PURPOSES,
@@ -23,6 +29,10 @@ import {
   ENTITY_TYPES,
   ENTITY_TYPE_LABELS,
   CASE_DESIGNATION_OPTIONS,
+  CASE_INVOICE_TYPES,
+  CASE_INVOICE_TYPE_LABELS,
+  CASE_INVOICE_TYPE_DESCRIPTIONS,
+  CASE_PEOPLE_RULES,
 } from "@/lib/constants";
 import type { Aggregator, VoCase } from "@/types";
 import { Loader2 } from "lucide-react";
@@ -31,17 +41,42 @@ import { preventEnterSubmit } from "@/lib/utils";
 
 interface CaseFormProps {
   caseData?: VoCase;
-  onSubmit: (data: CreateCaseInput) => Promise<void>;
+  /** `people` is undefined when the list could not be read, so it is left alone. */
+  onSubmit: (data: CreateCaseInput, people?: CasePersonInput[]) => Promise<void>;
   onCancel: () => void;
 }
 
 export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   const [submitting, setSubmitting] = useState(false);
+  // Null until known to be editable: saving must never wipe a list it couldn't read.
+  const [people, setPeople] = useState<CasePersonInput[] | null>(caseData ? null : []);
+  const existingId = caseData?.id;
+  useEffect(() => {
+    if (!existingId) return;
+    let live = true;
+    fetch(`/api/cases/${existingId}/people`)
+      .then(async (res) => {
+        const json = res.ok ? await res.json() : null;
+        if (live && json?.available) {
+          setPeople(json.data.map((p: CasePersonInput) => ({ ...p, pan: p.pan ?? "", aadhaar_last4: p.aadhaar_last4 ?? "" })));
+        }
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [existingId]);
   const [aggregators, setAggregators] = useState<{ id: string; name: string; company_name?: string; code: string }[]>([]);
   const [customDesignation, setCustomDesignation] = useState(
     () => !!caseData?.represented_by_designation &&
       !(CASE_DESIGNATION_OPTIONS as readonly string[]).includes(caseData.represented_by_designation)
   );
+
+  // The agreement screen links here when the address is what's missing.
+  useEffect(() => {
+    if (window.location.hash !== "#client-address") return;
+    const card = document.getElementById("client-address");
+    card?.scrollIntoView({ block: "center" });
+    card?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     fetch("/api/aggregators?limit=100&status=active")
@@ -63,7 +98,8 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       aggregator_id: caseData?.aggregator_id || "",
       purpose: caseData?.purpose || "gst_registration",
       client_name: caseData?.client_name || "",
-      client_entity_type: caseData?.client_entity_type || "individual",
+      // Never preselected: it decides which KYC list applies, so the user picks it.
+      client_entity_type: caseData?.client_entity_type,
       client_company_name: caseData?.client_company_name || "",
       client_gst_number: caseData?.client_gst_number || "",
       client_pan_number: caseData?.client_pan_number || "",
@@ -79,33 +115,76 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       represented_by_id_number:
         caseData?.represented_by_id_type === "aadhaar" ? "" : caseData?.represented_by_id_number || "",
       rate: caseData?.rate || undefined,
-      tenure_months: caseData?.tenure_months || 12,
-      renewal_escalation_percentage: caseData?.renewal_escalation_percentage ?? 0,
+      // Unselected on a new case: the term decides what is billed, so the user chooses it.
+      tenure_months: caseData?.tenure_months || undefined,
+      tenure_extra_days: caseData?.tenure_extra_days ?? 0,
+      agreement_fee_display: caseData?.agreement_fee_display ?? "amount",
+      agreement_print_format: caseData?.agreement_print_format ?? undefined,
+      renewal_escalation_percentage: caseData ? caseData.renewal_escalation_percentage ?? 0 : DEFAULT_RENEWAL_ESCALATION_PERCENT,
       start_date: caseData?.start_date || "",
       security_deposit: caseData?.security_deposit || 0,
       location_id: caseData?.location_id || "",
+      // Loaded so editing never swaps in a schema default. For a new case the
+      // invoice type is deliberately undefined: the user must pick it.
+      billing_mode: caseData?.billing_mode,
+      is_renewal: caseData?.is_renewal ?? false,
       notes: caseData?.notes || "",
       tags: caseData?.tags || [],
     },
   });
 
+  // Held apart from the number so that clearing the box while typing doesn't hide it.
+  const [escalationOn, setEscalationOn] = useState(caseData ? (caseData.renewal_escalation_percentage ?? 0) > 0 : true);
   const caseSource = watch("case_source");
+  const billingMode = watch("billing_mode");
   const entityType = watch("client_entity_type");
   const representedByDesignation = watch("represented_by_designation");
   const representedByIdType = watch("represented_by_id_type");
   const purpose = watch("purpose");
   const startDate = watch("start_date");
   const tenureMonths = watch("tenure_months");
+  const tenureExtraDays = watch("tenure_extra_days");
+  const [termKey, setTermKey] = useState(termKeyFor(caseData?.tenure_months, caseData?.tenure_extra_days));
   const showCompanyFields = entityType && !["individual", "proprietorship"].includes(entityType);
 
   // Calculate end date from start date + tenure
-  const endDate = (() => {
-    if (!startDate || !tenureMonths) return "";
-    const d = new Date(startDate);
-    d.setMonth(d.getMonth() + tenureMonths);
-    d.setDate(d.getDate() - 1); // end date is last day of tenure
-    return d.toISOString().split("T")[0];
-  })();
+  const endDate = termEndDate(startDate, tenureMonths, tenureExtraDays) ?? "";
+
+  // Aggregator billing profile: when one is in force the server prices the case,
+  // so the form shows the price it will get instead of taking a typed fee.
+  const aggregatorId = watch("aggregator_id");
+  const locationId = watch("location_id");
+  const billTo = watch("bill_to");
+  const typedRate = watch("rate");
+  const [quote, setQuote] = useState<{
+    has_profile: boolean;
+    pricing_mode?: "fixed" | "variable" | "ratio";
+    bill_to_per_case?: boolean;
+    ready?: boolean;
+    fee?: number;
+    customer_price?: number | null;
+    message?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (caseData || caseSource !== "aggregator" || !aggregatorId) {
+      setQuote(null);
+      return;
+    }
+    const q = new URLSearchParams({ purpose, term_extra_days: String(tenureExtraDays ?? 0) });
+    if (tenureMonths) q.set("term_months", String(tenureMonths));
+    if (locationId) q.set("location_id", locationId);
+    if (billTo) q.set("bill_to", billTo);
+    if (typedRate) q.set("rate", String(typedRate));
+    let live = true;
+    fetch(`/api/aggregators/${aggregatorId}/billing-profile/price?${q}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => live && setQuote(j?.data ?? null))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [caseData, caseSource, aggregatorId, purpose, tenureMonths, tenureExtraDays, locationId, billTo, typedRate]);
+  const profilePriced = quote?.has_profile && quote.pricing_mode !== "variable";
 
   // Only some fields print their error inline, so a failure on any other
   // field would make Save do nothing with no message anywhere.
@@ -119,17 +198,30 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
     );
   };
 
+  // Warnings only: a case with gaps still saves.
+  const detailWarnings = caseDetailWarnings(watch(), people);
+
   const onFormSubmit = async (data: CreateCaseInput) => {
     setSubmitting(true);
     try {
+      if (!caseData && !data.agreement_print_format) {
+        toast.error("Choose how the agreement is printed: A4, stamp paper or e-stamp.");
+        return;
+      }
+      const payload = { ...data };
+      // Neither is edited on this form: invoice type is changed on the Billing
+      // tab, and the renewal flag is set only by renewal itself.
+      if (caseData) {
+        delete payload.billing_mode;
+        delete payload.is_renewal;
+      }
       // Editing: an empty ID box means "keep the stored number". Drop the pair
       // so neither the number nor a changed type reaches the server alone.
-      const payload = { ...data };
       if (caseData && !payload.represented_by_id_number) {
         delete payload.represented_by_id_number;
         delete payload.represented_by_id_type;
       }
-      await onSubmit(payload);
+      await onSubmit(payload, people ?? undefined);
     } catch {
       // error handled by parent
     } finally {
@@ -191,6 +283,37 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                 )}
               </div>
             )}
+            {caseSource === "direct" && !caseData && (
+              <div className="space-y-2">
+                <Label htmlFor="billing_mode">Invoice Type *</Label>
+                <Select
+                  value={billingMode ?? ""}
+                  onValueChange={(val) =>
+                    setValue("billing_mode", val as CreateCaseInput["billing_mode"], { shouldValidate: true })
+                  }
+                >
+                  <SelectTrigger id="billing_mode" aria-invalid={!!errors.billing_mode}>
+                    <SelectValue placeholder="Select invoice type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CASE_INVOICE_TYPES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {CASE_INVOICE_TYPE_LABELS[mode]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {errors.billing_mode ? (
+                  <p className="text-sm text-red-500">{errors.billing_mode.message}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {billingMode
+                      ? CASE_INVOICE_TYPE_DESCRIPTIONS[billingMode]
+                      : "Required. Decides whether this client is sent a proforma first or a GST invoice directly."}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Purpose *</Label>
               <Select
@@ -219,12 +342,14 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               />
             </div>
             <div className="space-y-2">
-              <Label>Entity Type *</Label>
+              <Label htmlFor="client_entity_type">Entity Type *</Label>
               <Select
-                value={watch("client_entity_type")}
-                onValueChange={(val) => setValue("client_entity_type", val as CreateCaseInput["client_entity_type"])}
+                value={entityType ?? ""}
+                onValueChange={(val) =>
+                  setValue("client_entity_type", val as CreateCaseInput["client_entity_type"], { shouldValidate: true })
+                }
               >
-                <SelectTrigger>
+                <SelectTrigger id="client_entity_type" aria-invalid={!!errors.client_entity_type}>
                   <SelectValue placeholder="Select entity type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -235,6 +360,13 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                   ))}
                 </SelectContent>
               </Select>
+              {errors.client_entity_type ? (
+                <p className="text-sm text-red-500">{errors.client_entity_type.message}</p>
+              ) : (
+                !entityType && (
+                  <p className="text-xs text-muted-foreground">Required. Decides which KYC documents apply.</p>
+                )
+              )}
             </div>
           </div>
         </CardContent>
@@ -365,7 +497,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
       </Card>
 
       {/* Client Address */}
-      <Card>
+      <Card id="client-address">
         <CardHeader>
           <CardTitle className="text-base">Client Address</CardTitle>
         </CardHeader>
@@ -392,22 +524,82 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
         <CardContent>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Monthly Rate (INR) {caseSource === "direct" && "*"}</Label>
+              <Label>Licence fee, before tax (INR) {caseSource === "direct" && "*"}</Label>
+              {profilePriced ? (
+                <>
+                  <Input
+                    value={quote?.fee != null ? String(quote.fee) : ""}
+                    disabled
+                    className="bg-muted"
+                    placeholder="Choose the purpose and term"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {quote?.message ??
+                      (quote?.customer_price != null
+                        ? `Set by the aggregator's billing profile. The customer pays ${quote.customer_price}.`
+                        : "Set by the aggregator's billing profile.")}
+                  </p>
+                </>
+              ) : (
               <Input
                 type="number"
                 {...register("rate", { valueAsNumber: true })}
                 placeholder={caseSource === "direct" ? "Required — no rate card for direct clients" : "Auto-fills from rate card if blank"}
               />
-              {caseSource === "aggregator" ? (
-                <p className="text-xs text-muted-foreground">Leave blank to use aggregator rate card</p>
+              )}
+              {profilePriced ? null : caseSource === "aggregator" ? (
+                <p className="text-xs text-muted-foreground">
+                  {quote?.has_profile ? "Variable rate: enter the price for this case." : "Leave blank to use aggregator rate card"}
+                </p>
               ) : (
                 errors.rate && <p className="text-sm text-red-500">{errors.rate.message}</p>
               )}
             </div>
             <div className="space-y-2">
-              <Label>Tenure (months)</Label>
-              <Input type="number" {...register("tenure_months", { valueAsNumber: true })} />
+              <Label>Term *</Label>
+              <Select
+                value={termKey}
+                onValueChange={(key) => {
+                  setTermKey(key);
+                  const t = VO_TERMS.find((x) => x.key === key);
+                  if (t) {
+                    setValue("tenure_months", t.months, { shouldValidate: true });
+                    setValue("tenure_extra_days", t.extraDays);
+                  } else {
+                    // "Other": the user types the months; no extra days.
+                    setValue("tenure_months", undefined as unknown as number);
+                    setValue("tenure_extra_days", 0);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose the term" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VO_TERMS.map((t) => (
+                    <SelectItem key={t.key} value={t.key}>{t.label}</SelectItem>
+                  ))}
+                  <SelectItem value={VO_TERM_OTHER_KEY}>Other (months)</SelectItem>
+                </SelectContent>
+              </Select>
+              {termKey === VO_TERM_OTHER_KEY && (
+                <Input type="number" min={1} placeholder="Months" {...register("tenure_months", { valueAsNumber: true })} />
+              )}
+              {errors.tenure_months && <p className="text-sm text-red-500">{errors.tenure_months.message}</p>}
+              <p className="text-xs text-muted-foreground">One upfront fee for the whole term; it is not multiplied.</p>
             </div>
+            {quote?.has_profile && quote.bill_to_per_case && (
+              <div className="space-y-2">
+                <Label>Billed to *</Label>
+                <Select value={billTo ?? ""} onValueChange={(v) => setValue("bill_to", v as "aggregator" | "client")}>
+                  <SelectTrigger><SelectValue placeholder="Choose who is billed" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="aggregator">The aggregator</SelectItem>
+                    <SelectItem value="client">The end client</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Start Date</Label>
               <Input type="date" {...register("start_date")} />
@@ -418,17 +610,68 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               <p className="text-xs text-muted-foreground">Auto-calculated from start date + tenure</p>
             </div>
             <div className="space-y-2">
-              <Label>Renewal escalation (%)</Label>
-              <Input
-                type="number"
-                step="0.5"
-                min="0"
-                max="100"
-                {...register("renewal_escalation_percentage", { valueAsNumber: true })}
-              />
+              <Label>Agreement printed on {!caseData && "*"}</Label>
+              <Select
+                value={watch("agreement_print_format") ?? ""}
+                onValueChange={(v) => setValue("agreement_print_format", v as PrintFormat, { shouldDirty: true })}
+              >
+                <SelectTrigger aria-label="Agreement printed on">
+                  <SelectValue placeholder="Choose" />
+                </SelectTrigger>
+                <SelectContent>
+                  {PRINT_FORMATS.map((f) => (
+                    <SelectItem key={f} value={f}>{PRINT_FORMAT_LABELS[f]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">As the customer prefers. Stamp dates are entered on the Agreement tab.</p>
+            </div>
+            <div className="space-y-2">
+              <Label>Licence fee on the agreement</Label>
+              <Select
+                value={watch("agreement_fee_display") ?? "amount"}
+                onValueChange={(v) => setValue("agreement_fee_display", v as "amount" | "invoice", { shouldDirty: true })}
+              >
+                <SelectTrigger aria-label="Licence fee on the agreement">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="amount">Show the amount</SelectItem>
+                  <SelectItem value="invoice">Show the invoice number and date</SelectItem>
+                </SelectContent>
+              </Select>
               <p className="text-xs text-muted-foreground">
-                Applied to the fee on renewal and written into the agreement&apos;s renewal
-                clause. Leave at 0 to renew at the same rate.
+                {watch("agreement_fee_display") === "invoice"
+                  ? "Drafts show XXXXX until the invoice number exists."
+                  : "The invoice number, once there is one, appears only in the heading."}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="escalation-on">Escalation on renewal</Label>
+                <Switch
+                  id="escalation-on"
+                  checked={escalationOn}
+                  onCheckedChange={(on: boolean) => {
+                    setEscalationOn(on);
+                    setValue("renewal_escalation_percentage", on ? DEFAULT_RENEWAL_ESCALATION_PERCENT : 0, { shouldDirty: true });
+                  }}
+                />
+              </div>
+              {escalationOn && (
+                <Input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="100"
+                  aria-label="Renewal escalation percentage"
+                  {...register("renewal_escalation_percentage", { valueAsNumber: true })}
+                />
+              )}
+              <p className="text-xs text-muted-foreground">
+                {escalationOn
+                  ? "Percentage added to the current fee at each renewal, and written into the agreement."
+                  : "Renews at the same fee. The agreement says nothing about an increase."}
               </p>
               {errors.renewal_escalation_percentage && (
                 <p className="text-sm text-red-500">{errors.renewal_escalation_percentage.message}</p>
@@ -454,6 +697,19 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
           </p>
         </CardContent>
       </Card>
+
+      {people && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{CASE_PEOPLE_RULES[entityType ?? ""]?.title ?? "People"}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CasePeopleFields entityType={entityType} people={people} onChange={setPeople} />
+          </CardContent>
+        </Card>
+      )}
+
+      <CaseDetailWarnings warnings={detailWarnings} />
 
       {/* Actions */}
       <div className="flex justify-end gap-3">

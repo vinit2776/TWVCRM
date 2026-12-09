@@ -21,20 +21,39 @@ import {
   Clock,
   Loader2,
   Eye,
+  History,
   Ban,
   RotateCcw,
 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { useCaseDocuments } from "@/hooks/use-cases";
+import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { toast } from "sonner";
+import { DocumentVersionsDialog } from "@/components/cases/document-versions-dialog";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
+import type { CaseCheckWithRequirement } from "@/lib/compliance-evidence-rules";
 
 interface CaseDocumentsTabProps {
   caseId: string;
+  /** The case's checks, to show what each document settles. */
+  checks?: CaseCheckWithRequirement[];
+  reloadKey?: number;
+  onChanged?: () => void;
 }
 
-export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
-  const { data: documents, loading, refetch } = useCaseDocuments(caseId);
+// What needs someone comes first.
+const DOCUMENT_ORDER: Record<string, number> = { uploaded: 0, rejected: 1, pending: 2, deferred: 2, waived: 3, approved: 4 };
+
+export function CaseDocumentsTab({ caseId, checks = [], reloadKey = 0, onChanged }: CaseDocumentsTabProps) {
+  const { data: documents, loading, refetch: reread } = useCaseDocuments(caseId);
+  const refetch = () => { reread(); onChanged?.(); };
+  useEffect(() => { if (reloadKey) reread(); }, [reloadKey, reread]);
+  const { user } = useCurrentUser();
+  const canReview = !!user?.role && (CASE_DOCUMENT_REVIEW_ROLES as readonly string[]).includes(user.role);
+  const supports = (label: string) => checks.filter((c) => c.requirement?.mode !== "derived" && c.requirement?.needs.includes(label));
+  const willPass = (label: string) => checks.filter((c) => c.status === "pending" && c.requirement?.mode === "auto" && c.requirement.missing.length === 1 && c.requirement.missing[0] === label);
   const [uploading, setUploading] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewDocId, setReviewDocId] = useState<string | null>(null);
@@ -42,6 +61,7 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
   const [rejectionReason, setRejectionReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [history, setHistory] = useState<{ id: string; label: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
 
@@ -120,21 +140,50 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
       const file = await prepareUpload(raw);
       if (!file) return;
 
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("document_id", docId);
+      // Upload straight to storage via a signed URL — routing the file through
+      // our API hits Vercel's 4.5MB body limit ("Request Entity Too Large").
+      const urlRes = await fetch("/api/documents/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type,
+          path: `case-documents/${caseId}`,
+        }),
+      });
+      if (!urlRes.ok) throw new Error("Failed to get upload URL");
+      const { token, path: filePath } = await urlRes.json();
+
+      const supabase = createBrowserClient();
+      const { error: storageError } = await supabase.storage
+        .from("crm-documents")
+        .uploadToSignedUrl(filePath, token, file, {
+          contentType: file.type || "application/octet-stream",
+        });
+      if (storageError) throw new Error(storageError.message);
 
       const res = await fetch(`/api/cases/${caseId}/documents`, {
         method: "POST",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          document_id: docId,
+          filePath,
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+        }),
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Upload failed");
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || "Upload failed");
       }
 
-      toast.success("Document uploaded successfully");
+      toast.success(
+        documents.find((d) => d.id === docId)?.document_id
+          ? "Replaced. The earlier file is under History; approve the new one."
+          : "Document uploaded successfully"
+      );
       refetch();
     } catch (err) {
       if (err instanceof UploadTooLargeError) {
@@ -198,7 +247,7 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
         </div>
       </div>
 
-      {loading ? (
+      {loading && !documents.length ? (
         <div className="text-center py-8 text-muted-foreground">Loading documents...</div>
       ) : documents.length === 0 ? (
         <div className="text-center py-8 text-muted-foreground text-sm">
@@ -206,7 +255,7 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
         </div>
       ) : (
         <div className="space-y-3">
-          {documents.map((doc) => (
+          {[...documents].sort((a, b) => (DOCUMENT_ORDER[a.status] ?? 2) - (DOCUMENT_ORDER[b.status] ?? 2)).map((doc) => (
             <Card key={doc.id}>
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
@@ -220,6 +269,16 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                         )}
                         <StatusBadge type="case_doc_status" value={doc.status} />
                       </div>
+                      {supports(doc.label).length > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">Supports:</span>
+                          {supports(doc.label).map((c) => (
+                            <span key={c.id} className={`rounded-full border px-2 py-0.5 text-[11px] ${c.status === "passed" ? "border-green-200 bg-green-50 text-green-800" : "text-muted-foreground"}`}>
+                              {c.status === "passed" ? "✓ " : ""}{c.check_name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {doc.rejection_reason && (
                         <p className="text-xs text-red-500 mt-1">Reason: {doc.rejection_reason}</p>
                       )}
@@ -241,7 +300,13 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {/* View button — visible for any doc with an uploaded file */}
+                    {/* Always shown, so it is plain why there is nothing to open yet */}
+                    {!doc.document_id && (
+                      <Button size="sm" variant="ghost" disabled>
+                        <Eye className="mr-2 h-4 w-4" />
+                        No file to view
+                      </Button>
+                    )}
                     {doc.document_id && (
                       <Button
                         size="sm"
@@ -257,7 +322,13 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                         View
                       </Button>
                     )}
-                    {(doc.status === "pending" || doc.status === "rejected") && (
+                    {(doc.document?.version ?? 1) > 1 && (
+                      <Button size="sm" variant="ghost" onClick={() => setHistory({ id: doc.id, label: doc.label })}>
+                        <History className="mr-1 h-4 w-4" />
+                        History ({doc.document!.version})
+                      </Button>
+                    )}
+                    {(doc.status === "pending" || doc.status === "rejected" || doc.status === "uploaded" || (doc.status === "approved" && canReview)) && (
                       <>
                         <input
                           type="file"
@@ -282,7 +353,7 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                           ) : (
                             <Upload className="mr-2 h-4 w-4" />
                           )}
-                          Upload
+                          {doc.document_id ? "Replace" : "Upload"}
                         </Button>
                       </>
                     )}
@@ -315,7 +386,26 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
                         Remove waiver
                       </Button>
                     )}
-                    {doc.status === "uploaded" && (
+                    {/* A wrong approval has to be undoable; rejecting reopens its checks. */}
+                    {doc.status === "approved" && canReview && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-red-600"
+                        onClick={() => {
+                          setReviewDocId(doc.id);
+                          setReviewAction("rejected");
+                          setReviewOpen(true);
+                        }}
+                      >
+                        <XCircle className="mr-1 h-4 w-4" />
+                        Reject
+                      </Button>
+                    )}
+                    {doc.status === "uploaded" && !canReview && (
+                      <span className="text-xs text-amber-700">Approval: admin, manager, sales, coordinator or office admin</span>
+                    )}
+                    {doc.status === "uploaded" && canReview && (
                       <div className="flex gap-1">
                         <Button
                           size="sm"
@@ -391,6 +481,8 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
         </DialogContent>
       </Dialog>
 
+      <DocumentVersionsDialog caseId={caseId} slot={history} onClose={() => setHistory(null)} />
+
       {/* Review Dialog */}
       <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
         <DialogContent>
@@ -411,9 +503,14 @@ export function CaseDocumentsTab({ caseId }: CaseDocumentsTabProps) {
             </div>
           )}
           {reviewAction === "approved" && (
-            <p className="text-sm text-muted-foreground">
-              Are you sure you want to approve this document?
-            </p>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>Are you sure you want to approve this document?</p>
+              {(() => {
+                const label = documents.find((d) => d.id === reviewDocId)?.label;
+                const passing = label ? willPass(label) : [];
+                return passing.length ? <p className="text-foreground">This will also pass: {passing.map((c) => c.check_name).join(", ")}.</p> : null;
+              })()}
+            </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setReviewOpen(false)}>

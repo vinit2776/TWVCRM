@@ -42,10 +42,14 @@ interface Input<C extends BreakdownContract> {
   excludedIds: Set<string>;
   requiredFor: (c: C) => number;
   paidTopups: { amount: number; category: string }[];
-  /** Pool money already adjusted against other dues. */
+  /** Pool money already adjusted against other dues, or reserved for a pending transfer. */
   committed: number;
+  /** Deposit moved to or from another customer. `reserved` is part of `committed`. */
+  transfers?: { in: number; out: number; reserved: number; releasedOut?: number };
   /** The pool's own figure, so the breakdown can never disagree with the headline. */
   available: number;
+  /** Received on a proposal and not yet recorded on a contract (not in the pool). */
+  onProposal?: { proposal_number: string; amount: number }[];
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -101,6 +105,9 @@ export function buildDepositBreakdown<C extends BreakdownContract>(i: Input<C>):
       note: refunded > 0 ? `${formatCurrency(paid)} less ${formatCurrency(refunded)} refunded` : undefined,
     });
   }
+  for (const h of i.onProposal ?? []) {
+    held.push({ label: `Deposit received — ${h.proposal_number}`, amount: r2(h.amount), kind: "component" });
+  }
   const byCategory = new Map<string, number>();
   for (const t of i.paidTopups) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + Number(t.amount || 0));
   for (const [category, amount] of byCategory) {
@@ -110,11 +117,19 @@ export function buildDepositBreakdown<C extends BreakdownContract>(i: Input<C>):
       kind: "component",
     });
   }
-  if (i.committed > 0) {
-    held.push({ label: "Already applied to other dues", amount: -r2(i.committed), kind: "component" });
+  // No counterparty names: this working is also sent to the customer.
+  const { in: movedIn = 0, out: movedOut = 0, reserved = 0, releasedOut = 0 } = i.transfers ?? {};
+  if (movedIn > 0) held.push({ label: "Deposit transferred in", amount: r2(movedIn), kind: "component" });
+  if (movedOut > 0) held.push({ label: "Deposit transferred out", amount: -r2(movedOut), kind: "component" });
+  if (reserved > 0) held.push({ label: "Reserved for a transfer awaiting approval", amount: -r2(reserved), kind: "component" });
+  if (releasedOut > 0) held.push({ label: "Refunded or retained at exit", amount: -r2(releasedOut), kind: "component" });
+  const adjusted = r2(i.committed - reserved);
+  if (adjusted > 0) {
+    held.push({ label: "Already applied to other dues", amount: -adjusted, kind: "component" });
   }
 
-  const available = r2(i.available);
+  // Everything we hold for the customer, whether or not it has reached the pool.
+  const available = r2(i.available + (i.onProposal ?? []).reduce((sum, h) => sum + h.amount, 0));
   return {
     required,
     total_required: r2(totalRequired),

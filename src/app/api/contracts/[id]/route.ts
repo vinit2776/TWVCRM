@@ -11,6 +11,12 @@ import { CONTRACT_STATUS_TRANSITIONS, ACTIVATION_UNBLOCKING_PURPOSE, CONTRACT_PR
 import { unbilledMonths, type RentCoverage } from "@/lib/billing-months";
 import { renewalChainContractIds, fetchProrataCoverageByProposal } from "@/lib/renewal-chain";
 import { getRenewalProrataGate, PRORATA_UNSENT_ERROR } from "@/lib/renewal-prorata";
+import { loadProrataShortfall, type ProrataShortfall } from "@/lib/prorata-shortfall-server";
+import {
+  PRORATA_SHORTFALL_REASON_MIN_LENGTH,
+  canAcceptProrataShortfall,
+  prorataShortfallWarning,
+} from "@/lib/prorata-shortfall";
 import { setUserActive } from "@/lib/cosec";
 import { createUnifiVoucher, revokeUnifiVoucher, calcVoucherMinutes, siteConfigFromLocation, siteConfigForStoredVoucher, buildVoucherNote, isUnifiLocation } from "@/lib/unifi";
 import { buildContractDepositSnapshot } from "@/lib/proposal-deposit-claim";
@@ -90,10 +96,17 @@ export async function GET(
     ? await getRenewalProrataGate(createAdminClient(), data)
     : null;
 
+  // A part-paid first invoice the contract could still activate on (shown on the contract page).
+  const proposalPaymentStatus = (data.proposal as { payment_status?: string } | null)?.payment_status;
+  const prorataShortfall = data.proposal_id && !data.deposit_carried_from && data.status === "accepted" && proposalPaymentStatus !== "paid"
+    ? await loadProrataShortfall(createAdminClient(), data.proposal_id)
+    : null;
+
   return NextResponse.json({
     data: {
       ...data,
       ...actorNames,
+      prorata_shortfall: prorataShortfall,
       parent_contract: parentContract,
       escalation_decision: escalationDecision,
       renewal_prorata_blocking: renewalProrataGate?.blocking ?? false,
@@ -310,6 +323,8 @@ export async function PATCH(
   let prorataSatisfiedByInvoice: string | null = null;
   // Set when the contract activates with a part-paid deposit (see the snapshot below).
   let partialDepositClaimed: { paid: number; required: number; pending: number } | null = null;
+  // Set when the contract activates while the proposal's first invoice is a little short.
+  let prorataShortfallAccepted: { shortfall: ProrataShortfall; reason: string | null } | null = null;
   // Set when a never-activated contract is closed via Withdraw (stored as
   // `terminated`), so the audit trail distinguishes it from a live termination.
   let withdrawnBeforeActivation = false;
@@ -429,8 +444,15 @@ export async function PATCH(
           prorataInvoice = attributed ?? null;
         }
 
+        // A part-paid first invoice within the agreed bands may still activate
+        // (see src/lib/prorata-shortfall.ts); the balance stays open on the statement.
+        const shortfall = proposal.payment_status !== "paid" && !prorataInvoice
+          ? await loadProrataShortfall(createAdminClient(), oldContract.proposal_id)
+          : null;
+        const shortfallAcceptable = !!shortfall && (shortfall.tier === "small" || shortfall.tier === "wide");
+
         const missing: string[] = [];
-        if (proposal.payment_status !== "paid" && !prorataInvoice) {
+        if (proposal.payment_status !== "paid" && !prorataInvoice && !shortfallAcceptable) {
           missing.push("pro-rata / first invoice payment");
         }
         const depositRequired = Number(proposal.security_deposit_months || 0) > 0;
@@ -464,6 +486,31 @@ export async function PATCH(
           return NextResponse.json({
             error: `Cannot activate: ${missing.join(" and ")} not yet collected on the linked proposal`,
           }, { status: 400 });
+        }
+        if (shortfall && shortfallAcceptable) {
+          if (!canAcceptProrataShortfall(shortfall.tier, dbUser?.role)) {
+            return NextResponse.json({
+              error: `${prorataShortfallWarning(shortfall)} Only an admin or manager can activate with a shortfall this size.`,
+              code: "PRORATA_SHORTFALL_APPROVER_REQUIRED",
+              shortfall,
+            }, { status: 403 });
+          }
+          if (body.acknowledge_prorata_shortfall !== true) {
+            return NextResponse.json({
+              error: `${prorataShortfallWarning(shortfall)} Confirm to activate with this balance still to collect (do this from the contract page).`,
+              code: "PRORATA_SHORTFALL_ACK_REQUIRED",
+              shortfall,
+            }, { status: 409 });
+          }
+          const shortfallReason = typeof body.prorata_shortfall_reason === "string" ? body.prorata_shortfall_reason.trim() : "";
+          if (shortfall.tier === "wide" && shortfallReason.length < PRORATA_SHORTFALL_REASON_MIN_LENGTH) {
+            return NextResponse.json({
+              error: `Say why this can start before the invoice is nearly paid (at least ${PRORATA_SHORTFALL_REASON_MIN_LENGTH} characters).`,
+              code: "PRORATA_SHORTFALL_REASON_REQUIRED",
+              shortfall,
+            }, { status: 400 });
+          }
+          prorataShortfallAccepted = { shortfall, reason: shortfallReason || null };
         }
         if (partialDepositAtActivation && body.acknowledge_partial_deposit !== true) {
           return NextResponse.json({
@@ -690,6 +737,13 @@ export async function PATCH(
     }
     if (partialDepositClaimed) {
       auditChanges["deposit_activated_while_part_paid"] = { old: null, new: { paid: partialDepositClaimed.paid, required: partialDepositClaimed.required, pending: partialDepositClaimed.pending } };
+    }
+    if (prorataShortfallAccepted) {
+      const { shortfall, reason } = prorataShortfallAccepted;
+      auditChanges["prorata_activated_while_short"] = {
+        old: null,
+        new: { statement: shortfall.statement_number, paid: shortfall.paid, total: shortfall.total, balance: shortfall.balance, tier: shortfall.tier, reason },
+      };
     }
     if (prorataSatisfiedByInvoice) {
       auditChanges["prorata_satisfied_by_invoice"] = { old: null, new: prorataSatisfiedByInvoice };

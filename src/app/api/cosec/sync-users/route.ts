@@ -12,50 +12,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { getUserDetailsByRefId } from "@/lib/cosec";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
 const schema = z.object({ device_id: z.string().uuid() });
-
-// Parse a single XML field value from a COSEC response string
-function xmlValue(xml: string, tag: string): string | null {
-  const m = xml.match(new RegExp(`<${tag}>([^<]*)</${tag}>`));
-  return m ? m[1].trim() : null;
-}
-
-async function fetchUserFromDevice(
-  ip: string,
-  port: number,
-  password: string,
-  refId: number
-): Promise<{ cosec_user_id: string; name: string | null; nfc_card: string | null; has_pin: boolean; is_active: boolean } | null> {
-  try {
-    const auth = Buffer.from(`admin:${password}`).toString("base64");
-    const url = `http://${ip}:${port}/device.cgi/users?action=get&ref-user-id=${refId}&format=xml`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Basic ${auth}` },
-      signal: AbortSignal.timeout(6000),
-    });
-    const text = await res.text();
-    // Response-Code 13 = user not found
-    if (text.includes("<Response-Code>13</Response-Code>")) return null;
-    const userId = xmlValue(text, "user-id");
-    if (!userId) return null;
-    const name = xmlValue(text, "name");
-    const card = xmlValue(text, "card1");
-    const pin = xmlValue(text, "user-pin");
-    const active = xmlValue(text, "user-active");
-    return {
-      cosec_user_id: userId,
-      name: name || null,
-      nfc_card: card && card !== "0" ? card : null,
-      has_pin: !!(pin && pin.length > 0),
-      is_active: active === "1",
-    };
-  } catch {
-    return null;
-  }
-}
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient();
@@ -91,13 +52,18 @@ export async function POST(request: NextRequest) {
   const nameMap: Record<number, string> = {};
 
   // Fetch each ref ID from the device (sequential to avoid hammering the device)
+  const cosecDevice = { ip: device.device_ip, port: device.device_port, password: device.device_password };
   for (const refId of uniqueRefs) {
-    const info = await fetchUserFromDevice(
-      device.device_ip,
-      device.device_port,
-      device.device_password,
-      refId
-    );
+    let info;
+    try {
+      info = await getUserDetailsByRefId(cosecDevice, refId);
+    } catch (err) {
+      // Unreachable device or rejected login: say so instead of reporting every user as "not found".
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Could not read users from the device", synced, notFound },
+        { status: 502 }
+      );
+    }
 
     if (!info) {
       notFound++;
@@ -109,11 +75,11 @@ export async function POST(request: NextRequest) {
       {
         device_id,
         cosec_ref_id: refId,
-        cosec_user_id: info.cosec_user_id,
+        cosec_user_id: info.cosecUserId,
         name: info.name,
-        nfc_card: info.nfc_card,
-        has_pin: info.has_pin,
-        is_active: info.is_active,
+        nfc_card: info.nfcCard,
+        has_pin: info.hasPin,
+        is_active: info.isActive,
         last_synced_at: new Date().toISOString(),
       },
       { onConflict: "device_id,cosec_ref_id" }

@@ -22,6 +22,7 @@ import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_LABELS, describeInvoiceType, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -73,7 +74,7 @@ interface Contract {
   id: string;
   contract_number: string;
   title?: string;
-  billing_mode?: "proforma_first" | "gst_direct" | null;
+  billing_mode?: InvoiceType | null;
   lead?: Lead;
 }
 
@@ -99,6 +100,7 @@ interface AggregatorRef {
   primary_email?: string | null;
   primary_phone?: string | null;
   gst_number?: string | null;
+  billing_mode?: InvoiceType | null;
 }
 
 interface CaseRef {
@@ -110,6 +112,8 @@ interface CaseRef {
   client_phone?: string | null;
   client_gst_number?: string | null;
   bill_to?: "aggregator" | "client" | null;
+  case_source?: "aggregator" | "direct" | null;
+  billing_mode?: InvoiceType | null;
   aggregator?: AggregatorRef | null;
 }
 
@@ -236,6 +240,8 @@ interface ReceivableRow {
   booking?: BookingRef | null;
   case?: CaseRef | null;
   aggregator?: AggregatorRef | null;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: InvoiceType | null;
 }
 
 /**
@@ -305,6 +311,23 @@ function customerName(lead?: Lead): string {
   if (!lead) return "—";
   if (lead.company) return lead.company;
   return `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "—";
+}
+
+/** The invoice type a receivable follows, and whose setting it comes from.
+ *  Contract rows carry the contract's mode; VO case rows follow the aggregator
+ *  for aggregator cases (resolveCaseInvoiceType); aggregator rows carry the
+ *  aggregator's. Proposal / ad-hoc / booking rows have no choice, so no badge. */
+function rowInvoiceType(row: { invoice_type?: InvoiceType | null; contract?: Contract | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): { type: InvoiceType; tip: string } | null {
+  let current: { type: InvoiceType; from: string } | null = null;
+  if (row.case) {
+    const r = resolveCaseInvoiceType(row.case);
+    current = { type: r.type, from: r.source === "aggregator" ? `Aggregator ${row.case.aggregator?.name ?? ""}`.trim() : "This case" };
+  } else if (row.aggregator) {
+    current = { type: row.aggregator.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", from: `Aggregator ${row.aggregator.name}` };
+  } else if (row.contract?.billing_mode) {
+    current = { type: row.contract.billing_mode, from: `Contract ${row.contract.contract_number}` };
+  }
+  return describeInvoiceType(row.invoice_type, current);
 }
 
 /** gst_direct contracts never have a proforma stage — the invoice route is
@@ -683,6 +706,13 @@ export default function AccountsReceivablePage() {
         body: JSON.stringify({}),
       });
       const json = await res.json();
+      if (res.status === 409 && "voParty" in json) {
+        toast.error(json.error, {
+          duration: 10000,
+          action: { label: "Open reminders", onClick: () => { window.location.href = `/aggregators/reminders${json.voParty ? `?party=${encodeURIComponent(json.voParty)}` : ""}`; } },
+        });
+        return;
+      }
       if (!res.ok) throw new Error(json.error || "Failed");
       // The two routes answer in different shapes.
       const sent = json.data ?? json;
@@ -1085,6 +1115,19 @@ export default function AccountsReceivablePage() {
                                 {party.kind === "aggregator" && (
                                   <Badge variant="outline" className="text-[10px]">Aggregator</Badge>
                                 )}
+                                {(() => {
+                                  const it = rowInvoiceType(r);
+                                  if (!it) return null;
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${INVOICE_TYPE_COLORS[it.type]}`}
+                                      title={it.tip}
+                                    >
+                                      {INVOICE_TYPE_LABELS[it.type]}
+                                    </Badge>
+                                  );
+                                })()}
                                 <span className="text-sm text-gray-700">— {customerName(party.lead)}</span>
                               </div>
 

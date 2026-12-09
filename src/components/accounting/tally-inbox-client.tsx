@@ -254,6 +254,8 @@ export function TallyInboxClient() {
   const canVerifyPayments = canReviewPaymentReport(currentUserRole);
   const [reportsToVerify, setReportsToVerify] = useState<number | null>(null);
   const [bookingPaymentsToVerify, setBookingPaymentsToVerify] = useState(0);
+  // Open reports that hang off a booking (a subset of reportsToVerify).
+  const [bookingReportsToVerify, setBookingReportsToVerify] = useState(0);
   const loadToVerifyCount = useCallback(async () => {
     try {
       const [res, bookingRes] = await Promise.all([
@@ -261,9 +263,10 @@ export function TallyInboxClient() {
         fetch("/api/accounting/booking-payments-pending", { cache: "no-store" }),
       ]);
       if (!res.ok) return;
-      const json = (await res.json()) as { stats?: { to_verify?: number } };
+      const json = (await res.json()) as { stats?: { to_verify?: number; to_verify_bookings?: number } };
       const bookingJson = bookingRes.ok ? ((await bookingRes.json()) as { items?: unknown[] }) : null;
       setReportsToVerify(json.stats?.to_verify ?? 0);
+      setBookingReportsToVerify(json.stats?.to_verify_bookings ?? 0);
       setBookingPaymentsToVerify(bookingJson?.items?.length ?? 0);
     } catch {
       // The tab simply shows no count.
@@ -904,6 +907,13 @@ export function TallyInboxClient() {
 
   const activeStats = activeType === "contracts" ? contractStats : bookingStats;
 
+  // A booking whose payment was reported but not yet verified has no GST task
+  // (that only exists once it is paid), so it is not in booking_rows. It is
+  // still open work for accounts, so All open lists it too, ahead of the rest.
+  const showVerifyInAll = activeType === "bookings" && tab === "all" && canVerifyPayments;
+  const awaitingVerifyInAll =
+    activeType === "bookings" && canVerifyPayments ? bookingReportsToVerify + bookingPaymentsToVerify : 0;
+
   const visibleRows = useMemo(() => {
     if (!data) return [];
     if (tab === "all" || tab === "closed") return data.rows;
@@ -1049,7 +1059,7 @@ export function TallyInboxClient() {
           // Closed tab can't sensibly show a global count, so it shows the
           // page-size result only when we're on it.
           const count =
-            t.key === "all" ? activeStats.total_open
+            t.key === "all" ? activeStats.total_open + awaitingVerifyInAll
             : t.key === "cancellations" ? activeStats.cancellations
             : t.key === "gst_to_issue" ? activeStats.gst_to_issue
             : t.key === "payment_to_record" ? activeStats.payments_to_record
@@ -1151,12 +1161,37 @@ export function TallyInboxClient() {
       )}
 
       {/* Worklist */}
+      {showVerifyInAll && awaitingVerifyInAll > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">Awaiting payment verification</h3>
+          <p className="text-xs text-muted-foreground -mt-1">
+            Reported but not yet checked against the bank. Verify here, then the GST invoice appears under GST to issue.
+          </p>
+          <BookingPaymentsToVerify
+            hideHeading
+            search={searchTerm}
+            onChanged={() => {
+              void loadToVerifyCount();
+              void load();
+            }}
+          />
+          <ToVerifyPanel
+            hideWhenEmpty
+            entityType="booking"
+            search={searchTerm}
+            onChanged={() => {
+              void loadToVerifyCount();
+              void load();
+            }}
+          />
+        </div>
+      )}
       {tab === "to_verify" ? (
         <div className="space-y-4">
           {activeType === "bookings" && (
-            <BookingPaymentsToVerify onChanged={() => void loadToVerifyCount()} />
+            <BookingPaymentsToVerify onChanged={() => void loadToVerifyCount()} search={searchTerm} />
           )}
-          <ToVerifyPanel onChanged={() => void loadToVerifyCount()} search={searchInput} />
+          <ToVerifyPanel onChanged={() => void loadToVerifyCount()} search={searchTerm} />
         </div>
       ) : error ? (
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
@@ -1168,7 +1203,9 @@ export function TallyInboxClient() {
           Loading inbox…
         </div>
       ) : (activeType === "contracts" ? focusedRows.length === 0 : visibleBookingRows.length === 0) ? (
-        <EmptyState tab={tab} totalOpen={activeStats.total_open} />
+        showVerifyInAll && awaitingVerifyInAll > 0 ? null : (
+          <EmptyState tab={tab} totalOpen={activeStats.total_open} />
+        )
       ) : (
         <>
           {actionError && (

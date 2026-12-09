@@ -186,6 +186,7 @@ Defined in `vercel.json`. All cron endpoints are under `src/app/api/cron/`. Time
 | Daily 18:30 IST | `/api/cron/contract-expiry` | Contract expiry alerts |
 | Daily 06:00 IST | `/api/cron/auto-renew` | Auto-renewal (see `docs/auto-renewal.md`). For contracts with `contracts.auto_renew` on, emails admin and accounts a digest of who needs a person, what is due now and what is coming up; sends nothing when no contract is opted in. Two further stages each have their own switch and act only when `live`: `app_settings.auto_renew_notice_mode` (prepares customer notice drafts and emails the ones a person approved, on their day) and `auto_renew_roll_mode` (creates the next term once the rate notice has gone out). Both default `dry_run`, so by default it contacts no customer and creates nothing. Activating the next term is a person's click (part 4b-2 will automate it). `auto_renew_cron_mode` is `off` / `dry_run` (`live` reads as `dry_run`) |
 | Daily 20:30 IST | `/api/digest` | Email digest |
+| Mon 09:30 IST | `/api/cron/consumption-reminder` | Emails each person assigned to a centre (`user_locations`) that has logged no consumption for 14 days, listing those centres with a link to `/procurement/consumption`; sends nothing when every centre has logged. Item history on vendor bills reads these logs. Staff only, never messages a customer. Mode `app_settings.consumption_reminder_mode`: `off` / `dry_run` (default, also when the row is missing: reports who would be emailed, sends nothing) / `live`; `?dry=1` forces a preview. Rules: `src/lib/consumption-reminder.ts` |
 | Mon 09:30 IST | `/api/cron/vendor-email-digest` | Vendor email nag digest |
 | Daily 09:00 IST | `/api/cron/query-digest` | The only place queries send email — one digest per person (new/replies/overdue/silent); in-app alerts stay real-time |
 | Daily 09:30 IST | `/api/cron/vo-renewal` | Chases Virtual Office renewals a person has already started (Start renewal) on the same payment link: reminders at 21/14/7 days, final notice at the end date, grace, lapse + discontinuation drafts; rolls confirmed postpaid-partner cases into their next term; emails an internal digest. Never opens a renewal, never contacts a customer who wasn't sent the first notice, and only looks at cases switched on one by one (`cases.renewal_notices_enabled`). Mode is `app_settings.vo_renewal_cron_mode` (`off` / `dry_run` default / `live`); the URL can only make a run more cautious, never live |
@@ -224,6 +225,7 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 | Terminate an **active** contract | `admin`, `manager` |
 | **Withdraw** a never-activated contract (draft/sent/viewed/accepted → stored as `terminated`) | `admin`, `manager`, `sales_rep` — not renewal drafts (use Cancel Renewal) |
 | Facility tickets | `fms`, `admin` |
+| Spend on a task / work order | **Raise:** anyone working on or who reported the ticket (any role). It is a material request (`purchase_requests.facility_issue_id`). **Approve:** `manager`/`admin` under the usual MR limit and budget rules, choosing PO or no PO; **nobody approves their own** (403). Closing the ticket never waits for it. See `docs/plans/task-spend.md` |
 | `coordinator` scope | Sales + Operations + Procurement (create/edit **own** MRs, view everything, **no approvals**) + day-to-day Facility. **No** Finance, Payroll, Attendance or Admin — sidebar hides them, `isCoordinatorBlockedPath` (`src/lib/restricted-roles.ts`) redirects typed URLs, API role lists refuse writes |
 | Void billing statements | `admin` only |
 | Withdraw an unverified payment report (Report paid) | the reporter, `admin`, `accounts` — only while it is still unverified; `POST /api/queries/payment-reports/[id]/withdraw`; never for booking reports |
@@ -248,6 +250,8 @@ A **deduction** permanently lowers what we owe a vendor on a bill (defective mat
 - **Credit note awaited:** an accepted deduction without the vendor's credit note file shows a flag; it never blocks approval or payment. The file can be attached in any state.
 - **Not netted (still pre-deduction approximations):** the daily digest, procurement dashboard, vendor insights, cash-aging, bills export and the procurement home page. A credit note that arrives *after* payment is recorded only; settling it is a manual refund/advance.
 - TDS: the payment dialog pre-fills the base net of accepted deductions when any exist; Accounts can change it.
+
+`vendor_bills`, `vendor_bill_payments` and `vendor_bill_tds` are **server-write only** (migration `00789`): signed-in users can read them, not write them. A new write goes through an API route that checks the role and then uses `createAdminClient()`. `src/lib/__tests__/vendor-bill-server-writes.test.ts` enforces this.
 
 ### Price tolerance (goods POs)
 
@@ -600,6 +604,7 @@ Applied first to the AMC warnings (item not received, delivery challan, asset de
 - **Pick the number against every branch, not just `main`.** `schema_migrations` keys on the prefix alone, so if two files share a number `db push` records the first and silently skips the rest — no error, the columns just never exist. `main` is not the source of truth here: people run `db push` from feature branches, so production is routinely ahead of `main`. CI runs `.github/scripts/check-migration-numbers.mjs`, which compares what your branch introduces against `main` and every remote branch; run it locally with `node .github/scripts/check-migration-numbers.mjs` before pushing. Re-check right before merging — the number can be taken while your PR is open.
 - Test migrations locally first: `npx supabase db push` against your local instance.
 - RLS is mandatory on every table containing user data. Default policy: deny all, then allow specific.
+- A new `SECURITY DEFINER` function skips RLS, and Supabase lets `anon` and `authenticated` execute every new function. In the same migration, `REVOKE ALL ON FUNCTION <name>(<args>) FROM PUBLIC, anon, authenticated;` and call it with `createAdminClient()` after checking the caller in the route. If signed-in users must call it directly, revoke `PUBLIC, anon` and check `auth.uid()` inside; never trust a user id passed as an argument. A changed argument list creates a new function with the open defaults, so revoke again.
 - Reversible migrations where possible — include a rollback path in the PR description for destructive changes.
 - Never query Supabase from client components with the anon key without RLS — RLS is your only protection on the wire.
 
@@ -662,6 +667,15 @@ Keep PRs small. If it's bigger than ~400 lines of diff, consider splitting.
 - Production deploys happen via merge to `main` after PR approval.
 - Feature flags for risky launches — ship dark, enable for a small cohort, then expand.
 - Rollback: Vercel "Promote previous deployment" is one click. Supabase migrations need explicit rollback SQL.
+
+### Staging workflow (contributors)
+
+1. Branch from `main`: `feat/<short-description>`.
+2. Open a PR **into `staging`**. It needs only passing CI, no approval; merge it yourself.
+3. Test on the staging site (amber STAGING banner visible, staging Supabase only).
+4. Once it works, open a PR from the **same feature branch into `main`**. That PR needs the owner's review and approval.
+
+Never merge `staging` into `main` wholesale: it can carry other people's untested changes past review. `staging` is reset to `main` periodically by the owner.
 
 ---
 
