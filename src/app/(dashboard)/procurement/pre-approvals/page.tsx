@@ -1,0 +1,166 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
+import { formatCurrency, formatDate } from "@/lib/utils";
+import type { RecurringBillRule } from "@/types";
+
+interface UsedBill {
+  id: string;
+  bill_number: string;
+  invoice_date: string;
+  total_amount: number;
+  auto_approved: boolean;
+  payment_status: string;
+  invoice_file_url: string | null;
+}
+
+type UnmappedRule = RecurringBillRule & { bills: UsedBill[] };
+
+function MapRuleCard({ rule, onDone }: { rule: UnmappedRule; onDone: () => void }) {
+  const [number, setNumber] = useState("");
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState<"read" | "save" | "stop" | null>(null);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const invoice = rule.bills.find((b) => b.invoice_file_url);
+
+  const readInvoice = async () => {
+    setBusy("read");
+    try {
+      const blob = await (await fetch(invoice!.invoice_file_url!)).blob();
+      const read = await requestInvoiceExtraction(new File([blob], "invoice", { type: blob.type }));
+      const found = read?.accountNumbers ?? [];
+      setSuggestions(found);
+      if (found.length === 0) toast.info("No account number could be read. Open the invoice and type it.");
+    } catch {
+      toast.info("The invoice could not be read. Open it and type the number.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const send = async (kind: "save" | "stop") => {
+    setBusy(kind);
+    const res =
+      kind === "save"
+        ? await fetch(`/api/procurement/pre-approvals/${rule.id}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ account_number: number.trim(), label: label.trim() }),
+          })
+        : await fetch(`/api/procurement/vendors/${rule.vendor_id}/recurring-bill-rules/${rule.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "pause" }),
+          });
+    const json = await res.json().catch(() => ({}));
+    setBusy(null);
+    if (!res.ok) {
+      toast.error(typeof json.error === "string" ? json.error : "Could not save");
+      return;
+    }
+    toast.success(kind === "save" ? "Account mapped. Its pre-approval applies again." : "Pre-approval stopped");
+    onDone();
+  };
+
+  return (
+    <Card>
+      <CardContent className="py-4 space-y-3">
+        <div>
+          <p className="font-medium">{rule.procurement_vendors?.name}</p>
+          <p className="text-sm text-muted-foreground">
+            {formatCurrency(rule.expected_amount)} ±{rule.tolerance_percent}%, never above{" "}
+            {formatCurrency(rule.max_auto_approve_amount)}
+          </p>
+        </div>
+        <ul className="text-sm space-y-1">
+          {rule.bills.map((b) => (
+            <li key={b.id} className="flex flex-wrap items-center gap-x-3">
+              <Link href={`/procurement/bills/${b.id}`} className="font-mono underline">{b.bill_number}</Link>
+              <span>{formatDate(b.invoice_date)}</span>
+              <span>{formatCurrency(b.total_amount)}</span>
+              <span className="text-muted-foreground">{b.auto_approved ? "auto-approved" : "approved by a person"}</span>
+              {b.invoice_file_url && (
+                <a href={b.invoice_file_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+                  Open invoice
+                </a>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor={`number-${rule.id}`}>Which account number is this pre-approval for?</Label>
+            <Input id={`number-${rule.id}`} value={number} maxLength={60} onChange={(e) => setNumber(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={`label-${rule.id}`}>Label</Label>
+            <Input id={`label-${rule.id}`} value={label} maxLength={80} placeholder="Front desk internet" onChange={(e) => setLabel(e.target.value)} />
+          </div>
+        </div>
+        {suggestions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-muted-foreground">Read from the invoice:</span>
+            {suggestions.map((s) => (
+              <Button key={s} type="button" size="sm" variant="outline" onClick={() => setNumber(s)}>{s}</Button>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          {invoice && (
+            <Button variant="outline" size="sm" disabled={!!busy} onClick={readInvoice}>
+              {busy === "read" && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
+              Read number from invoice
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={!!busy} onClick={() => send("stop")}>Stop pre-approval</Button>
+          <Button size="sm" disabled={!!busy || !number.trim() || !label.trim()} onClick={() => send("save")}>
+            Map account
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function PreApprovalMappingPage() {
+  const [rules, setRules] = useState<UnmappedRule[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const res = await fetch("/api/procurement/pre-approvals");
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) setError(typeof json.error === "string" ? json.error : "Could not load pre-approvals");
+    else setRules(json.data ?? []);
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <div className="space-y-4 max-w-3xl mx-auto">
+      <div>
+        <h1 className="text-2xl font-bold">Map pre-approvals to accounts</h1>
+        <p className="text-sm text-muted-foreground">
+          These pre-approvals were set for a whole vendor. They no longer auto-approve anything until you say which
+          account number each one is for.
+        </p>
+      </div>
+      {error ? (
+        <p className="text-sm text-red-600">{error}</p>
+      ) : rules === null ? (
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      ) : rules.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Every pre-approval is tied to an account.</p>
+      ) : (
+        rules.map((rule) => <MapRuleCard key={rule.id} rule={rule} onDone={load} />)
+      )}
+    </div>
+  );
+}

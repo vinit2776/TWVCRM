@@ -1,6 +1,10 @@
+import { pendingBeforeStamp } from "@/lib/agreement-readiness";
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
+import { agreementPrintGate } from "@/lib/agreement-print-gate";
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
+import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { generateStampReference } from "@/lib/company-stamp";
 
 const PRE_EXECUTED_STATUSES = [
@@ -55,7 +59,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, variables")
+    .select("id, status, signed_document_id, variables, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -79,12 +83,21 @@ export async function POST(
     );
   }
 
+  const pending = await pendingBeforeStamp(supabase, caseId);
+  if (pending) return NextResponse.json({ error: pending }, { status: 409 });
+
+  const printBlock = await agreementPrintGate(supabase, caseId, agreement);
+  if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });
+  const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement, { redraws: true });
+  if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
+
+  const variables = { ...(agreement.variables as Record<string, unknown>), ...(await loadInvoiceFields(supabase, caseId)) };
+  if (missingInvoiceRef(variables)) {
+    return NextResponse.json({ error: FINAL_COPY_NEEDS_INVOICE }, { status: 409 });
+  }
+
   const stampRef = generateStampReference();
-  const pdfDoc = generateLeaveLicensePdf(
-    agreement.variables as unknown as LeaveLicenseVariables,
-    { applyCompanyStamp: true, stampRef }
-  );
-  const pdfBase64 = Buffer.from(pdfDoc.output("arraybuffer")).toString("base64");
+  const pdfBase64 = (await renderLeaveLicensePdf(await createAdminClient(), variables, { applyCompanyStamp: true, stampRef })).toString("base64");
 
   return NextResponse.json({ pdfBase64, stampRef });
 }

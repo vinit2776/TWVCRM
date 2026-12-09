@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+// What activation itself requires is covered in case-auto-activation.test.ts.
 import { advanceCaseStage, advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
 
 /** Minimal Supabase stub: records updates, serves canned reads. */
@@ -59,43 +60,6 @@ describe("advanceCaseStage", () => {
   it("swallows a missing case rather than throwing", async () => {
     const { client, updates } = makeClient({ caseRow: null });
     await expect(advanceCaseStage(client, "nope", "invoiced")).resolves.toBeUndefined();
-    expect(updates).toHaveLength(0);
-  });
-});
-
-describe("advanceCaseOnAgreementExecuted", () => {
-  it("activates a postpaid case on execution alone", async () => {
-    const { client, updates } = makeClient({
-      caseRow: { status: "docs_received", aggregator_id: "agg-1", aggregator: { billing_method: "postpaid" } },
-    });
-    await advanceCaseOnAgreementExecuted(client, "case-1");
-    expect(updates.at(-1)?.status).toBe("active");
-  });
-
-  it("does not activate a direct case whose invoice is unpaid", async () => {
-    const { client, updates } = makeClient({
-      caseRow: { status: "invoiced", aggregator_id: null, aggregator: null },
-      statement: { payment_status: "unpaid" },
-    });
-    await advanceCaseOnAgreementExecuted(client, "case-1");
-    expect(updates).toHaveLength(0);
-  });
-
-  it("activates a direct case once its invoice is paid", async () => {
-    const { client, updates } = makeClient({
-      caseRow: { status: "paid", aggregator_id: null, aggregator: null },
-      statement: { payment_status: "paid" },
-    });
-    await advanceCaseOnAgreementExecuted(client, "case-1");
-    expect(updates.at(-1)?.status).toBe("active");
-  });
-
-  it("does not activate a prepaid aggregator case with no invoice at all", async () => {
-    const { client, updates } = makeClient({
-      caseRow: { status: "docs_received", aggregator_id: "agg-1", aggregator: { billing_method: "prepaid" } },
-      statement: null,
-    });
-    await advanceCaseOnAgreementExecuted(client, "case-1");
     expect(updates).toHaveLength(0);
   });
 });

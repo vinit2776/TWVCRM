@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, Loader2, Paperclip, X, FileText, AlertCircle, Lightbulb, TrendingUp, CalendarClock, PackageSearch, ShieldCheck, Clock } from "lucide-react";
+import { ChevronLeft, Loader2, Paperclip, X, FileText, AlertCircle, Lightbulb, TrendingUp, CalendarClock, PackageSearch } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,16 +17,12 @@ import { toast } from "sonner";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { AlertTriangle } from "lucide-react";
-import type { ProcurementVendor, PurchaseOrder, Company, RecurringBillRule, VendorBillingAccount } from "@/types";
+import type { ProcurementVendor, PurchaseOrder, Company } from "@/types";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
-import {
-  accountAppearsOnInvoice, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber, pickRule, previewVerdict, type Verdict,
-} from "@/lib/procurement/billing-accounts";
-import {
-  ApprovalVerdict, BillAccountFields, EMPTY_BILL_ACCOUNT, NEW_ACCOUNT, NO_ACCOUNT, type BillAccountValue,
-} from "@/components/procurement/bill-account-fields";
+import type { Verdict } from "@/lib/procurement/billing-accounts";
+import { ApprovalVerdict, BillAccountFields, useBillAccount } from "@/components/procurement/bill-account-fields";
 import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
@@ -106,10 +102,6 @@ function NewVendorBillForm() {
   const [loadingPo, setLoadingPo] = useState(false);
   const [vendorLocked, setVendorLocked] = useState(false);
 
-  // Pre-approval rules and saved accounts for the selected vendor
-  const [vendorRules, setVendorRules] = useState<RecurringBillRule[]>([]);
-  const [accounts, setAccounts] = useState<VendorBillingAccount[]>([]);
-  const [account, setAccount] = useState<BillAccountValue>(EMPTY_BILL_ACCOUNT);
 
   // Company selector — required for standalone bills (no PO); inherited read-only when a PO is linked
   const [companyId, setCompanyId] = useState<string>("");
@@ -219,25 +211,6 @@ function NewVendorBillForm() {
     return () => { cancelled = true; };
   }, [vendorId, poId]);
 
-  // Rule and account lookup — tells the user before saving whether this bill will skip approval.
-  useEffect(() => {
-    setVendorRules([]);
-    setAccounts([]);
-    setAccount(EMPTY_BILL_ACCOUNT);
-    if (!vendorId) return;
-    let cancelled = false;
-    const load = (path: string) =>
-      fetch(`/api/procurement/vendors/${vendorId}/${path}`)
-        .then((r) => r.json())
-        .then((json) => json.data ?? [])
-        .catch(() => []);
-    Promise.all([load("recurring-bill-rules"), load("billing-accounts")]).then(([rules, saved]) => {
-      if (cancelled) return;
-      setVendorRules(rules);
-      setAccounts(saved);
-    });
-    return () => { cancelled = true; };
-  }, [vendorId]);
 
   // ── Duplicate-invoice detector — debounced check ─────────────────────────
   useEffect(() => {
@@ -441,33 +414,21 @@ function NewVendorBillForm() {
     return null;
   })();
 
-  const showAccount = !!vendorId && !poId && !showElectricity;
-  const addingAccount = showAccount && account.choice === NEW_ACCOUNT;
-  const selectedAccountId = showAccount && accounts.some((a) => a.id === account.choice) ? account.choice : null;
+  const showAccount = !!vendorId && !showElectricity;
   const invoiceAccountNumbers = useMemo(
     () => (invoiceCheck.status === "ok" ? invoiceCheck.extracted.accountNumbers ?? [] : []),
     [invoiceCheck],
   );
-  // The invoice names the account: pick it for the user, without overriding their own choice.
-  useEffect(() => {
-    if (invoiceAccountNumbers.length === 0) return;
-    const match = accounts.find((a) => accountAppearsOnInvoice(a.account_number, invoiceAccountNumbers));
-    if (match) setAccount((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: match.id } : current));
-  }, [accounts, invoiceAccountNumbers]);
-
-  // A vendor-wide rule only applies to a vendor with no accounts.
-  const activeRule = !addingAccount && accounts.length === 0 ? pickRule(vendorRules, { vendorHasAccounts: false, accountId: null }) : null;
+  const billAccount = useBillAccount({
+    vendorId,
+    poId,
+    enabled: showAccount,
+    amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
+    invoiceNumbers: invoiceAccountNumbers,
+  });
 
   const verdict: Verdict = (() => {
-    if (!vendorId) return { kind: "none" };
-    const base = previewVerdict({
-      accounts: poId || showElectricity ? [] : accounts,
-      rules: vendorRules,
-      accountId: selectedAccountId,
-      addingAccount,
-      invoiceNumbers: invoiceAccountNumbers,
-      amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
-    });
+    const base = billAccount.verdict;
     if (base.kind === "auto" && deductionDrafts.length > 0) return { kind: "manual", message: "A deduction is claimed on this bill." };
     if (base.kind === "auto" && needsToleranceReason) return { kind: "manual", message: "The amount is outside the purchase order's tolerance." };
     const amcTrusted =
@@ -493,9 +454,7 @@ function NewVendorBillForm() {
     // File is mandatory when linked to a PO
     if (poId && !invoiceFile) return "Please upload the vendor invoice file";
     if (showElectricity && !elecStatus.ok) return elecStatus.reason ?? "Choose the location this electricity bill is for";
-    if (addingAccount && (normaliseAccountNumber(account.number).length < MIN_ACCOUNT_KEY_LENGTH || !account.label.trim())) {
-      return "Enter the account number printed on the bill and a label for it";
-    }
+    if (billAccount.problem) return billAccount.problem;
     for (const d of deductionDrafts) {
       const problem = draftProblem(d);
       if (problem) return `Deduction: ${problem}`;
@@ -563,9 +522,7 @@ function NewVendorBillForm() {
         invoice_check: invoiceCheck.status === "ok" ? buildInvoiceCheckRecord(invoiceCheck.extracted, invoiceFindings) : null,
         replaces_bill_id: replacesBill?.id ?? null,
         deductions,
-        billing_account_id: selectedAccountId,
-        new_account: addingAccount ? { account_number: account.number.trim(), label: account.label.trim() } : null,
-        invoice_account_numbers: invoiceAccountNumbers,
+        ...billAccount.payload,
         ...(needsToleranceReason ? { tolerance_exception_reason: toleranceReason.trim() } : {}),
         ...(showElectricity
           ? {
@@ -733,34 +690,8 @@ function NewVendorBillForm() {
             </div>
           )}
 
-          {showAccount && <BillAccountFields accounts={accounts} value={account} onChange={setAccount} />}
-
-          {/* Blanket-approval banner — this vendor has a recurring-bill rule */}
-          {verdict.kind === "none" && activeRule && (
-            activeRule.first_bill_id ? (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-start gap-3">
-                <ShieldCheck className="h-4 w-4 flex-shrink-0 mt-0.5 text-emerald-600" />
-                <div>
-                  <p className="font-medium">Pre-approved vendor</p>
-                  <p className="text-xs text-emerald-800 mt-0.5">
-                    Invoices around <strong>{formatCurrency(activeRule.expected_amount)}</strong> (±{activeRule.tolerance_percent}%),
-                    up to <strong>{formatCurrency(activeRule.max_auto_approve_amount)}</strong>, skip approval automatically once saved and go
-                    straight to Payables. Outside that range, it falls back to the normal approval queue — nothing is blocked either way.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-3">
-                <Clock className="h-4 w-4 flex-shrink-0 mt-0.5 text-amber-600" />
-                <div>
-                  <p className="font-medium">Recurring-bill rule set up, not active yet</p>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    This vendor has a rule waiting on its first-bill confirmation. This invoice still needs a manual approval —
-                    once it&apos;s approved, future bills from this vendor will start auto-approving.
-                  </p>
-                </div>
-              </div>
-            )
+          {showAccount && (
+            <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
           )}
 
           {/* Company */}

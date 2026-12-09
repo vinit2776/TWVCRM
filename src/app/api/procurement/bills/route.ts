@@ -13,7 +13,7 @@ import { createVendorBill, type ToleranceFacts } from "@/lib/vendor-bills";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-server";
 import { HELD_NOTE_PREFIX, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber } from "@/lib/procurement/billing-accounts";
-import { linkBillToAccount, loadBillingAccounts } from "@/lib/procurement/billing-accounts-server";
+import { linkBillToAccount, loadBillingAccounts, loadRequestAccount } from "@/lib/procurement/billing-accounts-server";
 import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
 import { findDuplicateVendorBill, loadElectricityFacts, rememberConnectionName } from "@/lib/electricity-bill-context-server";
@@ -483,21 +483,28 @@ export async function POST(request: NextRequest) {
     rememberName = decision.rememberName;
   }
 
-  // ── Vendor account (standalone bills only) ────────────────────────────────
-  if (parsed.data.billing_account_id) {
+  // ── Vendor account ────────────────────────────────────────────────────────
+  // An account named on the material request wins over whatever the uploader sent.
+  const requestAccount = parsed.data.po_id ? await loadRequestAccount(supabase, parsed.data.po_id) : null;
+  const orderAccountId = requestAccount?.vendor_id === parsed.data.vendor_id ? requestAccount.id : null;
+  if (!orderAccountId && parsed.data.billing_account_id) {
     const accounts = await loadBillingAccounts(supabase, parsed.data.vendor_id);
     if (!accounts.some((a) => a.id === parsed.data.billing_account_id)) {
       return NextResponse.json({ error: "That account does not belong to this vendor" }, { status: 400 });
     }
   }
-  if (parsed.data.new_account && normaliseAccountNumber(parsed.data.new_account.account_number).length < MIN_ACCOUNT_KEY_LENGTH) {
+  if (!orderAccountId && parsed.data.new_account && normaliseAccountNumber(parsed.data.new_account.account_number).length < MIN_ACCOUNT_KEY_LENGTH) {
     return NextResponse.json({ error: "Enter the account number as printed on the bill (at least 4 letters or digits)" }, { status: 400 });
   }
 
   // ── Create the bill (number generation, insert, PO status update, audit) ───
+  // Signed-in users cannot write bills directly (migration 00789), so creating and
+  // auto-approving use the service role. The checks above are the gate.
+  const billWriter = createAdminClient();
+
   let bill: { id: string; bill_number: string };
   try {
-    bill = await createVendorBill(supabase, {
+    bill = await createVendorBill(billWriter, {
       company_id: billCompanyId!,
       po_id: parsed.data.po_id ?? null,
       vendor_id: parsed.data.vendor_id,
@@ -525,13 +532,13 @@ export async function POST(request: NextRequest) {
   // The account is added only once the bill exists, so a failed upload leaves nothing behind.
   const accountWarnings: string[] = [];
   let billingAccountId: string | null = null;
-  if (!parsed.data.po_id && !electricityExtra) {
+  if (!electricityExtra) {
     const linked = await linkBillToAccount(createAdminClient(), {
       billId: bill.id,
       vendorId: parsed.data.vendor_id,
       userId: dbUser.id,
-      accountId: parsed.data.billing_account_id ?? null,
-      newAccount: parsed.data.new_account ?? null,
+      accountId: orderAccountId ?? parsed.data.billing_account_id ?? null,
+      newAccount: orderAccountId ? null : parsed.data.new_account ?? null,
     });
     billingAccountId = linked.accountId;
     if (linked.warning) accountWarnings.push(linked.warning);
@@ -556,7 +563,7 @@ export async function POST(request: NextRequest) {
   const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
   if (!needsHumanReview && !accountFailed) {
-    autoApproval = await tryAutoApproveBill(supabase, bill.id, parsed.data.vendor_id, {
+    autoApproval = await tryAutoApproveBill(billWriter, bill.id, parsed.data.vendor_id, {
       accountId: billingAccountId,
       invoiceAccountNumbers: parsed.data.invoice_account_numbers,
     });
@@ -567,10 +574,13 @@ export async function POST(request: NextRequest) {
   // invoice can skip approval once the contract's first invoice has already
   // been through one manual approval — see tryAutoApproveAmcBill for why.
   if (!autoApproval.autoApproved && parsed.data.po_id && !needsHumanReview) {
+    // Keep the account rule's reason when the AMC check does not approve either.
+    const ruleNote = autoApproval.note;
     autoApproval = await tryAutoApproveAmcBill(
-      supabase, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
+      billWriter, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
     );
     if (autoApproval.autoApproved) autoApprovalSource = "amc_cycle";
+    else if (!autoApproval.note && ruleNote) autoApproval = { ...autoApproval, note: ruleNote };
   }
 
   // Keep the reason a bill was held, and tell the uploader when the approved one will be paid.
@@ -578,12 +588,11 @@ export async function POST(request: NextRequest) {
   if (!autoApproval.autoApproved) {
     if (toleranceFacts?.out_of_tolerance) heldReason = "The amount is outside the purchase order's tolerance.";
     else if (deductionsClaimed > 0) heldReason = "A deduction was claimed on this bill.";
-    // A purchase-order bill carries no account, so the account reason would only confuse.
-    else if (autoApproval.note && !(parsed.data.po_id && autoApproval.note.includes("account by account"))) {
+    else if (autoApproval.note) {
       heldReason = autoApproval.note.replace(HELD_NOTE_PREFIX, "");
     }
     if (heldReason) {
-      const { error: noteError } = await supabase
+      const { error: noteError } = await billWriter
         .from("vendor_bills")
         .update({ auto_approval_note: `${HELD_NOTE_PREFIX}${heldReason}` })
         .eq("id", bill.id);

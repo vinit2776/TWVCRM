@@ -7,6 +7,8 @@ import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/pr
 import { PoCorrectMenu } from "@/components/procurement/po-correct-menu";
 import { RollbackDialog } from "@/components/procurement/rollback-dialog";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { ApprovalVerdict, BillAccountFields, useBillAccount } from "@/components/procurement/bill-account-fields";
+import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -368,6 +370,9 @@ export default function PurchaseOrderDetailPage() {
   const [invDueDate, setInvDueDate] = useState("");
   const [invAmount, setInvAmount] = useState("");
   const [invFile, setInvFile] = useState<File | null>(null);
+  // Account numbers read off the chosen invoice; the sequence drops a slow read of a replaced file.
+  const [invRead, setInvRead] = useState<{ reading: boolean; numbers: string[] }>({ reading: false, numbers: [] });
+  const invReadSeq = useRef(0);
   const [invNotes, setInvNotes] = useState("");
   const [invUploading, setInvUploading] = useState(false);
   const invFileRef = useRef<HTMLInputElement>(null);
@@ -735,6 +740,23 @@ export default function PurchaseOrderDetailPage() {
     }
   };
 
+  useEffect(() => {
+    const seq = ++invReadSeq.current;
+    setInvRead({ reading: !!invFile, numbers: [] });
+    if (!invFile) return;
+    requestInvoiceExtraction(invFile).then((read) => {
+      if (seq === invReadSeq.current) setInvRead({ reading: false, numbers: read?.accountNumbers ?? [] });
+    });
+  }, [invFile]);
+  const invAmountNum = parseFloat(invAmount);
+  const billAccount = useBillAccount({
+    vendorId: po?.vendor_id,
+    poId: po?.id,
+    enabled: actionDialog === "add_invoice",
+    amount: isFinite(invAmountNum) && invAmountNum > 0 ? invAmountNum : null,
+    invoiceNumbers: invRead.numbers,
+  });
+
   // ── Add Invoice (inline) ───────────────────────────────────────────────────
   const submitInvoice = async () => {
     if (invUploading) return;
@@ -746,6 +768,8 @@ export default function PurchaseOrderDetailPage() {
       return;
     }
     if (!invFile) { toast.error("Please upload the vendor invoice file"); return; }
+    if (invRead.reading) { toast.info("Still reading the invoice. Save again in a moment."); return; }
+    if (billAccount.problem) { toast.error(billAccount.problem); return; }
     if (po?.po_type === "service" && !invServiceReportId) {
       toast.error("Please select the service cycle this invoice covers");
       return;
@@ -804,6 +828,7 @@ export default function PurchaseOrderDetailPage() {
           invoice_file_url: fileUrl,
           service_report_id: invServiceReportId || null,
           amc_manual_review_requested: invAmcManualReview,
+          ...billAccount.payload,
         }),
       });
       const json = await res.json();
@@ -812,11 +837,14 @@ export default function PurchaseOrderDetailPage() {
         return;
       }
 
-      toast.success(
-        json.data.auto_approved
-          ? `Vendor invoice recorded and auto-approved — ${json.data.bill_number} is ready for Acc Payables`
-          : `Vendor invoice recorded — ${json.data.bill_number}`
-      );
+      if (json.data.auto_approved) {
+        const payOn = json.data.payment_batch_date ? ` Payment date ${formatDate(json.data.payment_batch_date)}.` : "";
+        toast.success(`${json.data.bill_number} auto-approved and sent to Accounts.${payOn}`, { duration: 8000 });
+      } else {
+        const why = json.data.held_reason ? ` ${json.data.held_reason}` : "";
+        toast.success(`${json.data.bill_number} saved and sent for approval.${why}`, { duration: 8000 });
+      }
+      for (const w of (json.warnings as string[] | undefined) ?? []) toast.warning(w, { duration: 8000 });
       setActionDialog(null);
       setInvFile(null);
       setInvNumber("");
@@ -2527,7 +2555,7 @@ export default function PurchaseOrderDetailPage() {
           if (invFileRef.current) invFileRef.current.value = "";
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Vendor Invoice — {po?.po_number}</DialogTitle>
           </DialogHeader>
@@ -2644,6 +2672,13 @@ export default function PurchaseOrderDetailPage() {
                 />
               )}
             </div>
+
+            <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
+            {invRead.reading && <p className="text-xs text-muted-foreground">Reading the invoice…</p>}
+            {/* The AMC notice above already says what happens for a trusted contract. */}
+            {!invRead.reading && !(isAmcPo && (po?.vendor_bills ?? []).some((b) => b.approval_status === "approved")) && (
+              <ApprovalVerdict verdict={billAccount.verdict} />
+            )}
 
             <div className="space-y-1.5">
               <Label>Notes</Label>

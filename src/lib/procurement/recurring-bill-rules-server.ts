@@ -4,7 +4,9 @@ import { evaluateAutoApproval, type RecentBillLike, type RecurringBillRuleLike }
 import { computeBatchDate, toISODateString } from "@/lib/payment-batch";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { logAudit } from "@/lib/audit";
-import { checkAccountOnInvoice, HELD_NOTE_PREFIX, pickRule, type BillingAccountLike } from "./billing-accounts";
+import {
+  checkAccountOnInvoice, hasUnmappedRule, HELD_NOTE_PREFIX, NEEDS_ACCOUNT_REASON, pickRule, type BillingAccountLike,
+} from "./billing-accounts";
 import { loadBillingAccounts } from "./billing-accounts-server";
 import type { PaymentBatchType } from "@/types";
 
@@ -24,7 +26,7 @@ const DUPLICATE_LOOKBACK_DAYS = 90;
 
 /**
  * Called right after a bill is created (still approval_status="pending").
- * If a rule applies (the bill's account, or the whole vendor when it has no accounts),
+ * If the bill's account has an active rule,
  * runs the guardrails and — if they all pass — flips the bill straight to approved,
  * matching what a human approver would otherwise have to do by hand every cycle.
  * `note` on a held bill says why, for the uploader and the approver.
@@ -51,22 +53,18 @@ export async function tryAutoApproveBill(
     .select("*")
     .eq("vendor_id", vendorId)
     .eq("status", "active");
-  const rule = pickRule((rules ?? []) as RecurringRuleRow[], {
-    vendorHasAccounts: accounts.length > 0,
-    accountId: account?.id ?? null,
-  });
+  const allRules = (rules ?? []) as RecurringRuleRow[];
+  const rule = pickRule(allRules, account?.id ?? null);
 
   const held = (reason: string): AutoApproveOutcome => ({ autoApproved: false, note: `${HELD_NOTE_PREFIX}${reason}` });
 
-  if (!rule) {
-    if (account) return held("This account is not pre-approved.");
-    if (accounts.length > 0) return held("No account was selected. This vendor is pre-approved account by account.");
-    return { autoApproved: false };
+  if (!account) {
+    if (accounts.length > 0) return held("No account was selected. Only a pre-approved account skips approval.");
+    return hasUnmappedRule(allRules) ? held(NEEDS_ACCOUNT_REASON) : { autoApproved: false };
   }
-  if (account) {
-    const gate = checkAccountOnInvoice(account, context.invoiceAccountNumbers ?? []);
-    if (!gate.ok) return held(gate.reason);
-  }
+  if (!rule) return held("This account is not pre-approved.");
+  const gate = checkAccountOnInvoice(account, context.invoiceAccountNumbers ?? []);
+  if (!gate.ok) return held(gate.reason);
 
   const { data: bill } = await supabase
     .from("vendor_bills")
@@ -79,7 +77,7 @@ export async function tryAutoApproveBill(
   cutoff.setDate(cutoff.getDate() - DUPLICATE_LOOKBACK_DAYS);
   const { data: recentBillsRaw } = await supabase
     .from("vendor_bills")
-    .select(account ? "id, invoice_number, invoice_date, total_amount, billing_account_id" : "id, invoice_number, invoice_date, total_amount")
+    .select("id, invoice_number, invoice_date, total_amount, billing_account_id")
     .eq("vendor_id", vendorId)
     .neq("id", billId)
     .not("approval_status", "in", DEAD_BILL_STATUSES_FILTER)
@@ -91,7 +89,7 @@ export async function tryAutoApproveBill(
     !!bill.invoice_number && (n ?? "").trim().toLowerCase() === bill.invoice_number.trim().toLowerCase();
   type RecentRow = RecentBillLike & { billing_account_id?: string | null };
   const comparable = ((recentBillsRaw ?? []) as unknown as RecentRow[]).filter(
-    (b) => !account || !b.billing_account_id || b.billing_account_id === account.id || sameNumber(b.invoice_number),
+    (b) => !b.billing_account_id || b.billing_account_id === account.id || sameNumber(b.invoice_number),
   );
 
   const recentBills: RecentBillLike[] = comparable.map((b) => ({

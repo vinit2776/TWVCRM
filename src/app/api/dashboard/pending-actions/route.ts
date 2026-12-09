@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
+import { eligibleApprovers } from "@/lib/task-spend";
+import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 
 export interface PendingActionItem {
   module: string;
@@ -23,7 +26,7 @@ export async function GET() {
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("role")
+    .select("id, role")
     .eq("auth_id", user.id)
     .single();
 
@@ -129,6 +132,25 @@ export async function GET() {
         link: `/procurement/electricity`,
         created_at: b.created_at,
         id: `eb-${b.id}`,
+      });
+    }
+  }
+
+  // Spends raised from tickets that this person can approve
+  const admin = createAdminClient();
+  const { rows } = await loadSpendRows(admin);
+  const waiting = rows.filter((r) => r.status === "submitted");
+  if (waiting.length) {
+    const [people, threshold] = await Promise.all([loadSpendPeople(admin), getApprovalThreshold(supabase)]);
+    for (const r of waiting) {
+      if (!eligibleApprovers(people, r, threshold).some((p) => p.id === dbUser.id)) continue;
+      items.push({
+        module: "Task Spend",
+        title: `${r.pr_number} — Approval Required`,
+        subtitle: `${r.notes ?? "Task spend"} · ₹${Number(r.total_estimated_amount).toLocaleString("en-IN")}`,
+        link: `/facility/issues/${r.facility_issue_id}?focus=spend`,
+        created_at: r.created_at,
+        id: `spend-${r.id}`,
       });
     }
   }

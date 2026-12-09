@@ -11,6 +11,7 @@
  * server-side (the source of truth). Don't trust the client.
  */
 
+import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Upload, Loader2, AlertCircle, Sparkles, Eye } from "lucide-react";
@@ -162,12 +163,14 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   // Null = not checked yet (no PO number expected, or PDF text couldn't be
   // read at all). Only meaningful once autofillSource is set.
   const [poNumberFound, setPoNumberFound] = useState<boolean | null>(null);
+  const [caseNumberFound, setCaseNumberFound] = useState<boolean | null>(null);
 
   async function runAutofill(file: File) {
     setExtracting(true);
     setAutofillSource(null);
     setBridgeMatched(false);
     setPoNumberFound(null);
+    setCaseNumberFound(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -183,6 +186,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
       }
       const data = (await res.json()) as ExtractResponse;
       setPoNumberFound(data.po_number_found);
+      setCaseNumberFound(data.case_number_found ?? null);
       setInvoicePeriodMonths(data.invoice_period_months ?? []);
       setPeriodOverride(false);
       setNameFoundOnPdf(data.party_name_found ?? null);
@@ -484,12 +488,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 cross-check it against the Tally amount before uploading. It's
                 merged into the invoice PDF automatically at upload; nothing to
                 do here beyond looking. */}
-            {(row.line_items.statement_type as string) === "reimbursement" && row.supporting_documents_count > 0 && (
+            {["reimbursement", "vo_case"].includes(row.line_items.statement_type as string) && row.supporting_documents_count > 0 && (
               <ReimbursementSupportingDocuments
                 statementId={row.statement_id}
                 count={row.supporting_documents_count}
                 triggerClassName="flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
               />
+            )}
+            {/* Attach before uploading: the upload is what merges them in. */}
+            {row.case && (row.line_items.statement_type as string) === "vo_case" && row.case.bill_to === "aggregator" && (
+              <InvoiceReferenceDocs caseId={row.case.id} />
             )}
             {/* When the buyer is the aggregator, nothing else on this row says
                 which referred client the fee is for. Statements created before
@@ -502,6 +510,20 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 </span>
                 <span className="font-mono"> · {row.case.case_number}</span>
               </div>
+            )}
+            {row.case && (
+              <button
+                type="button"
+                className="text-xs underline text-muted-foreground"
+                onClick={() => {
+                  navigator.clipboard.writeText(row.case!.case_number).then(
+                    () => toast.success("Case number copied"),
+                    () => toast.error("Could not copy"),
+                  );
+                }}
+              >
+                Copy case number {row.case.case_number} for the Tally invoice
+              </button>
             )}
           </div>
           <table className="w-full">
@@ -592,6 +614,9 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                       {p.payment_reference && <span className="text-muted-foreground"> · {p.payment_reference}</span>}
                       {p.razorpay_payment_id && <span className="text-muted-foreground"> · {p.razorpay_payment_id}</span>}
                       <span className="text-muted-foreground"> · {p.payment_date}</span>
+                      {p.receipt_amount ? (
+                        <span className="block text-muted-foreground">Part of one receipt of {formatCurrency(p.receipt_amount)}</span>
+                      ) : null}
                     </td>
                     <td className="text-right tabular-nums">{formatCurrency(p.amount)}</td>
                   </tr>
@@ -635,6 +660,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
 
       {/* PO number verification — only meaningful once a PDF was read (autofillSource
           set) and the statement actually has a PO number to check for. */}
+      {row.case && caseNumberFound === false && (
+        <div className="text-xs rounded border p-2 flex items-start gap-1.5 bg-amber-50 border-amber-200 text-amber-900">
+          <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" aria-hidden />
+          <span>
+            Case number <span className="font-mono">{row.case.case_number}</span> was not found on this invoice.
+            Add it to the Tally invoice if you can. You can still upload this one.
+          </span>
+        </div>
+      )}
+
       {row.po_number && autofillSource && autofillSource !== "manual" && poNumberFound !== null && (
         <div
           className={`text-xs rounded border p-2 flex items-start gap-1.5 ${

@@ -1,11 +1,15 @@
+import { sendAgreementToCustomer } from "@/lib/agreement-send";
+import { pendingBeforeStamp } from "@/lib/agreement-readiness";
+import { renderLeaveLicensePdf } from "@/lib/leave-license-render";
+import { agreementPrintGate } from "@/lib/agreement-print-gate";
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
+import { loadInvoiceFields, missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
-import { generateLeaveLicensePdf, type LeaveLicenseVariables } from "@/lib/leave-license-generator";
 import { generateStampReference } from "@/lib/company-stamp";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
 
 const PRE_EXECUTED_STATUSES = [
   "draft",
@@ -20,8 +24,11 @@ const PRE_EXECUTED_STATUSES = [
  *
  * Admin-only manual/offline alternative to Leegality: regenerates the
  * Leave & License agreement PDF from its stored variables with TWV's
- * signature and seal embedded in the Lessor signature cell, then marks the
- * agreement executed. Does not touch the Leegality e-sign flow.
+ * signature and seal embedded in the Lessor signature cell. Records that the
+ * company has stamped; it does NOT execute the agreement or advance the case,
+ * because the customer has not signed yet. The agreement executes when the
+ * customer's signed copy is uploaded (manual-sign). Does not touch the
+ * Leegality e-sign flow.
  */
 export async function POST(
   request: NextRequest,
@@ -59,7 +66,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, status, signed_document_id, variables")
+    .select("id, status, signed_document_id, variables, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -72,6 +79,13 @@ export async function POST(
   {
     const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
+  }
+
+  if (agreement.company_stamped_at) {
+    return NextResponse.json(
+      { error: "Our stamp is already recorded for this agreement." },
+      { status: 400 }
+    );
   }
 
   if (agreement.signed_document_id) {
@@ -88,19 +102,27 @@ export async function POST(
     );
   }
 
+  const pending = await pendingBeforeStamp(supabase, caseId);
+  if (pending) return NextResponse.json({ error: pending }, { status: 409 });
+
   const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
   if (gateError) {
     return NextResponse.json({ error: gateError }, { status: 400 });
   }
 
-  const stampRef = previewedStampRef || generateStampReference();
-  const pdfDoc = generateLeaveLicensePdf(
-    agreement.variables as unknown as LeaveLicenseVariables,
-    { applyCompanyStamp: true, stampRef }
-  );
-  const stampedBuffer = Buffer.from(pdfDoc.output("arraybuffer"));
+  const printBlock = await agreementPrintGate(supabase, caseId, agreement);
+  if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });
+  const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement, { redraws: true });
+  if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
 
+  const variables = { ...(agreement.variables as Record<string, unknown>), ...(await loadInvoiceFields(supabase, caseId)) };
+  if (missingInvoiceRef(variables)) {
+    return NextResponse.json({ error: FINAL_COPY_NEEDS_INVOICE }, { status: 409 });
+  }
+
+  const stampRef = previewedStampRef || generateStampReference();
   const adminSupabase = await createAdminClient();
+  const stampedBuffer = await renderLeaveLicensePdf(adminSupabase, variables, { applyCompanyStamp: true, stampRef });
   const storagePath = `case-agreements/${caseId}/stamped-sign-seal-${Date.now()}.pdf`;
 
   const { error: uploadError } = await adminSupabase.storage
@@ -142,10 +164,11 @@ export async function POST(
     .from("case_agreements")
     .update({
       signed_document_id: docRecord.id,
-      status: "executed",
-      signed_at: new Date().toISOString(),
+      variables,
       stamp_reference: stampRef,
       pre_stamp_status: agreement.status,
+      company_stamped_at: new Date().toISOString(),
+      company_stamped_by: dbUser.id,
     })
     .eq("id", agreementId)
     .eq("case_id", caseId)
@@ -156,15 +179,6 @@ export async function POST(
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
   }
 
-  if (updated) {
-    await supabase
-      .from("cases")
-      .update({ ll_agreement_status: "executed" })
-      .eq("id", caseId);
-
-    await advanceCaseOnAgreementExecuted(supabase, caseId);
-  }
-
   logAudit(supabase, {
     entityType: "case_agreement",
     entityId: agreementId,
@@ -172,11 +186,18 @@ export async function POST(
     performedBy: dbUser.id,
     changes: {
       action: { old: null, new: "sign_seal_stamp" },
-      status: { old: agreement.status, new: "executed" },
       stamp_reference: { old: null, new: stampRef },
       signed_document_id: { old: null, new: docRecord.id },
     },
   });
 
-  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef } });
+  // The stamp is saved either way; a failed email leaves it "stamped, not sent" to be retried.
+  let send: { ok: boolean; to?: string; error?: string } | null = null;
+  if (body?.send === true) {
+    const result = await sendAgreementToCustomer(supabase, { caseId, performedBy: dbUser.id, cc: [], requestedClean: true })
+      .catch((err: unknown) => ({ ok: false as const, status: 500, error: err instanceof Error ? err.message : "Send failed" }));
+    send = result.ok ? { ok: true, to: result.data.to } : { ok: false, error: result.error };
+  }
+
+  return NextResponse.json({ data: { ...updated, stamp_reference: stampRef }, send });
 }
