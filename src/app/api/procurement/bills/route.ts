@@ -574,10 +574,13 @@ export async function POST(request: NextRequest) {
   // invoice can skip approval once the contract's first invoice has already
   // been through one manual approval — see tryAutoApproveAmcBill for why.
   if (!autoApproval.autoApproved && parsed.data.po_id && !needsHumanReview) {
+    // Keep the account rule's reason when the AMC check does not approve either.
+    const ruleNote = autoApproval.note;
     autoApproval = await tryAutoApproveAmcBill(
       billWriter, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
     );
     if (autoApproval.autoApproved) autoApprovalSource = "amc_cycle";
+    else if (!autoApproval.note && ruleNote) autoApproval = { ...autoApproval, note: ruleNote };
   }
 
   // Keep the reason a bill was held, and tell the uploader when the approved one will be paid.
