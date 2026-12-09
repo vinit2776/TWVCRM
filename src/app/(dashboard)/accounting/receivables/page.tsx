@@ -41,7 +41,7 @@ import { PaidStatementsPanel } from "@/components/billing/paid-statements-panel"
 import { WrittenOffStatementsPanel } from "@/components/billing/written-off-statements-panel";
 import { CancelledStatementsPanel } from "@/components/billing/cancelled-statements-panel";
 import { CancelInvoiceDialog } from "@/components/billing/cancel-invoice-dialog";
-import { canCancelInvoice, classifyForCancel } from "@/lib/invoice-cancel";
+import { canApproveInvoiceCancel, canCancelInvoice, classifyForCancel } from "@/lib/invoice-cancel";
 import { PaymentDetailDialog, type PaymentDetail } from "@/components/billing/payment-detail-dialog";
 import { StatementTimelineDialog } from "@/components/billing/statement-timeline-dialog";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
@@ -228,6 +228,10 @@ interface ReceivableRow {
   cancellation_requested_at?: string | null;
   cancellation_reason?: string | null;
   cancellation_requested_by_user?: { full_name: string } | null;
+  pi_cancel_requested_at?: string | null;
+  pi_cancel_requested_by?: string | null;
+  pi_cancel_reason?: string | null;
+  pi_cancel_requested_by_user?: { full_name: string } | null;
   tally_invoice_number?: string | null;
   issuance_channel?: string | null;
   proposal_id?: string | null;
@@ -392,6 +396,7 @@ export default function AccountsReceivablePage() {
   const [canConvertPi, setCanConvertPi] = useState(false);
   const [convertRow, setConvertRow] = useState<ReceivableRow | null>(null);
   const [canCancel, setCanCancel] = useState(false);
+  const [me, setMe] = useState<{ id: string | null; role: string | null }>({ id: null, role: null });
   const [cancelRow, setCancelRow] = useState<ReceivableRow | null>(null);
   // Which row has its query thread expanded (one at a time).
   const [queryRowId, setQueryRowId] = useState<string | null>(null);
@@ -479,10 +484,36 @@ export default function AccountsReceivablePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const decidePiCancel = useCallback(async (row: ReceivableRow, action: "approve" | "reject") => {
+    let body: { reason?: string } = {};
+    if (action === "approve") {
+      if (!window.confirm(`Approve cancelling ${row.statement_number}? It will be marked cancelled and its payment link stopped.`)) return;
+    } else if (row.pi_cancel_requested_by !== me.id) {
+      const reason = window.prompt(`Why reject cancelling ${row.statement_number}? (at least 10 characters)`);
+      if (reason === null) return;
+      body = { reason };
+    } else if (!window.confirm(`Withdraw your cancellation request for ${row.statement_number}?`)) return;
+    try {
+      const res = await fetch(`/api/billing-statements/${row.id}/${action}-cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed");
+      toast.success(action === "approve" ? `${row.statement_number} cancelled.` : "Request closed. The invoice stays live.");
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me.id]);
+
   useEffect(() => {
     fetch("/api/me")
       .then((res) => res.json())
       .then((me) => {
+        setMe({ id: me.id ?? null, role: me.role ?? null });
         setCanRecordPayment(canRecordPayments(me.role));
         setCanConvertPi(canOverridePiToGst(me.role));
         setCanCancel(canCancelInvoice(me.role));
@@ -1222,6 +1253,21 @@ export default function AccountsReceivablePage() {
                                     <Link href={`/contracts/${r.contract.id}`}>{badge}</Link>
                                   ) : badge;
                                 })()}
+                                {r.pi_cancel_requested_at && (
+                                  <div className="mt-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
+                                    <Badge variant="outline" className="text-[10px] gap-1 border-amber-300 bg-white text-amber-800 mr-1.5">
+                                      <Ban className="h-3 w-3" /> Cancellation awaiting approval
+                                    </Badge>
+                                    {formatDate(r.pi_cancel_requested_at)}
+                                    {r.pi_cancel_requested_by_user?.full_name ? ` · ${r.pi_cancel_requested_by_user.full_name}` : ""}
+                                    {r.pi_cancel_reason ? ` — “${r.pi_cancel_reason}”` : ""}
+                                    <div className="text-[11px] text-amber-800/80">
+                                      {r.pi_cancel_requested_by === me.id
+                                        ? "Another admin has to approve. You can withdraw this request."
+                                        : "Needs an admin other than the requester. The invoice is still live."}
+                                    </div>
+                                  </div>
+                                )}
                                 {r.cancellation_requested_at && (
                                   <div className="mt-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">
                                     <Badge variant="outline" className="text-[10px] gap-1 border-red-300 bg-white text-red-700 mr-1.5">
@@ -1294,6 +1340,16 @@ export default function AccountsReceivablePage() {
                                 <AlertTriangle className="h-3.5 w-3.5 mr-1" /> Convert to GST
                               </Button>
                             )}
+                            {canCancel && r.pi_cancel_requested_at && canApproveInvoiceCancel(me.role, me.id, r.pi_cancel_requested_by) && (
+                              <Button size="sm" variant="outline" className="border-red-200 text-red-700 hover:bg-red-50" onClick={() => decidePiCancel(r, "approve")} title="Approve cancelling this proforma">
+                                <Ban className="h-3.5 w-3.5 mr-1" /> Approve cancel
+                              </Button>
+                            )}
+                            {canCancel && r.pi_cancel_requested_at && (r.pi_cancel_requested_by === me.id || me.role === "admin") && (
+                              <Button size="sm" variant="outline" onClick={() => decidePiCancel(r, "reject")} title={r.pi_cancel_requested_by === me.id ? "Take back your request" : "Keep this invoice"}>
+                                <RotateCcw className="h-3.5 w-3.5 mr-1" /> {r.pi_cancel_requested_by === me.id ? "Withdraw request" : "Reject"}
+                              </Button>
+                            )}
                             {canCancel && r.cancellation_requested_at && (
                               <Button
                                 size="sm"
@@ -1310,7 +1366,7 @@ export default function AccountsReceivablePage() {
                                 variant="outline"
                                 className="border-red-200 text-red-700 hover:bg-red-50"
                                 onClick={() => setCancelRow(r)}
-                                title={classifyForCancel(r).kind === "gst" ? "Ask Accounts to cancel this GST invoice with a credit note" : "Cancel this proforma and stop its reminders"}
+                                title={classifyForCancel(r).kind === "gst" ? "Ask Accounts to cancel this GST invoice with a credit note" : "Ask another admin to approve cancelling this proforma"}
                               >
                                 <Ban className="h-3.5 w-3.5 mr-1" /> Cancel
                               </Button>
