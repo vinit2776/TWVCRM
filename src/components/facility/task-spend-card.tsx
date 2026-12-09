@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PaidDetails, RecordPaidForm, type PaidOptions, type PaidRecord } from "@/components/facility/task-spend-paid";
 import { PROCUREMENT_DEPARTMENT_LABELS } from "@/lib/constants";
-import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendState } from "@/lib/task-spend";
+import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendBill, type SpendState } from "@/lib/task-spend";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 
 export const SPEND_TONE_CLASSES: Record<SpendState["tone"], string> = {
@@ -38,6 +38,7 @@ interface SpendRequestView extends PaidRecord {
   spend_po_required: boolean | null;
   spend_after_work: boolean;
   po_numbers?: string[];
+  bills?: SpendBill[];
   state: SpendState;
   decision_block: string | null;
   can_change: boolean;
@@ -48,6 +49,7 @@ interface SpendData {
   can_raise: boolean;
   can_decide_role: boolean;
   can_open_mr: boolean;
+  can_add_bill: boolean;
   threshold: number;
   companies: { id: string; name: string; brand_name: string | null }[];
   default_company_id: string | null;
@@ -265,6 +267,23 @@ function SpendItem({
         {r.po_numbers?.length ? ` · ${r.po_numbers.join(", ")}` : ""}
       </p>
       {paidEarlier && <PaidDetails record={r} issueId={issueId} onChanged={onChanged} />}
+      {!paidEarlier && r.status === "approved" && (r.bills?.length ?? 0) > 0 && (
+        <ul className="text-xs space-y-0.5">
+          {r.bills!.map((b) => (
+            <li key={b.id}>
+              Vendor bill{" "}
+              {data.can_open_mr ? <Link href={`/procurement/bills/${b.id}`} className="font-mono underline">{b.bill_number}</Link> : <span className="font-mono">{b.bill_number}</span>}
+              {" · "}{formatCurrency(b.total_amount)}
+              {" · "}{b.approval_status === "approved" ? (Number(b.amount_paid) + 0.005 >= Number(b.total_amount) ? "paid" : Number(b.amount_paid) > 0 ? `part paid (${formatCurrency(b.amount_paid)})` : "approved, not paid") : "awaiting approval"}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!paidEarlier && r.status === "approved" && r.spend_po_required === false && data.can_add_bill && state.bucket !== "paid" && (
+        <Button size="sm" asChild>
+          <Link href={`/procurement/bills/new?spend=${r.id}`}>{(r.bills?.length ?? 0) > 0 ? "Add another vendor bill" : "Add vendor bill"}</Link>
+        </Button>
+      )}
       {r.spend_after_work && !paidEarlier && <span className="inline-block rounded-full px-2 py-0.5 text-xs bg-red-100 text-red-800">Raised after the work was done</span>}
       {r.status === "rejected" && r.rejection_reason && (
         <p className="text-sm text-red-700">Reason: {r.rejection_reason}</p>

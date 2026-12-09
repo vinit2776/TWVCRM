@@ -83,6 +83,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
       can_raise: canRaise,
       can_decide_role: ["admin", "manager"].includes(dbUser.role),
       can_open_mr: ["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role),
+      can_add_bill: ["admin", "manager", "office_admin"].includes(dbUser.role),
       threshold,
       companies: companies.data ?? [],
       default_company_id: location?.company_id ?? null,

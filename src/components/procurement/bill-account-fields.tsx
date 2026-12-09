@@ -28,12 +28,15 @@ export function useBillAccount({
   enabled,
   amount,
   invoiceNumbers,
+  preselectAccountId,
 }: {
   vendorId: string | null | undefined;
   poId: string | null | undefined;
   enabled: boolean;
   amount: number | null;
   invoiceNumbers: string[];
+  /** Account chosen before the form opened, such as from a recurring-bill shortcut. */
+  preselectAccountId?: string | null;
 }) {
   const [rules, setRules] = useState<RecurringBillRule[]>([]);
   const [accounts, setAccounts] = useState<VendorBillingAccount[]>([]);
@@ -69,6 +72,12 @@ export function useBillAccount({
     const match = accounts.find((a) => accountAppearsOnInvoice(a.account_number, numbersKey ? numbersKey.split("|") : []));
     if (match) setValue((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: match.id } : current));
   }, [accounts, numbersKey]);
+
+  useEffect(() => {
+    if (preselectAccountId && accounts.some((a) => a.id === preselectAccountId)) {
+      setValue((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: preselectAccountId } : current));
+    }
+  }, [accounts, preselectAccountId]);
 
   const locked = !!requestAccountId;
   const shown = useMemo(() => (requestAccountId ? { ...value, choice: requestAccountId } : value), [value, requestAccountId]);

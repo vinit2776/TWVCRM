@@ -13,6 +13,7 @@ import { createVendorBill, type ToleranceFacts } from "@/lib/vendor-bills";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-server";
 import { HELD_NOTE_PREFIX, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber } from "@/lib/procurement/billing-accounts";
+import { poSkipsDelivery } from "@/lib/procurement/recurring-bill-po";
 import { linkBillToAccount, loadBillingAccounts, loadRequestAccount } from "@/lib/procurement/billing-accounts-server";
 import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
@@ -42,6 +43,8 @@ const createBillSchema = z.object({
   invoice_check: invoiceCheckRecordSchema.nullish(),
   service_report_id: z.string().uuid().nullish(),
   replaces_bill_id: z.string().uuid().nullish(),
+  // An approved task spend with no PO that this bill pays.
+  task_spend_pr_id: z.string().uuid().nullish(),
   // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
   // an amount or date that looks off) even though later cycles on an
   // approved AMC contract would otherwise auto-approve.
@@ -224,6 +227,24 @@ export async function POST(request: NextRequest) {
     if (lockedChain) return lockedChain;
   }
 
+  // A bill for a task spend: the request must be approved with no PO, and not a past payment.
+  if (parsed.data.task_spend_pr_id) {
+    if (parsed.data.po_id) {
+      return NextResponse.json({ error: "A bill against a purchase order is linked through the order, not the task spend" }, { status: 400 });
+    }
+    const { data: spendPr } = await supabase
+      .from("purchase_requests")
+      .select("*")
+      .eq("id", parsed.data.task_spend_pr_id)
+      .maybeSingle();
+    if (!spendPr || !spendPr.facility_issue_id) {
+      return NextResponse.json({ error: "That is not a task spend" }, { status: 400 });
+    }
+    if (spendPr.status !== "approved" || spendPr.spend_po_required !== false || spendPr.spend_paid_on) {
+      return NextResponse.json({ error: "Only an approved task spend with no purchase order can take a bill directly" }, { status: 400 });
+    }
+  }
+
   // ── PO validation ──────────────────────────────────────────────────────────
   let poTotalAmount: number | null = null;
   let toleranceFacts: ToleranceFacts | null = null;
@@ -231,6 +252,7 @@ export async function POST(request: NextRequest) {
   // the invoice may go before it needs a special approval. 0 = firm price.
   let tolerancePercent = 0;
   let allGoodsReceived = true;
+  let poSkipsDeliveryForBill = false;
   let priorInvoiced = 0;
   let toleranceBase: number | null = null;
   // Company: inherited from the PO when one is linked (cross-checked against
@@ -257,6 +279,13 @@ export async function POST(request: NextRequest) {
 
     poTotalAmount = Number(po.total_ordered_amount);
     if (po.po_type !== "service") tolerancePercent = clampTolerancePercent(po.tolerance_percent);
+
+    const skipsDelivery = poSkipsDelivery({
+      poType: po.po_type,
+      requestBillingAccountId: (await loadRequestAccount(supabase, parsed.data.po_id))?.id,
+    });
+
+    poSkipsDeliveryForBill = skipsDelivery;
 
     // Invoice file is mandatory when linked to a PO
     if (!parsed.data.invoice_file_url) {
@@ -304,6 +333,11 @@ export async function POST(request: NextRequest) {
             error: `All ${cycleCap} billing cycle${cycleCap > 1 ? "s" : ""} on this purchase order have already been invoiced. Raise a new PO to bill beyond the contract term.`,
           }, { status: 422 });
         }
+      }
+    } else if (skipsDelivery) {
+      // ── Recurring-bill PO: the bill is the proof of supply, no delivery step ──
+      if (po.status === "pending") {
+        return NextResponse.json({ error: "Mark the purchase order as ordered before uploading its invoice" }, { status: 422 });
       }
     } else {
       // ── Goods PO: must have a delivery receipt ────────────────────────────
@@ -518,6 +552,7 @@ export async function POST(request: NextRequest) {
       invoice_check: parsed.data.invoice_check ?? null,
       service_report_id: parsed.data.service_report_id ?? null,
       replaces_bill_id: parsed.data.replaces_bill_id ?? null,
+      task_spend_pr_id: parsed.data.task_spend_pr_id ?? null,
       amount_paid: 0,
       payment_status: "unpaid",
       created_by: dbUser.id,
@@ -527,6 +562,15 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to create bill";
     return NextResponse.json({ error: msg }, { status: 500 });
+  }
+
+  // A recurring-bill PO has no delivery step, so its lines count as received once billed.
+  // Otherwise the invoiced PO would read as undelivered in reports and "Release unreceived items".
+  if (parsed.data.po_id && poSkipsDeliveryForBill) {
+    const { data: lines } = await billWriter.from("purchase_order_items").select("id, quantity_ordered").eq("po_id", parsed.data.po_id);
+    for (const line of lines ?? []) {
+      await billWriter.from("purchase_order_items").update({ quantity_received: line.quantity_ordered }).eq("id", line.id);
+    }
   }
 
   // The account is added only once the bill exists, so a failed upload leaves nothing behind.

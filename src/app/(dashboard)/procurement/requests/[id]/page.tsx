@@ -672,7 +672,7 @@ export default function PurchaseRequestDetailPage() {
       )}
       <ChainLockBanner chain={cycle} ref={{ prId: id }} isAdmin={userRole === "admin"} onChanged={reloadChain} />
       {/* A past payment is never ordered, so the order-to-payment checklist could never clear. */}
-      {!pr.spend_paid_on && cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr.status) && <ChainStatusCard chain={cycle} />}
+      {!pr.spend_paid_on && !(pr.facility_issue_id && pr.spend_po_required === false) && cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr.status) && <ChainStatusCard chain={cycle} />}
 
       {/* Rejection reason callout */}
       {pr.status === "rejected" && pr.rejection_reason && (

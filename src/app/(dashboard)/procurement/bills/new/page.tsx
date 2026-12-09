@@ -22,6 +22,7 @@ import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procureme
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
 import type { Verdict } from "@/lib/procurement/billing-accounts";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { ApprovalVerdict, BillAccountFields, useBillAccount } from "@/components/procurement/bill-account-fields";
 import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
@@ -51,10 +52,19 @@ function NewVendorBillForm() {
   const searchParams = useSearchParams();
   const poId = searchParams.get("po_id");
   const replacesId = searchParams.get("replaces");
+  // An approved task spend with no PO that this bill pays.
+  const spendId = searchParams.get("spend");
+  const [spendInfo, setSpendInfo] = useState<{ pr_number: string; issue_number: string | null } | null>(null);
 
   const today = new Date().toISOString().split("T")[0];
 
-  const [vendorId, setVendorId] = useState("");
+  const presetAccountId = searchParams.get("account_id");
+  const [vendorId, setVendorId] = useState(searchParams.get("vendor_id") ?? "");
+  // Arriving from a recurring-bill shortcut changes only the query, so the page is not remounted.
+  const presetVendorId = searchParams.get("vendor_id");
+  useEffect(() => {
+    if (presetVendorId) setVendorId(presetVendorId);
+  }, [presetVendorId]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [dueDate, setDueDate] = useState("");
@@ -180,6 +190,22 @@ function NewVendorBillForm() {
       })
       .finally(() => setLoadingPo(false));
   }, [poId]);
+
+  useEffect(() => {
+    if (!spendId || poId) return;
+    fetch(`/api/procurement/requests/${spendId}`)
+      .then((r) => r.json())
+      .then((json) => {
+        const pr = json.data;
+        if (!pr || !pr.facility_issue_id) return;
+        setSpendInfo({ pr_number: pr.pr_number, issue_number: pr.facility_issue?.issue_number ?? null });
+        if (pr.spend_vendor_id) setVendorId(pr.spend_vendor_id);
+        if (pr.company_id) setCompanyId(pr.company_id);
+        if (Number(pr.total_estimated_amount) > 0) setTotalAmount(String(pr.total_estimated_amount));
+        setNotes((n) => n || `Task spend ${pr.pr_number}${pr.facility_issue?.issue_number ? ` (${pr.facility_issue.issue_number})` : ""}`);
+      })
+      .catch(() => {});
+  }, [spendId, poId]);
 
   // ── Steer AMC service invoices to the guided flow ───────────────────────────
   // A standalone bill here has no service_report_id, isn't capped at the cycle
@@ -425,6 +451,7 @@ function NewVendorBillForm() {
     enabled: showAccount,
     amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
     invoiceNumbers: invoiceAccountNumbers,
+    preselectAccountId: presetAccountId,
   });
 
   const verdict: Verdict = (() => {
@@ -510,6 +537,7 @@ function NewVendorBillForm() {
 
       const payload = {
         po_id: poId ?? null,
+        task_spend_pr_id: spendInfo ? spendId : null,
         company_id: companyId || null,
         vendor_id: vendorId,
         invoice_number: invoiceNumber.trim() || null,
@@ -631,6 +659,7 @@ function NewVendorBillForm() {
           <CardTitle className="text-base">Invoice Details</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          {!poId && !replacesId && !presetAccountId && <RecurringBillCard context="bill" />}
           {/* Vendor */}
           <div className="space-y-1.5">
             <Label htmlFor="vendor">Vendor <span className="text-red-500">*</span></Label>
@@ -692,6 +721,13 @@ function NewVendorBillForm() {
 
           {showAccount && (
             <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
+          )}
+
+          {spendInfo && (
+            <p className="text-sm rounded-md border border-teal-300 bg-teal-50 px-3 py-2">
+              This bill pays task spend <strong>{spendInfo.pr_number}</strong>
+              {spendInfo.issue_number ? <> on <strong>{spendInfo.issue_number}</strong></> : null}, approved without a purchase order.
+            </p>
           )}
 
           {/* Company */}
