@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
+import { requestAccountVendorProblem } from "@/lib/procurement/billing-accounts-server";
 import { ITEM_UNITS } from "@/lib/constants";
 import { computeOrderedQtyMap, recalculatePrStatus } from "@/lib/procurement/pr-status";
+import { isPaidEarlierRequest } from "@/lib/task-spend-server";
 import { canCombineLines, combinedPerCycleCost } from "@/lib/procurement/amc-lines";
 import { cycleFromUnit } from "@/lib/procurement/amc-billing";
 
@@ -343,6 +345,9 @@ export async function POST(request: NextRequest) {
       if (parentPrError || !parentPr) {
         return NextResponse.json({ error: "Purchase request not found" }, { status: 404 });
       }
+      if (await isPaidEarlierRequest(supabase, parsed.data.pr_id)) {
+        return NextResponse.json({ error: "This is a record of a past payment, so there is nothing to order" }, { status: 422 });
+      }
       fromAmcRequest = parentPr.department === "amc" || parentPr.expenditure_type === "amc";
       // Mirror of the goods-PO guard: a service PO that points at a request must
       // come from an AMC request, and one that is actually ready to order.
@@ -450,6 +455,11 @@ export async function POST(request: NextRequest) {
           amcStatus = "active";
         }
       }
+    }
+
+    if (parsed.data.pr_id) {
+      const accountProblem = await requestAccountVendorProblem(supabase, parsed.data.pr_id, parsed.data.vendor_id);
+      if (accountProblem) return NextResponse.json({ error: accountProblem }, { status: 422 });
     }
 
     const { data: po, error: poError } = await supabase
@@ -589,6 +599,9 @@ export async function POST(request: NextRequest) {
   if (prFetchError || !pr) {
     return NextResponse.json({ error: "Purchase request not found" }, { status: 404 });
   }
+  if (await isPaidEarlierRequest(supabase, pr.id)) {
+    return NextResponse.json({ error: "This is a record of a past payment, so there is nothing to order" }, { status: 422 });
+  }
 
   // A goods PO has no billing cycles, service reports or one-invoice-per-cycle
   // rule, so an AMC ordered this way ends up with no way to log service
@@ -609,6 +622,8 @@ export async function POST(request: NextRequest) {
       error: `${goodsVendor.name} is a service provider — order from them through a service PO, not a goods PO.`,
     }, { status: 422 });
   }
+  const accountProblem = await requestAccountVendorProblem(supabase, pr.id, parsed.data.vendor_id);
+  if (accountProblem) return NextResponse.json({ error: accountProblem }, { status: 422 });
   if (!["approved", "partially_ordered"].includes(pr.status)) {
     return NextResponse.json({
       error: "A Purchase Order can only be created from an approved or partially ordered Purchase Request"

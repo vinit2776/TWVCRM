@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import type { CreateCaseInput } from "@/lib/validations";
+import type { CreateCaseInput, CasePersonInput } from "@/lib/validations";
+import { saveCasePeople } from "@/lib/save-case-people";
 import { caseDisplayName } from "@/lib/case-workflow";
 
 export default function EditCasePage({
@@ -23,11 +24,11 @@ export default function EditCasePage({
   const { data: caseData, loading } = useCase(id);
 
   // Set when saving would invalidate a signed agreement: the person must accept first.
-  const [resetPrompt, setResetPrompt] = useState<{ data: CreateCaseInput } | null>(null);
+  const [resetPrompt, setResetPrompt] = useState<{ data: CreateCaseInput; people?: CasePersonInput[] } | null>(null);
   const [resetReason, setResetReason] = useState("");
   const [resetting, setResetting] = useState(false);
 
-  const save = async (data: CreateCaseInput, reset?: { reason: string }) => {
+  const save = async (data: CreateCaseInput, people?: CasePersonInput[], reset?: { reason: string }) => {
     const res = await fetch(`/api/cases/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -37,7 +38,7 @@ export default function EditCasePage({
     if (res.status === 409) {
       const err = await res.json().catch(() => ({}));
       if (err.code === "AGREEMENT_RESET_REQUIRED") {
-        setResetPrompt({ data });
+        setResetPrompt({ data, people });
         throw new Error("Confirmation needed");
       }
     }
@@ -47,6 +48,7 @@ export default function EditCasePage({
       throw new Error(err.error || "Failed to update case");
     }
 
+    await saveCasePeople(id, people);
     const body = await res.json().catch(() => ({}));
     if (body.warning) toast.warning(body.warning);
     else if (reset) toast.success("Case updated. The agreement was reset: regenerate it, then get it signed again.");
@@ -56,13 +58,13 @@ export default function EditCasePage({
     router.push(body.regenerate_tab ? `/cases/${id}?tab=${body.regenerate_tab}` : `/cases/${id}`);
   };
 
-  const handleSubmit = (data: CreateCaseInput) => save(data);
+  const handleSubmit = (data: CreateCaseInput, people?: CasePersonInput[]) => save(data, people);
 
   const acceptReset = async () => {
     if (!resetPrompt) return;
     setResetting(true);
     try {
-      await save(resetPrompt.data, { reason: resetReason.trim() });
+      await save(resetPrompt.data, resetPrompt.people, { reason: resetReason.trim() });
       setResetPrompt(null);
     } catch {
       // error already shown by save

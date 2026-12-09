@@ -35,6 +35,71 @@ export async function loadAccountContext(
   return { billing_account: account, account_rule: rule };
 }
 
+/** Returns the saved account with this number for the vendor, adding it when there is none. */
+export async function ensureBillingAccount(
+  admin: SupabaseClient,
+  input: { vendorId: string; userId: string; account_number: string; label: string },
+): Promise<string | null> {
+  const { vendorId, userId, label } = input;
+  const key = normaliseAccountNumber(input.account_number);
+  const { data: created, error } = await admin
+    .from("vendor_billing_accounts")
+    .insert({ vendor_id: vendorId, account_number: input.account_number, account_key: key, label, created_by: userId })
+    .select("id")
+    .single();
+  if (created) {
+    await logAudit(admin, {
+      entityType: "vendor_billing_account",
+      entityId: created.id,
+      action: "create",
+      performedBy: userId,
+      changes: { vendor_id: { old: null, new: vendorId }, label: { old: null, new: label } },
+    });
+    return created.id;
+  }
+  if (error?.code === "23505") {
+    const { data: existing } = await admin
+      .from("vendor_billing_accounts")
+      .select("id")
+      .eq("vendor_id", vendorId)
+      .eq("account_key", key)
+      .single();
+    return existing?.id ?? null;
+  }
+  console.error("[billing-accounts] saving an account failed:", error?.code);
+  return null;
+}
+
+/** The account chosen on the material request behind a purchase order, if any. */
+export async function loadRequestAccount(
+  supabase: SupabaseClient,
+  poId: string,
+): Promise<VendorBillingAccount | null> {
+  // "*" so this keeps working before the column exists.
+  const { data: po } = await supabase.from("purchase_orders").select("pr_id").eq("id", poId).maybeSingle();
+  if (!po?.pr_id) return null;
+  const { data: pr } = await supabase.from("purchase_requests").select("*").eq("id", po.pr_id).maybeSingle();
+  return pr?.billing_account_id ? loadAccount(supabase, pr.billing_account_id) : null;
+}
+
+export async function loadAccount(supabase: SupabaseClient, accountId: string): Promise<VendorBillingAccount | null> {
+  const { data } = await supabase.from("vendor_billing_accounts").select(ACCOUNT_COLUMNS).eq("id", accountId).maybeSingle();
+  return data ?? null;
+}
+
+/** An order for a request that names an account must go to that account's vendor. */
+export async function requestAccountVendorProblem(
+  supabase: SupabaseClient,
+  prId: string,
+  vendorId: string,
+): Promise<string | null> {
+  const { data: pr } = await supabase.from("purchase_requests").select("*").eq("id", prId).maybeSingle();
+  if (!pr?.billing_account_id) return null;
+  const account = await loadAccount(supabase, pr.billing_account_id);
+  if (!account || account.vendor_id === vendorId) return null;
+  return `This request is for account ${account.account_number} (${account.label}), which belongs to another vendor. Order from that vendor, or change the account on the request.`;
+}
+
 /** Adds the account if it is new (same number reuses the saved one) and ties the bill to it. */
 export async function linkBillToAccount(
   admin: SupabaseClient,
@@ -54,34 +119,8 @@ export async function linkBillToAccount(
   };
 
   if (!accountId && newAccount) {
-    const key = normaliseAccountNumber(newAccount.account_number);
-    const { data: created, error } = await admin
-      .from("vendor_billing_accounts")
-      .insert({ vendor_id: vendorId, account_number: newAccount.account_number, account_key: key, label: newAccount.label, created_by: userId })
-      .select("id")
-      .single();
-    if (created) {
-      accountId = created.id;
-      await logAudit(admin, {
-        entityType: "vendor_billing_account",
-        entityId: created.id,
-        action: "create",
-        performedBy: userId,
-        changes: { vendor_id: { old: null, new: vendorId }, label: { old: null, new: newAccount.label } },
-      });
-    } else if (error?.code === "23505") {
-      const { data: existing } = await admin
-        .from("vendor_billing_accounts")
-        .select("id")
-        .eq("vendor_id", vendorId)
-        .eq("account_key", key)
-        .single();
-      accountId = existing?.id ?? null;
-    }
-    if (!accountId) {
-      console.error("[billing-accounts] saving an account failed:", error?.code);
-      return failed;
-    }
+    accountId = await ensureBillingAccount(admin, { vendorId, userId, ...newAccount });
+    if (!accountId) return failed;
   }
   if (!accountId) return { accountId: null };
 

@@ -20,13 +20,13 @@ describe("account matching", () => {
 });
 
 describe("pickRule", () => {
-  it("stops using the vendor-wide rule once the vendor has accounts", () => {
-    expect(pickRule([rule(null)], { vendorHasAccounts: true, accountId: null })).toBeNull();
-    expect(pickRule([rule(null)], { vendorHasAccounts: true, accountId: "a1" })).toBeNull();
-    expect(pickRule([rule(null)], { vendorHasAccounts: false, accountId: null })).not.toBeNull();
+  it("never uses a vendor-wide rule", () => {
+    expect(pickRule([rule(null)], null)).toBeNull();
+    expect(pickRule([rule(null)], "a1")).toBeNull();
+    expect(pickRule([rule("a1")], "a1")).not.toBeNull();
   });
   it("ignores paused rules", () => {
-    expect(pickRule([{ ...rule("a1"), status: "paused" }], { vendorHasAccounts: true, accountId: "a1" })).toBeNull();
+    expect(pickRule([{ ...rule("a1"), status: "paused" }], "a1")).toBeNull();
   });
 });
 
@@ -45,6 +45,9 @@ describe("previewVerdict", () => {
     expect(previewVerdict({ ...base, accountId: null, invoiceNumbers: [] }).kind).toBe("manual");
     expect(previewVerdict({ ...base, accountId: null, addingAccount: true, invoiceNumbers: [] }).kind).toBe("manual");
     expect(previewVerdict({ ...base, accountId: "a1", invoiceNumbers: ["9845012345"], amount: 1400 }).kind).toBe("manual");
+  });
+  it("holds the bill when the vendor's rule has no account number yet", () => {
+    expect(previewVerdict({ ...base, accounts: [], rules: [rule(null)], accountId: null, invoiceNumbers: [] }).kind).toBe("manual");
   });
   it("says nothing for a vendor with no accounts and no rule", () => {
     expect(previewVerdict({ ...base, accounts: [], rules: [], accountId: null, invoiceNumbers: [] }).kind).toBe("none");

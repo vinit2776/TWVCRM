@@ -364,7 +364,7 @@ export async function PATCH(
             amountPaid >= newTotal ? "paid" :
             amountPaid > 0 ? "partially_paid" :
             "unpaid";
-          await supabase
+          await createAdminClient()
             .from("vendor_bills")
             .update({ total_amount: newTotal, payment_status: newPaymentStatus })
             .eq("id", bill.id);

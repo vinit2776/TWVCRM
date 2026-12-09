@@ -1,3 +1,4 @@
+import { caseBillingOf } from "@/lib/case-billing";
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -167,7 +168,7 @@ async function handler(request: Request) {
       status: c.status,
       end_date: c.end_date,
       renewal_notices_enabled: c.renewal_notices_enabled,
-      postpaid: !!c.aggregator_id && c.aggregator?.billing_method === "postpaid",
+      postpaid: caseBillingOf(c).postpaid,
       renewal_reminder_count: c.renewal_reminder_count ?? 0,
       renewal_last_reminder_at: c.renewal_last_reminder_at,
       renewal_grace_ends_at: c.renewal_grace_ends_at,

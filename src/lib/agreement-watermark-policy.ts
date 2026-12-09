@@ -11,10 +11,13 @@
  * Deliberately computed, never stored: nobody can tick their way out of a lock,
  * and the answer changes on its own the moment an invoice is settled.
  */
+import { caseBillingOf } from "@/lib/case-billing";
 export type BillingRoute = "prepaid" | "postpaid" | "direct";
 
 export interface WatermarkPolicyCase {
   aggregator_id?: string | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   aggregator?: { name?: string | null; billing_method?: string | null } | null;
 }
 
@@ -33,7 +36,7 @@ export interface WatermarkPolicy {
 
 export function billingRouteOf(c: WatermarkPolicyCase): BillingRoute {
   if (!c.aggregator_id) return "direct";
-  return c.aggregator?.billing_method === "postpaid" ? "postpaid" : "prepaid";
+  return caseBillingOf(c).postpaid ? "postpaid" : "prepaid";
 }
 
 export function watermarkPolicy(args: {
