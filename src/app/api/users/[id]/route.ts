@@ -40,11 +40,11 @@ export async function PATCH(
   // Check if current user is admin
   const { data: currentUser } = await supabase
     .from("users")
-    .select("role")
+    .select("role, is_active")
     .eq("auth_id", user.id)
     .single();
 
-  if (!currentUser || currentUser.role !== "admin") {
+  if (!currentUser || currentUser.role !== "admin" || !currentUser.is_active) {
     return NextResponse.json({ error: "Only admins can update user roles" }, { status: 403 });
   }
 
