@@ -10,9 +10,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ClaimForm } from "@/components/facility/task-spend-claim";
+import { PettyForm } from "@/components/facility/task-spend-petty";
 import { PaidDetails, RecordPaidForm, type PaidOptions, type PaidRecord } from "@/components/facility/task-spend-paid";
 import { PROCUREMENT_DEPARTMENT_LABELS } from "@/lib/constants";
-import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendBill, type SpendState } from "@/lib/task-spend";
+import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendBill, type SpendPettyEntry, type SpendState } from "@/lib/task-spend";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 
 export const SPEND_TONE_CLASSES: Record<SpendState["tone"], string> = {
@@ -40,6 +41,9 @@ interface SpendRequestView extends PaidRecord {
   spend_after_work: boolean;
   po_numbers?: string[];
   bills?: SpendBill[];
+  petty?: SpendPettyEntry[];
+  can_pay_petty?: boolean;
+  petty_remaining?: number;
   state: SpendState;
   decision_block: string | null;
   can_change: boolean;
@@ -169,6 +173,7 @@ export function TaskSpendCard({
           <li>The approver decides whether a purchase order is needed.</li>
           <li>Closing the ticket does not wait for any of this. Whoever a spend is waiting on gets a reminder when it sits too long; managers, accounts and admins see every stuck spend, and monthly totals by centre, under Facility → Task Spend.</li>
           <li>Money already paid and approved verbally goes under “Already paid”. The person named confirms it.</li>
+          <li>Paying an approved spend from your petty cash? Press “Pay from petty cash” and log it with the bill. It goes through normal petty cash approval, and this task shows the step it is at.</li>
           <li>Paid an approved spend from your own pocket? Press “I paid this from my own pocket”, attach the bill, and claim up to the approved amount. It shows in Finance → Acc Payables → Staff claims, where accounts check the bill and repay you. They can send it back with a reason, and you can withdraw it until it is repaid.</li>
         </ol>
       </details>
@@ -203,6 +208,7 @@ function SpendItem({
   // "Entered by / confirmed by" describes a past payment; a claim was approved the normal way first.
   const pastRecord = paidEarlier && !isClaim;
   const [claiming, setClaiming] = useState(false);
+  const [payingPetty, setPayingPetty] = useState(false);
   // A past payment is dated to the day paid; "waiting since" means since it was entered.
   const since = paidEarlier ? r.spend_recorded_at : r.status === "submitted" ? r.created_at : r.approved_at;
 
@@ -286,13 +292,46 @@ function SpendItem({
         </ol>
       )}
       {paidEarlier && <PaidDetails record={r} issueId={issueId} onChanged={onChanged} />}
+      {!paidEarlier && r.status === "approved" && (r.petty?.length ?? 0) > 0 && (
+        <ul className="text-xs space-y-0.5">
+          {r.petty!.map((e) => {
+            const closed = e.status === "rejected";
+            return (
+              <li key={e.id}>
+                Petty cash <Link href="/petty-cash" className="font-mono underline">{e.entry_number}</Link> · {formatCurrency(e.amount)} ·{" "}
+                {e.withdrawn_at ? "withdrawn" : e.status === "approved" ? "approved, paid from petty cash" : e.status === "pending_admin" ? "waiting for second approval" : e.status === "rejected" ? "rejected" : "waiting for your manager"}
+                {closed && !e.withdrawn_at && e.rejection_note ? (
+                  <span className="text-red-700"> — {e.rejection_note}. <Link href="/petty-cash" className="underline">Fix and resubmit in Petty Cash → My Expenses</Link></span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {r.can_withdraw_claim && !claiming && (
         <Button size="sm" variant="ghost" disabled={busy}
           onClick={() => send(`/api/facility/issues/${issueId}/spend/paid`, { action: "withdraw_claim", pr_id: r.id }, "Claim withdrawn")}>
           Withdraw this claim (entered by mistake)
         </Button>
       )}
-      {r.can_claim && (
+      {r.can_pay_petty && !claiming && (
+        payingPetty ? (
+          <PettyForm
+            prId={r.id}
+            prNumber={r.pr_number}
+            remaining={Number(r.petty_remaining ?? r.total_estimated_amount)}
+            defaultDescription={title}
+            onClose={() => setPayingPetty(false)}
+            onSaved={async () => { setPayingPetty(false); await onChanged(); }}
+          />
+        ) : (
+          <div className="space-y-1">
+            <Button size="sm" variant="outline" onClick={() => setPayingPetty(true)}>Pay from petty cash</Button>
+            <p className="text-xs text-muted-foreground">Log it in your petty cash with the bill; your manager approves it there.</p>
+          </div>
+        )
+      )}
+      {r.can_claim && !payingPetty && (
         claiming ? (
           <ClaimForm
             issueId={issueId}
@@ -321,7 +360,7 @@ function SpendItem({
           ))}
         </ul>
       )}
-      {!paidEarlier && r.status === "approved" && r.spend_po_required === false && data.can_add_bill && state.bucket !== "paid" && (
+      {!paidEarlier && r.status === "approved" && r.spend_po_required === false && data.can_add_bill && state.bucket !== "paid" && !(r.petty ?? []).some((e) => e.status !== "rejected" && !e.withdrawn_at) && (
         <Button size="sm" asChild>
           <Link href={`/procurement/bills/new?spend=${r.id}`}>{(r.bills?.length ?? 0) > 0 ? "Add another vendor bill" : "Add vendor bill"}</Link>
         </Button>

@@ -132,3 +132,15 @@ Rollback: revert the code; drop the column with the SQL in the migration header.
 - No migration. Reminder timings are the suggested ones in section 5; change `STAGE_AFTER_DAYS` to adjust.
 
 Rollback: revert the code (no schema change).
+
+## 13. Petty cash link as built
+
+- `00807_petty_cash_entry_task_spend.sql`: `petty_cash_entries.task_spend_pr_id`, set only when an expense pays an approved task spend with no PO.
+- On the task: **Pay from petty cash** (anyone working on it, on an approved no-PO spend) logs the expense in the person's own petty cash book with the bill; the expense is tagged with the spend. Several expenses are allowed but together may not pass the approved amount (the server refuses more, the form says how much is left).
+- The expense keeps its **normal petty cash approval** (manager, then Accounts/admin from the second-approval amount). The approver sees "Pays a task spend that was already approved ... fits / exceeds" beside the expense. Petty cash balances and rules are untouched.
+- The task shows where it is: petty cash expense awaiting approval (manager, or second approval) → paid from petty cash; a rejected expense shows its reason with a link to fix and resubmit. A resubmit cannot raise the amount past the approval.
+- A spend is paid one way only: a vendor bill, a staff claim and a petty cash expense each refuse once another is live (rejected or withdrawn expenses do not count).
+- The daily reminder job also nudges the petty cash approver after 1 day.
+- Not done: paying more than one way for the same spend (e.g. part bill, part petty cash).
+
+Rollback: revert the code; drop the column with the SQL in the migration header.
