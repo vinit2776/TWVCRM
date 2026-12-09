@@ -43,6 +43,8 @@ const createBillSchema = z.object({
   invoice_check: invoiceCheckRecordSchema.nullish(),
   service_report_id: z.string().uuid().nullish(),
   replaces_bill_id: z.string().uuid().nullish(),
+  // An approved task spend with no PO that this bill pays.
+  task_spend_pr_id: z.string().uuid().nullish(),
   // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
   // an amount or date that looks off) even though later cycles on an
   // approved AMC contract would otherwise auto-approve.
@@ -223,6 +225,24 @@ export async function POST(request: NextRequest) {
   if (parsed.data.po_id) {
     const lockedChain = await chainLockedResponse(supabase, { poId: parsed.data.po_id });
     if (lockedChain) return lockedChain;
+  }
+
+  // A bill for a task spend: the request must be approved with no PO, and not a past payment.
+  if (parsed.data.task_spend_pr_id) {
+    if (parsed.data.po_id) {
+      return NextResponse.json({ error: "A bill against a purchase order is linked through the order, not the task spend" }, { status: 400 });
+    }
+    const { data: spendPr } = await supabase
+      .from("purchase_requests")
+      .select("*")
+      .eq("id", parsed.data.task_spend_pr_id)
+      .maybeSingle();
+    if (!spendPr || !spendPr.facility_issue_id) {
+      return NextResponse.json({ error: "That is not a task spend" }, { status: 400 });
+    }
+    if (spendPr.status !== "approved" || spendPr.spend_po_required !== false || spendPr.spend_paid_on) {
+      return NextResponse.json({ error: "Only an approved task spend with no purchase order can take a bill directly" }, { status: 400 });
+    }
   }
 
   // ── PO validation ──────────────────────────────────────────────────────────
@@ -532,6 +552,7 @@ export async function POST(request: NextRequest) {
       invoice_check: parsed.data.invoice_check ?? null,
       service_report_id: parsed.data.service_report_id ?? null,
       replaces_bill_id: parsed.data.replaces_bill_id ?? null,
+      task_spend_pr_id: parsed.data.task_spend_pr_id ?? null,
       amount_paid: 0,
       payment_status: "unpaid",
       created_by: dbUser.id,
