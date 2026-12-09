@@ -167,9 +167,14 @@ export function ApprovalVerdict({ verdict }: { verdict: Verdict }) {
       }`}
     >
       <Icon className="h-4 w-4 flex-shrink-0 mt-0.5" />
-      <p>
-        <span className="font-medium">{auto ? "Expected to be auto-approved." : "Goes for approval."}</span> {verdict.message}
-      </p>
+      <div className="space-y-0.5">
+        <p>
+          <span className="font-medium">{auto ? "Expected to be auto-approved." : "Goes for approval."}</span> {verdict.message}
+        </p>
+        <p className="text-xs opacity-90">
+          {auto ? "It goes straight to Accounts for payment." : "An admin approves it first, then it goes to Accounts."}
+        </p>
+      </div>
     </div>
   );
 }
