@@ -5,6 +5,7 @@ import { COMPANY_BANK_DETAILS, RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/
 import { messaging } from "@/lib/whatsapp";
 import { logEmailActivity, logWhatsAppActivity } from "@/lib/audit";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { maskPhone } from "@/lib/utils";
 
 export const maxDuration = 30;
 
@@ -294,8 +295,8 @@ export async function POST(
             ? `Booking confirmation & deposit link sent`
             : `Booking confirmation sent`,
           description: hasDeposit && depositLinkUrl
-            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${customerPhone}. Payment link: ${depositLinkUrl}`
-            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${customerPhone}.`,
+            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${depositLinkUrl}`
+            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${maskPhone(customerPhone)}.`,
           createdBy: dbUser.id,
         });
       }
