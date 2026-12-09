@@ -423,7 +423,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("special_clauses")
-          .select("id, contract_id, case_id, submitted_at, contracts(contract_number), cases(case_number)")
+          .select("id, contract_id, case_id, submitted_at, contracts!special_clauses_contract_id_fkey(contract_number), cases!special_clauses_case_id_fkey(case_number)")
           .eq("status", "pending_approval")
           .order("submitted_at", { ascending: true })
           .limit(100),
