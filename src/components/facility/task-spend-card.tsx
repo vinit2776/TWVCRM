@@ -167,7 +167,7 @@ export function TaskSpendCard({
           <li>Add spend when the work needs money, before or after it is done.</li>
           <li>It becomes a material request. A manager approves up to {formatCurrency(data.threshold)}, an admin above that. Nobody approves their own.</li>
           <li>The approver decides whether a purchase order is needed.</li>
-          <li>Closing the ticket does not wait for any of this.</li>
+          <li>Closing the ticket does not wait for any of this. Whoever a spend is waiting on gets a reminder when it sits too long; managers, accounts and admins see every stuck spend, and monthly totals by centre, under Facility → Task Spend.</li>
           <li>Money already paid and approved verbally goes under “Already paid”. The person named confirms it.</li>
           <li>Paid an approved spend from your own pocket? Press “I paid this from my own pocket”, attach the bill, and claim up to the approved amount. It shows in Finance → Acc Payables → Staff claims, where accounts check the bill and repay you. They can send it back with a reason, and you can withdraw it until it is repaid.</li>
         </ol>

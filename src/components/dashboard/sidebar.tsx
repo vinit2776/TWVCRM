@@ -231,6 +231,7 @@ const navSections: NavSection[] = [
       { href: "/procurement/amc",        label: "AMC Contracts",       icon: Wrench,        roles: ["coordinator", "admin", "manager", "office_admin", "viewer"] },
       { href: "/facility/issues",        label: "Tasks / Work Orders", icon: ClipboardList, roles: null },
       { href: "/facility/my-issues",     label: "My Tasks",            icon: Ticket,        roles: null },
+      { href: "/facility/spend",         label: "Task Spend",          icon: ClipboardList, roles: ["admin", "manager", "accounts", "office_admin"] },
       { href: "/facility/assets",        label: "Assets",              icon: Server,        roles: ["coordinator", "admin", "manager", "it_manager", "it_technician", "fms", "viewer", "floor_manager", "office_admin"] },
       { href: "/facility/team-kpi",      label: "Team KPI",            icon: TrendingUp,    roles: ["coordinator", "admin", "manager", "it_manager", "fms", "viewer"] },
       { href: "/facility/settings",      label: "Facility Settings",   icon: Settings,      roles: ["admin", "it_manager", "it_team"] },
