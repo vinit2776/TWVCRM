@@ -279,7 +279,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     if (row.status !== "approved" || row.spend_paid_by !== "staff" || row.spend_repaid_on) {
       return NextResponse.json({ error: "Nothing is waiting to be repaid here" }, { status: 422 });
     }
-    if (input.repaid_on > todayIst() || input.repaid_on < row.spend_paid_on) {
+    if (input.repaid_on > todayIst() || input.repaid_on < (row.spend_paid_on ?? "")) {
       return NextResponse.json({ error: "The repayment date must be between the payment date and today" }, { status: 400 });
     }
     update = {
