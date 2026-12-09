@@ -25,7 +25,7 @@ export interface CreateVendorBillInput extends Partial<ToleranceFacts> {
   po_id?: string | null;
   service_report_id?: string | null;
   replaces_bill_id?: string | null;
-  /** Approved task spend with no PO this bill pays (migration 00798). Only passed when set. */
+  /** Approved task spend with no PO this bill pays (migration 00799). Only passed when set. */
   task_spend_pr_id?: string | null;
   electricity_bill_id?: string | null;
   // Electricity-provider bills only (migration 00587). Never passed for any other bill, so ordinary

@@ -105,7 +105,7 @@ Rollback: revert the code; the columns can stay, or drop them with the SQL in th
 
 ## 10. Stage 2 as built (payment status, no-PO bills)
 
-- `00798_vendor_bill_task_spend.sql`: `vendor_bills.task_spend_pr_id`, set only when an approved spend with no PO is billed directly (`/procurement/bills/new?spend=<request id>`, prefilled; admin, manager, office admin).
+- `00799_vendor_bill_task_spend.sql`: `vendor_bills.task_spend_pr_id`, set only when an approved spend with no PO is billed directly (`/procurement/bills/new?spend=<request id>`, prefilled; admin, manager, office admin).
 - A spend's bills are found through its PO, or through that column. The Spend card lists them and says: bill to add (office admin) → bill awaiting approval (admin) → approved, to be paid (accounts) → paid. Rejected or withdrawn bills are ignored.
 - A no-PO task spend no longer counts as "approved, not ordered" on the procurement dashboard and no longer shows the order checklist on its material request.
 - Not done: petty cash entries are not linked yet (pay from petty cash and quote the request number); the daily digest still omits task spends.

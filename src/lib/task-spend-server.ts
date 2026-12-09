@@ -68,7 +68,7 @@ export async function loadSpendRows(
       poIds.length
         ? client.from("vendor_bills").select(billCols).in("po_id", poIds).not("approval_status", "in", DEAD_BILL_STATUSES_FILTER)
         : Promise.resolve({ data: [] as unknown[], error: null }),
-      // Fails harmlessly before migration 00798: the spend then simply has no direct bills.
+      // Fails harmlessly before migration 00799: the spend then simply has no direct bills.
       client.from("vendor_bills").select(billCols).in("task_spend_pr_id", rows.map((r) => r.id)).not("approval_status", "in", DEAD_BILL_STATUSES_FILTER),
     ]);
     type BillRow = SpendBill & { po_id: string | null; task_spend_pr_id?: string | null };
