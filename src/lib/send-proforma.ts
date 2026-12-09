@@ -10,6 +10,9 @@
  * No HTTP self-calls needed from the generator.
  */
 
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
+import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
+import { caseDueDays, dueDateAfter } from "@/lib/case-due-days";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { generateGstInvoicePDF, type GstInvoiceData } from "@/lib/gst-invoice-generator";
@@ -25,7 +28,7 @@ import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from "@/lib/billing-pdf-utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 
 /** Per-call timeout (ms) for outbound HTTP and the Resend SDK send. A single
  *  slow/hung Razorpay or email call must not stall the whole batch loop. */
@@ -100,7 +103,7 @@ export async function dispatchProforma(
         lead:leads!proposals_lead_id_fkey(id, first_name, last_name, company, email, phone, state, gst_number, mobile, billing_emails)
       ),
       case:cases!billing_statements_case_id_fkey(
-        id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number, tenure_months,
+        ${BILLING_PROFILE_EMBED}, id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number, tenure_months,
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number),
@@ -132,38 +135,9 @@ export async function dispatchProforma(
     return { success: false, proformaRef: "", totalAmount: 0, razorpayLinkUrl: null, emailedTo: null, emailSkipped: true, noContact: false, error: "No contract, proposal, case, or aggregator linked to this statement" };
   }
 
-  /** Synthesizes the same lead shape (id/company/email/phone/mobile/gst_number)
-   *  used elsewhere in this function from a Virtual Office case or aggregator —
-   *  mirrors leadFromVoSource in upload-gst-invoice/route.ts. */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function leadFromVoSource(): any {
-    if (voCase) {
-      const billToAggregator = voCase.bill_to === "aggregator" ? voCase.aggregator : null;
-      if (billToAggregator) {
-        return {
-          id: billToAggregator.id, first_name: null, last_name: null, company: billToAggregator.name,
-          email: billToAggregator.primary_email, phone: null, mobile: billToAggregator.primary_phone,
-          state: null, gst_number: billToAggregator.gst_number, billing_emails: null,
-        };
-      }
-      return {
-        id: voCase.id, first_name: null, last_name: null, company: voCase.client_company_name || voCase.client_name,
-        email: voCase.client_email, phone: null, mobile: voCase.client_phone,
-        state: null, gst_number: voCase.client_gst_number, billing_emails: null,
-      };
-    }
-    if (voAggregator) {
-      return {
-        id: voAggregator.id, first_name: null, last_name: null, company: voAggregator.name,
-        email: voAggregator.primary_email, phone: null, mobile: voAggregator.primary_phone,
-        state: null, gst_number: voAggregator.gst_number, billing_emails: null,
-      };
-    }
-    return null;
-  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const lead = (contract?.lead ?? proposal?.lead ?? leadFromVoSource()) as any;
+  const lead = (contract?.lead ?? proposal?.lead ?? voRecipient({ case: voCase, aggregator: voAggregator })) as any;
   // Reference label printed on the PDF / in emails wherever a contract number
   // would normally go — falls back to the proposal number for a PI that hasn't
   // converted into a contract yet, or the case/aggregator identifier for
@@ -341,9 +315,7 @@ export async function dispatchProforma(
 
   // Customer-facing proof attached at bill-customer time — appended as extra
   // pages after the PDF is generated below (see mergeSupportingDocuments).
-  const supportingDocs = (statement.statement_type as string) === "reimbursement"
-    ? await fetchSupportingDocuments(adminSupabase, statement.id as string)
-    : [];
+  const { docs: supportingDocs, strict: strictDocs } = await invoiceAttachments(adminSupabase, statement as unknown as { id: string; statement_type: string | null; case_id: string | null });
 
   const invoiceData: GstInvoiceData = {
     annexure: annexureFromSections(statement.line_items),
@@ -367,6 +339,7 @@ export async function dispatchProforma(
     periodEnd: statement.period_end as string,
     dueDate: (statement.due_date as string | null) || undefined,
     contractNumber: partyRef,
+    refLabel: voCase ? "Case" : undefined,
     poNumber: statement.po_number as string | null,
     lineItems,
     subtotal,
@@ -385,7 +358,7 @@ export async function dispatchProforma(
   const doc = generateGstInvoicePDF(invoiceData);
   let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
-    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs);
+    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
 
   // Upload PDF to storage
@@ -435,7 +408,7 @@ export async function dispatchProforma(
         <p style="color:#333;font-size:14px;">${introSentence}</p>
         <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
           <tr><td style="padding:6px 0;color:#666;">Proforma Ref</td><td style="padding:6px 0;font-weight:600;">${proformaRef}</td></tr>
-          <tr><td style="padding:6px 0;color:#666;">${contract ? "Contract" : "Proposal Ref"}</td><td style="padding:6px 0;">${partyRef}</td></tr>
+          <tr><td style="padding:6px 0;color:#666;">${contract ? "Contract" : voCase ? "Case" : "Proposal Ref"}</td><td style="padding:6px 0;">${partyRef}</td></tr>
           <tr><td style="padding:6px 0;color:#666;">Period</td><td style="padding:6px 0;">${periodLabel}</td></tr>
           ${dueDateStr ? `<tr><td style="padding:6px 0;color:#666;">Payment Due By</td><td style="padding:6px 0;font-weight:600;color:#b45309;">${dueDateStr}</td></tr>` : ""}
           <tr><td style="padding:6px 0;color:#666;">Amount Due</td><td style="padding:6px 0;font-weight:600;color:#015E65;font-size:16px;">Rs. ${Math.round(totalAmount).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td></tr>
@@ -527,12 +500,19 @@ export async function dispatchProforma(
     buyer_gstin: lead?.gst_number || null,
   };
   if (delivered) updatePayload.proforma_sent_at = now;
-  if (delivered) updatePayload.due_date = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // A case invoice follows the days agreed in its billing profile, if it has one.
+  if (delivered) {
+    const caseRef = statement.case as unknown as { id?: string } | null;
+    updatePayload.due_date = dueDateAfter((await caseDueDays(adminSupabase, caseRef?.id)) ?? 7);
+  }
   if (delivered && dispatchedBy) updatePayload.proforma_sent_by = dispatchedBy;
   if (razorpayLinkId) updatePayload.razorpay_payment_link_id = razorpayLinkId;
   if (razorpayLinkUrl) updatePayload.razorpay_payment_link_url = razorpayLinkUrl;
 
   await adminSupabase.from("billing_statements").update(updatePayload).eq("id", statementId);
+  // For a case invoice, reaching the customer can be the last thing awaited.
+  const sentCaseId = (statement.case as unknown as { id?: string } | null)?.id;
+  if (delivered && sentCaseId) await activateCaseIfReady(adminSupabase, sentCaseId, "invoice_sent");
 
   if (dispatchedBy) {
     logAudit(adminSupabase, {
@@ -799,9 +779,7 @@ export async function dispatchGstDirect(
 
   // Customer-facing proof attached at bill-customer time — appended as extra
   // pages after the PDF is generated below (see mergeSupportingDocuments).
-  const supportingDocs = (statement.statement_type as string) === "reimbursement"
-    ? await fetchSupportingDocuments(adminSupabase, statement.id as string)
-    : [];
+  const { docs: supportingDocs, strict: strictDocs } = await invoiceAttachments(adminSupabase, statement as unknown as { id: string; statement_type: string | null; case_id: string | null });
 
   const invoiceData: GstInvoiceData = {
     annexure: annexureFromSections(statement.line_items),
@@ -835,7 +813,7 @@ export async function dispatchGstDirect(
   const doc = generateGstInvoicePDF(invoiceData);
   let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
-    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs);
+    pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
 
   const storagePath = `gst-invoices/${invoiceNumber.replace(/\//g, "-")}.pdf`;

@@ -706,6 +706,13 @@ export default function AccountsReceivablePage() {
         body: JSON.stringify({}),
       });
       const json = await res.json();
+      if (res.status === 409 && "voParty" in json) {
+        toast.error(json.error, {
+          duration: 10000,
+          action: { label: "Open reminders", onClick: () => { window.location.href = `/aggregators/reminders${json.voParty ? `?party=${encodeURIComponent(json.voParty)}` : ""}`; } },
+        });
+        return;
+      }
       if (!res.ok) throw new Error(json.error || "Failed");
       // The two routes answer in different shapes.
       const sent = json.data ?? json;

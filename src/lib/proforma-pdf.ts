@@ -1,10 +1,11 @@
+import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateGstInvoicePDF, type GstInvoiceData } from "@/lib/gst-invoice-generator";
 import { annexureFromSections } from "@/lib/electricity-annexure";
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from "@/lib/billing-pdf-utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import QRCode from "qrcode";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
 
@@ -41,7 +42,7 @@ export async function buildProformaPdf(
         lead:leads!proforma_invoices_lead_id_fkey(id, first_name, last_name, company, email, phone, state, gst_number, pan_number, mobile, street, city, zip_code)
       ),
       case:cases!billing_statements_case_id_fkey(
-        id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number, client_pan_number,
+        ${BILLING_PROFILE_EMBED}, id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number, client_pan_number,
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, pan_number)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, pan_number),
@@ -75,34 +76,9 @@ export async function buildProformaPdf(
     return { ok: false, error: "No contract, proposal, invoice, case, or aggregator linked to this statement", status: 400 };
   }
 
-  /** Synthesizes the same lead shape used below from a Virtual Office case
-   *  or aggregator — mirrors leadFromVoSource in send-proforma.ts. */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function leadFromVoSource(): any {
-    if (voCase) {
-      const billToAggregator = voCase.bill_to === "aggregator" ? voCase.aggregator : null;
-      if (billToAggregator) {
-        return {
-          company: billToAggregator.name, gst_number: billToAggregator.gst_number, pan_number: billToAggregator.pan_number, state: null,
-          street: null, city: null, zip_code: null, first_name: null, last_name: null,
-        };
-      }
-      return {
-        company: voCase.client_company_name || voCase.client_name, gst_number: voCase.client_gst_number, pan_number: voCase.client_pan_number, state: null,
-        street: null, city: null, zip_code: null, first_name: null, last_name: null,
-      };
-    }
-    if (voAggregator) {
-      return {
-        company: voAggregator.name, gst_number: voAggregator.gst_number, pan_number: voAggregator.pan_number, state: null,
-        street: null, city: null, zip_code: null, first_name: null, last_name: null,
-      };
-    }
-    return null;
-  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const lead = (contract?.lead ?? proposal?.lead ?? invoice?.lead ?? leadFromVoSource()) as any;
+  const lead = (contract?.lead ?? proposal?.lead ?? invoice?.lead ?? voRecipient({ case: voCase, aggregator: voAggregator })) as any;
   const partyRef: string = contract?.contract_number ?? proposal?.proposal_number ?? invoice?.invoice_number ?? voCase?.case_number ?? voAggregator?.name ?? "";
 
   // Recalculate totals — derive from the structured line_items sections (the
@@ -189,9 +165,7 @@ export async function buildProformaPdf(
     razorpayExpiry = expiryDate.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
   }
 
-  const supportingDocs = (statement.statement_type as string) === "reimbursement"
-    ? await fetchSupportingDocuments(admin, statement.id as string)
-    : [];
+  const { docs: supportingDocs, strict: strictDocs } = await invoiceAttachments(admin, statement as unknown as { id: string; statement_type: string | null; case_id: string | null });
 
   const proformaRef = statement.statement_number as string;
   const invoiceData: GstInvoiceData = {
@@ -211,6 +185,7 @@ export async function buildProformaPdf(
     periodStart: statement.period_start as string,
     periodEnd: statement.period_end as string,
     contractNumber: partyRef,
+    refLabel: voCase ? "Case" : undefined,
     adhoc: statement.created_via === "adhoc_invoice",
     poNumber: statement.po_number as string | null,
     lineItems,
@@ -231,7 +206,7 @@ export async function buildProformaPdf(
   const doc = generateGstInvoicePDF(invoiceData);
   let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
-    pdfBuffer = await mergeSupportingDocuments(admin, pdfBuffer, supportingDocs);
+    pdfBuffer = await mergeSupportingDocuments(admin, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
   const filename = `Proforma-${proformaRef.replace(/\//g, "-")}.pdf`;
 

@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isHalfSigned } from "@/lib/agreement-signature-state";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 
 const REUPLOAD_ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
 
@@ -76,7 +78,7 @@ export async function POST(
 
   const { data: agreement } = await supabase
     .from("case_agreements")
-    .select("id, agreement_number, signed_document_id, generated_document_id")
+    .select("id, status, agreement_number, signed_document_id, generated_document_id, stamp_reference, company_stamped_at, customer_signed_at, leegality_status")
     .eq("id", agreementId)
     .eq("case_id", caseId)
     .eq("type", "leave_license")
@@ -84,6 +86,22 @@ export async function POST(
 
   if (!agreement) {
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
+  }
+
+  if (isHalfSigned(agreement)) {
+    return NextResponse.json({
+      error: "One side has signed this agreement and it is not yet executed. Add the other signature first.",
+    }, { status: 409 });
+  }
+
+  // Not yet executed: re-papering it is a route to execution, so the payment
+  // rule applies. An already-executed agreement is only flagged (see the GET
+  // route's unpaid_warning) — name/law changes must still be possible.
+  if (agreement.status !== "executed") {
+    const unpaidMessage = await checkVoExecutionPaymentGate(supabase, caseId);
+    if (unpaidMessage) {
+      return NextResponse.json({ error: unpaidMessage }, { status: 403 });
+    }
   }
 
   const currentField = agreement.signed_document_id ? "signed_document_id" : "generated_document_id";

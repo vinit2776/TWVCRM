@@ -1,3 +1,4 @@
+import { BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { NextRequest, NextResponse } from "next/server";
 import { holdReason, isTaskUnissued } from "@/lib/booking-extras";
 import { createClient } from "@/lib/supabase/server";
@@ -128,7 +129,7 @@ export async function GET(req: NextRequest) {
       ),
       case:cases!billing_statements_case_id_fkey(
         id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number,
-        client_address, client_city, client_state, client_pincode,
+        client_address, client_city, client_state, client_pincode, ${BILLING_PROFILE_EMBED},
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
@@ -362,7 +363,7 @@ export async function GET(req: NextRequest) {
       .maybeSingle(),
     noIds ? Promise.resolve({ data: null }) : supabase
       .from("billing_payments")
-      .select("id, billing_statement_id, amount, payment_date, created_at, payment_mode, payment_reference, notes, razorpay_payment_id, recorder:users!billing_payments_recorded_by_fkey(full_name)")
+      .select("id, billing_statement_id, amount, payment_date, created_at, payment_mode, payment_reference, notes, razorpay_payment_id, recorder:users!billing_payments_recorded_by_fkey(full_name), receipt:billing_receipts!billing_payments_receipt_id_fkey(amount)")
       .in("billing_statement_id", statementIds)
       .order("payment_date", { ascending: false }),
     // Only fetched in single-row mode with ?include=timeline.
@@ -438,6 +439,21 @@ export async function GET(req: NextRequest) {
   for (const r of supportingDocsRes.data || []) {
     const sid = (r as { billing_statement_id: string }).billing_statement_id;
     supportingDocsCountByStatement.set(sid, (supportingDocsCountByStatement.get(sid) ?? 0) + 1);
+  }
+
+  // A case invoice's reference documents belong to the case, not the statement.
+  const caseInvoices = filtered
+    .map((s) => ({ id: s.id, type: s.statement_type as string | null, caseId: (s.case as unknown as { id?: string } | null)?.id }))
+    .filter((s): s is { id: string; type: string; caseId: string } => s.type === "vo_case" && !!s.caseId);
+  if (caseInvoices.length > 0) {
+    const { data: caseDocs } = await supabase
+      .from("reimbursement_supporting_documents")
+      .select("case_id")
+      .in("case_id", caseInvoices.map((s) => s.caseId));
+    for (const s of caseInvoices) {
+      const count = (caseDocs ?? []).filter((d) => d.case_id === s.caseId).length;
+      if (count) supportingDocsCountByStatement.set(s.id, count);
+    }
   }
 
   // Open query count per statement — one grouped-in-JS count from a single
@@ -546,6 +562,7 @@ export async function GET(req: NextRequest) {
       payment_reference: (p.payment_reference as string | null) ?? null,
       notes: (p.notes as string | null) ?? null,
       razorpay_payment_id: rzpId,
+      receipt_amount: Number((p as unknown as { receipt: { amount: number } | null }).receipt?.amount ?? 0) || null,
       recorded_by_name: recorder?.full_name ?? null,
       settled: settlement?.settled ?? null,
       settled_at: settlement?.settled_at ?? null,

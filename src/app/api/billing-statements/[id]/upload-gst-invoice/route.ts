@@ -1,3 +1,6 @@
+import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
+import { caseDueDays, dueDateAfter } from "@/lib/case-due-days";
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -6,7 +9,7 @@ import { stampSignatureOnPdf } from "@/lib/uploads/stamp-pdf-signature";
 import { isHandoffV2Enabled, setHandoffState } from "@/lib/tally-handoff-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
-import { fetchSupportingDocuments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import { appendElectricityAnnexure } from "@/lib/electricity-annexure-pdf";
 import { annexureFromSections } from "@/lib/electricity-annexure";
 import { isInvoiceDateOffPeriod } from "@/lib/invoice-date-period";
@@ -154,7 +157,7 @@ export async function POST(
         lead:leads!proforma_invoices_lead_id_fkey(id, gst_number, first_name, last_name, company, email, billing_emails, mobile, phone)
       ),
       case:cases!billing_statements_case_id_fkey(
-        id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number,
+        ${BILLING_PROFILE_EMBED}, id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number,
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
@@ -241,41 +244,10 @@ export async function POST(
     aggregator: { id: string; name: string; primary_email: string | null; primary_phone: string | null; gst_number: string | null } | null;
   };
 
-  /** Synthesizes the same lead-like shape (email/company/name/mobile/gst_number)
-   *  used elsewhere in this route from a VO case or aggregator-consolidated
-   *  statement, so the rest of the function doesn't need a branch per source. */
-  function leadFromVoSource(s: typeof statement) {
-    if (s.case) {
-      const billToAggregator = s.case.bill_to === "aggregator" ? s.case.aggregator : null;
-      if (billToAggregator) {
-        return {
-          id: billToAggregator.id, gst_number: billToAggregator.gst_number,
-          first_name: null, last_name: null, company: billToAggregator.name,
-          email: billToAggregator.primary_email, billing_emails: null,
-          mobile: billToAggregator.primary_phone, phone: null,
-        };
-      }
-      return {
-        id: s.case.id, gst_number: s.case.client_gst_number,
-        first_name: null, last_name: null, company: s.case.client_company_name || s.case.client_name,
-        email: s.case.client_email, billing_emails: null,
-        mobile: s.case.client_phone, phone: null,
-      };
-    }
-    if (s.aggregator) {
-      return {
-        id: s.aggregator.id, gst_number: s.aggregator.gst_number,
-        first_name: null, last_name: null, company: s.aggregator.name,
-        email: s.aggregator.primary_email, billing_emails: null,
-        mobile: s.aggregator.primary_phone, phone: null,
-      };
-    }
-    return null;
-  }
 
   const partyId = statement.contract?.id ?? statement.proposal?.id ?? statement.invoice?.id ?? statement.case?.id ?? statement.aggregator?.id ?? "unknown";
   const partyRef = statement.contract?.contract_number ?? statement.proposal?.proposal_number ?? statement.invoice?.invoice_number ?? statement.case?.case_number ?? statement.aggregator?.name ?? "";
-  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? leadFromVoSource(statement);
+  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? voRecipient(statement);
 
   // ── Replace / duplicate-upload guard ─────────────────────────────────────
   // Exactly one upload per statement is live. A second upload is only legal as
@@ -468,11 +440,17 @@ export async function POST(
     // bills) — append them here so the merged PDF, once stored below, is the
     // one file every downstream view/resend/email route reads from. Merging
     // per-route instead would risk double-appending pages on a resend.
-    if (statement.statement_type === "reimbursement") {
-      const supportingDocs = await fetchSupportingDocuments(adminClient, statement.id);
-      if (supportingDocs.length > 0) {
-        normalized.buffer = await mergeSupportingDocuments(adminClient, Buffer.from(normalized.buffer), supportingDocs);
+    try {
+      const { docs, strict } = await invoiceAttachments(adminClient, {
+        id: statement.id,
+        statement_type: statement.statement_type,
+        case_id: statement.case?.id ?? null,
+      });
+      if (docs.length > 0) {
+        normalized.buffer = await mergeSupportingDocuments(adminClient, Buffer.from(normalized.buffer), docs, { strict });
       }
+    } catch (err) {
+      return badRequest(err instanceof Error ? err.message : "Could not add the attachments to the invoice");
     }
 
     // Electricity re-bills: the customer receives this Tally PDF, not a CRM
@@ -595,6 +573,9 @@ export async function POST(
     );
   }
 
+  // A Leave & License draft that quotes the invoice number now has one to quote.
+  if (statement.case?.id) await refreshAgreementInvoiceRef(adminClient, statement.case.id);
+
   // ── Also mirror the GST invoice number onto the linked ad-hoc invoice ─────
   // (proforma_invoices) so it shows on the lead page. The mirror above only
   // updates the accounting-side statement row — nothing previously kept the
@@ -711,7 +692,6 @@ export async function POST(
     const emailLinkUrl = rzpLinkUrl ?? statement.razorpay_payment_link_url ?? null;
 
     const nowIso = new Date().toISOString();
-    const nowYmd = nowIso.slice(0, 10);
 
     // ── Persist Razorpay link + due date ─────────────────────────────────────
     // Resetting the ladder alongside due_date is load-bearing, not tidiness:
@@ -725,7 +705,8 @@ export async function POST(
       ...(rzpLinkId && rzpLinkUrl
         ? { razorpay_payment_link_id: rzpLinkId, razorpay_payment_link_url: rzpLinkUrl }
         : {}),
-      due_date: nowYmd,
+      // Due today, unless the case's billing profile agreed some days.
+      due_date: dueDateAfter((await caseDueDays(adminSupabase, statement.case?.id)) ?? 0),
       reminder_count: 0,
       last_reminder_sent_at: null,
     }).eq("id", id);

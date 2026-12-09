@@ -7,15 +7,15 @@ import {
   AGING_BUCKETS, buildLedger, chargeDescriptions, soaRange, type SoaLedger, type SoaPaymentInput, type SoaStatementInput,
 } from "@/lib/statement-of-account";
 
-const STATEMENT_COLUMNS =
-  `id, status, statement_number, gst_invoice_number, total_amount, voided_at, proforma_sent_at, emailed_at, finalized_at, created_at, period_start, period_end, statement_type, line_items,
+export const STATEMENT_COLUMNS =
+  `id, status, tally_delivered_at, written_off_at, written_off_amount, statement_number, gst_invoice_number, total_amount, voided_at, proforma_sent_at, emailed_at, finalized_at, created_at, period_start, period_end, statement_type, line_items,
    usage_charges:usage_charges(description, is_waived),
    contract:contracts!billing_statements_contract_id_fkey(contract_number),
    booking:bookings!billing_statements_booking_id_fkey(booking_number),
    proposal:proposals!billing_statements_proposal_id_fkey(proposal_number),
    invoice:proforma_invoices!billing_statements_invoice_id_fkey(invoice_number)`;
 
-interface LeadParty {
+export interface LeadParty {
   name: string;
   address: string | null;
   gstin: string | null;
@@ -24,6 +24,41 @@ interface LeadParty {
 export interface SoaResult {
   ledger: SoaLedger;
   party: LeadParty;
+  /** Heading of the reference column in the outstanding table. */
+  referenceLabel?: string;
+}
+
+/** Shape raw statement rows (with their joins) into ledger inputs. */
+export function mapStatements(statements: unknown[] | null): SoaStatementInput[] {
+  return (statements || []).map((raw) => {
+    const r = raw as unknown as SoaStatementInput & {
+      line_items: Parameters<typeof chargeDescriptions>[0];
+      usage_charges: Parameters<typeof chargeDescriptions>[1];
+      contract: { contract_number: string } | null;
+      booking: { booking_number: string } | null;
+      proposal: { proposal_number: string } | null;
+      invoice: { invoice_number: string } | null;
+    };
+    const reference = r.contract ? `Contract ${r.contract.contract_number}`
+      : r.booking ? `Booking ${r.booking.booking_number}`
+      : r.proposal ? `Proposal ${r.proposal.proposal_number}`
+      : r.invoice ? `Invoice ${r.invoice.invoice_number}` : null;
+    return { ...r, reference, charges: chargeDescriptions(r.line_items, r.usage_charges) };
+  });
+}
+
+export async function loadSoaPayments(admin: SupabaseClient, statementIds: string[]): Promise<SoaPaymentInput[]> {
+  const out: SoaPaymentInput[] = [];
+  // In chunks: a long id list in one .in() overruns the request URL.
+  for (let i = 0; i < statementIds.length; i += 200) {
+    const { data, error } = await admin
+      .from("billing_payments")
+      .select("billing_statement_id, amount, tds_amount, payment_date, payment_mode, payment_reference")
+      .in("billing_statement_id", statementIds.slice(i, i + 200));
+    if (error) throw new Error(error.message);
+    out.push(...((data || []) as SoaPaymentInput[]));
+  }
+  return out;
 }
 
 /**
@@ -63,30 +98,8 @@ export async function loadStatementOfAccount(
     .is("voided_at", null);
   if (error) throw new Error(error.message);
 
-  const stmts: SoaStatementInput[] = (statements || []).map((raw) => {
-    const r = raw as unknown as SoaStatementInput & {
-      line_items: Parameters<typeof chargeDescriptions>[0];
-      usage_charges: Parameters<typeof chargeDescriptions>[1];
-      contract: { contract_number: string } | null;
-      booking: { booking_number: string } | null;
-      proposal: { proposal_number: string } | null;
-      invoice: { invoice_number: string } | null;
-    };
-    const reference = r.contract ? `Contract ${r.contract.contract_number}`
-      : r.booking ? `Booking ${r.booking.booking_number}`
-      : r.proposal ? `Proposal ${r.proposal.proposal_number}`
-      : r.invoice ? `Invoice ${r.invoice.invoice_number}` : null;
-    return { ...r, reference, charges: chargeDescriptions(r.line_items, r.usage_charges) };
-  });
-  let payments: SoaPaymentInput[] = [];
-  if (stmts.length) {
-    const { data: pays, error: payErr } = await admin
-      .from("billing_payments")
-      .select("billing_statement_id, amount, tds_amount, payment_date, payment_mode, payment_reference")
-      .in("billing_statement_id", stmts.map((s) => s.id));
-    if (payErr) throw new Error(payErr.message);
-    payments = (pays || []) as SoaPaymentInput[];
-  }
+  const stmts = mapStatements(statements);
+  const payments = await loadSoaPayments(admin, stmts.map((s) => s.id));
 
   const name = lead.company || [lead.first_name, lead.last_name].filter(Boolean).join(" ") || "Customer";
   const address = [lead.street, lead.city, lead.state, lead.zip_code].filter(Boolean).join(", ") || null;
@@ -101,7 +114,7 @@ const shortDate = (d: string) =>
 
 const COLS = { date: 15, doc: 38, part: 76, debit: 128, credit: 150, bal: 195 } as const;
 
-export function buildStatementOfAccountPdf({ ledger, party }: SoaResult): Buffer {
+export function buildStatementOfAccountPdf({ ledger, party, referenceLabel }: SoaResult): Buffer {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   let y = addBrandHeader(doc);
   const ctx = createPdfContext(doc, y);
@@ -195,7 +208,7 @@ export function buildStatementOfAccountPdf({ ledger, party }: SoaResult): Buffer
     doc.setTextColor(...BRAND_DARK);
     doc.text(`Unpaid as at ${formatDate(ledger.asOf)}, counted from the invoice date.`, 15, ctx.y);
     ctx.y += 6;
-    const heads = ["Document", "Type", "Contract / booking", "Invoice date", "Amount", "Paid", "Balance", "Days"];
+    const heads = ["Document", "Type", referenceLabel ?? "Contract / booking", "Invoice date", "Amount", "Paid", "Balance", "Days"];
     const xs = [16, 46, 66, 98, 132, 153, 176, 193];
     const outHeader = () => {
       doc.setFillColor(...BRAND_TEAL);

@@ -48,6 +48,7 @@ interface DepositSummary {
   unavailable_reason: string | null;
   contracts: ContractBreakdownRow[];
   breakdown: { unallocated: number };
+  transfers?: { id: string; direction: "in" | "out"; other_name: string; amount: number; pending: boolean }[];
 }
 
 interface Props {
@@ -167,6 +168,18 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
                   </div>
                 )}
               </div>
+            ))}
+          </div>
+        )}
+
+        {!!data.transfers?.length && (
+          <div className="border-t pt-2 space-y-0.5">
+            {data.transfers.map((t) => (
+              <p key={t.id} className="text-[11px] text-muted-foreground">
+                <strong className="text-foreground tabular-nums">{formatCurrency(t.amount)}</strong>{" "}
+                {t.direction === "out" ? "moved to" : "received from"} {t.other_name} at contract exit
+                {t.pending && <span className="text-amber-700"> · awaiting approval</span>}
+              </p>
             ))}
           </div>
         )}

@@ -16,6 +16,11 @@ export interface SettlementRow {
   retained_amount: number;
   refund_amount: number;
   owed_amount: number;
+  transfer_amount: number;
+  transfer_lead_id: string | null;
+  transfer_reason: string | null;
+  transfer_proof_url: string | null;
+  kept_amount: number;
   snapshot: { charges?: Array<{ charge_type: string; description: string; amount: number; added_by_name: string | null; edited_after_add: boolean }> };
   bank_account_name: string | null;
   bank_account_number: string | null;
@@ -29,7 +34,7 @@ export interface SettlementRow {
   created_at: string;
 }
 
-const NUM = ["deposit_amount", "charges_total", "retained_amount", "refund_amount", "owed_amount"] as const;
+const NUM = ["deposit_amount", "charges_total", "retained_amount", "refund_amount", "owed_amount", "transfer_amount", "kept_amount"] as const;
 export function normalizeSettlement(r: Record<string, unknown>): SettlementRow {
   const out = { ...r } as Record<string, unknown>;
   for (const k of NUM) out[k] = Number(r[k] ?? 0);

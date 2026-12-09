@@ -39,7 +39,25 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
+import { createClient as createBrowserClient } from "@/lib/supabase/client";
+import { SignatureStatusCard } from "@/components/cases/signature-status-card";
+import { useAgreementFixes, type AgreementFixTab } from "@/components/cases/use-agreement-fixes";
+import { AgreementNextStepsPanel } from "@/components/cases/agreement-next-steps-panel";
+import type { AgreementNextStep } from "@/lib/agreement-next-steps";
+import { PrintSettingsCard } from "@/components/cases/print-settings-card";
+import type { PrintFormat } from "@/lib/agreement-dates";
 import type { CaseAgreement } from "@/types";
+import {
+  SIGNATURE_STATE_LABELS,
+  canCancelCompanyStamp,
+  companyStamped,
+  customerSigned,
+  isAwaitingCompanyStamp,
+  isHalfSigned,
+  signedCopyFolder,
+  isLegacyStampOnlyExecuted,
+  signatureState,
+} from "@/lib/agreement-signature-state";
 import { ADDRESS_STALE_REASON, agreementAddressGate, agreementAddressIsStale } from "@/lib/agreement-address-gate";
 
 interface LeegalityHealth {
@@ -59,13 +77,20 @@ interface CaseLeaveAgreementTabProps {
   clauseGate?: { blocked: boolean; reason: string | null };
   /** The case's current client address, to warn when the agreement's copy is out of date. */
   caseAddress?: string | null;
+  /** Switches the case page to the tab where a reported problem is fixed. */
+  onOpenTab?: (tab: AgreementFixTab) => void;
 }
 
-export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseAddress }: CaseLeaveAgreementTabProps) {
+export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseAddress, onOpenTab }: CaseLeaveAgreementTabProps) {
+  const { fixButtons, showError } = useAgreementFixes(caseId, onOpenTab);
   const { user } = useCurrentUser();
   const userRole = user?.role ?? null;
   const { enabled: leegalityEnabled } = useLeegalityEnabled();
   const [agreement, setAgreement] = useState<CaseAgreement | null>(null);
+  const [unpaidWarning, setUnpaidWarning] = useState<string | null>(null);
+  const [invoiceWarning, setInvoiceWarning] = useState<string | null>(null);
+  const [nextSteps, setNextSteps] = useState<AgreementNextStep[] | null>(null);
+  const [printFormat, setPrintFormat] = useState<PrintFormat | null>(null);
   // A draft with no client address (or no pincode) may exist, but must not go out.
   const addressGate = agreement
     ? agreementAddressGate(((agreement.variables ?? {}) as Record<string, unknown>).client_address as string | undefined)
@@ -100,6 +125,8 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
   const [stampPreviewUrl, setStampPreviewUrl] = useState<string | null>(null);
   const [stampPreviewRef, setStampPreviewRef] = useState<string | null>(null);
   const [cancelStampOpen, setCancelStampOpen] = useState(false);
+  const [handStampOpen, setHandStampOpen] = useState(false);
+  const [recordingStamp, setRecordingStamp] = useState(false);
   const [cancellingStamp, setCancellingStamp] = useState(false);
   const [stampError, setStampError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -112,8 +139,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         const json = await res.json();
         setAgreement(json.data || null);
         setPdfUrl(json.pdf_url || null);
+        setUnpaidWarning(json.unpaid_warning || null);
+        setInvoiceWarning(json.invoice_warning || null);
+        setPrintFormat(json.print_format ?? null);
+        setNextSteps(json.next_steps ?? null);
       } else {
         setAgreement(null);
+        setUnpaidWarning(null);
         setPdfUrl(null);
       }
     } finally {
@@ -228,7 +260,6 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         start_date_formatted: fmtDate(startDate),
         end_date: endDate.toISOString(),
         end_date_formatted: fmtDate(endDate),
-        agreement_date: fmtDate(new Date()),
         nature_of_business: editVars.nature_of_business,
         lessee_signatory_name: editVars.lessee_signatory_name,
         lessee_signatory_designation: editVars.lessee_signatory_designation,
@@ -274,7 +305,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
         const err = await res.json();
         throw new Error(err.error || "Failed to regenerate agreement");
       }
-      toast.success("Agreement regenerated with the current address. Next: send it to the customer or upload the signed copy.");
+      toast.success("Agreement regenerated from the case details. Next: send it to the customer or upload the signed copy.");
       fetchAgreement();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Regeneration failed");
@@ -342,7 +373,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       const res = await fetch(`/api/cases/${caseId}/leave-license/send`);
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        toast.error(json?.error || "Could not build the preview");
+        showError(json?.error || "Could not build the preview");
         return;
       }
       setSendPreview(json.data);
@@ -363,7 +394,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        toast.error(json?.error || "Send failed");
+        showError(json?.error || "Send failed");
         return;
       }
       toast.success(`Agreement sent to ${json.data.to}`);
@@ -393,7 +424,30 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       toast.success("E-stamping & signing initiated via Leegality");
       fetchAgreement();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Signing initiation failed");
+      showError(err instanceof Error ? err.message : "Signing initiation failed");
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const handleCheckSigning = async () => {
+    setActing(true);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/leave-license/sign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "check_status", agreement_id: agreement?.id }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to check the signing status");
+      const outcome = json.completion?.outcome;
+      if (outcome === "executed" || outcome === "already_executed") toast.success("Signed by both. Agreement executed.");
+      else if (outcome === "held_unpaid") toast.warning(`Signed, not yet executed. ${json.completion.detail}`);
+      else if (outcome === "no_document") toast.error(`Signed, but the copy could not be fetched. ${json.completion.detail}`);
+      else toast.info(`Leegality status: ${json.data?.status ?? "unknown"}`);
+      fetchAgreement();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not check the signing status");
     } finally {
       setActing(false);
     }
@@ -480,24 +534,39 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
 
     setUploading(true);
     try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("agreement_id", agreement.id);
+      if (file.type !== "application/pdf") throw new Error("Only PDF files are accepted");
+      if (file.size > 20 * 1024 * 1024) throw new Error("File must be under 20 MB");
+
+      // Straight to storage: a request through the app is capped at 4.5 MB.
+      const urlRes = await fetch("/api/documents/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName: "signed-leave-license.pdf", mimeType: file.type, path: signedCopyFolder(caseId) }),
+      });
+      if (!urlRes.ok) throw new Error("Failed to get an upload link");
+      const { token, path: filePath } = await urlRes.json();
+      const { error: storageError } = await createBrowserClient().storage
+        .from("crm-documents")
+        .uploadToSignedUrl(filePath, token, file, { contentType: file.type });
+      if (storageError) throw new Error(storageError.message);
 
       const res = await fetch(`/api/cases/${caseId}/leave-license/manual-sign`, {
         method: "POST",
-        body: form,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agreement_id: agreement.id, filePath, fileName: file.name }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Upload failed");
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || "Upload failed");
+      if (json?.execution?.outcome === "awaiting_company") {
+        toast.warning("Customer's copy saved. The agreement executes once an admin stamps it.");
+      } else {
+        toast.success("Signed copy saved. Agreement executed.");
       }
-      toast.success("Signed agreement uploaded — agreement marked as Executed");
       setUploadOpen(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       fetchAgreement();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Upload failed");
+      showError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
     }
@@ -535,13 +604,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       // dialog's own "Open preview PDF" button; let them choose when to look.
       setStampConfirmOpen(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to generate preview");
+      showError(err instanceof Error ? err.message : "Failed to generate preview");
     } finally {
       setStampPreviewLoading(false);
     }
   };
 
-  const handleStampSignSeal = async () => {
+  const handleStampSignSeal = async (andSend: boolean) => {
     if (!agreement || !stampPreviewRef) return;
     setStampingSignSeal(true);
     setStampError(null);
@@ -549,13 +618,15 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       const res = await fetch(`/api/cases/${caseId}/leave-license/stamp-sign-seal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agreement_id: agreement.id, stampRef: stampPreviewRef }),
+        body: JSON.stringify({ agreement_id: agreement.id, stampRef: stampPreviewRef, send: andSend }),
       });
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.error || "Failed to stamp agreement");
       }
-      const { data } = await res.json().catch(() => ({ data: null }));
+      const { data, send } = await res.json().catch(() => ({ data: null, send: null }));
+      if (send?.ok) toast.success(`Sent to ${send.to}`);
+      if (send && !send.ok) showError(`Stamped, but not sent: ${send.error} Use "Send to Customer" to try again.`);
       toast.success(
         data?.stamp_reference
           ? `Agreement stamped with company sign & seal (${data.stamp_reference})`
@@ -567,6 +638,31 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
       setStampError(err instanceof Error ? err.message : "Failed to stamp agreement");
     } finally {
       setStampingSignSeal(false);
+    }
+  };
+
+  const handleRecordHandStamp = async () => {
+    if (!agreement) return;
+    setRecordingStamp(true);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/leave-license/record-hand-stamp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agreement_id: agreement.id }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || "Failed to record the stamp");
+      toast.success(
+        json?.execution?.outcome === "executed"
+          ? "Stamp recorded. Agreement executed."
+          : "Stamp recorded. The agreement executes once the customer's signed copy is uploaded."
+      );
+      setHandStampOpen(false);
+      fetchAgreement();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Failed to record the stamp");
+    } finally {
+      setRecordingStamp(false);
     }
   };
 
@@ -599,11 +695,14 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
     }
   };
 
-  const isEditable = agreement?.status === "draft" || agreement?.status === "internally_approved";
+  // Once either side has signed, the text is locked.
+  const isEditable = !!agreement && (agreement.status === "draft" || agreement.status === "internally_approved") && !agreement.stamp_reference && !isHalfSigned(agreement);
   const canStampSignSeal =
     userRole === "admin" &&
     !!agreement &&
     !agreement.signed_document_id &&
+    !companyStamped(agreement) &&
+    !customerSigned(agreement) &&
     ["draft", "internally_approved", "sent_to_client", "client_approved", "signing"].includes(
       agreement.status
     );
@@ -635,10 +734,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
   const vars = (agreement.variables || {}) as Record<string, unknown>;
 
   // Mirrors allowedStatuses in the manual-sign route — keep the two in step.
-  const canUploadManualSign = agreement &&
+  // An agreement an earlier version executed on our stamp alone can still take
+  // the customer's copy.
+  const canUploadManualSign = !!agreement && (
     ["draft", "internally_approved", "sent_to_client", "client_approved", "signing"]
-      .includes(agreement.status) &&
-    agreement.status !== "executed";
+      .includes(agreement.status) ||
+    isLegacyStampOnlyExecuted(agreement)
+  );
 
   return (
     <div className="space-y-4">
@@ -701,7 +803,15 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               <FileText className="h-5 w-5" />
               Leave & License Agreement
             </CardTitle>
-            <StatusBadge type="agreement_status" value={agreement.status} />
+            <div className="flex items-center gap-2">
+              <StatusBadge type="agreement_status" value={agreement.status} />
+              {(agreement.stamp_reference || agreement.customer_signed_at) && (
+                <span className="text-xs text-muted-foreground" data-testid="signature-state">
+                  {SIGNATURE_STATE_LABELS[signatureState(agreement)]}
+                  {isLegacyStampOnlyExecuted(agreement) && " — customer's signed copy missing"}
+                </span>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -710,7 +820,53 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {!needsRegenerate && addressGate.blocked && !["executed", "signing"].includes(agreement.status) && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{addressGate.reason}</span>
+              <div>
+                <span>{addressGate.reason}</span>
+                {fixButtons(addressGate.reason)}
+              </div>
+            </div>
+          )}
+          <SignatureStatusCard agreement={agreement} />
+          {agreement.status !== "executed" && companyStamped(agreement) && !agreement.sent_to_client_at && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              Stamped, not yet sent to the customer.
+            </p>
+          )}
+          {userRole && userRole !== "admin" && agreement.status !== "executed" && !companyStamped(agreement) && (
+            <p className="text-xs text-muted-foreground">An admin stamps and sends this agreement.</p>
+          )}
+          <PrintSettingsCard
+            // Remount when the saved values change, so the inputs show them.
+            key={`${agreement.id}|${printFormat}|${String(vars.start_date)}|${String(vars.stamp_issue_date)}|${String(vars.execution_date)}|${String(vars.stamp_paper_size)}|${String(vars.stamp_start_mm)}|${String(vars.estamp_certificate_document_id)}`}
+            caseId={caseId}
+            agreementId={agreement.id}
+            savedFormat={printFormat}
+            savedStampIssueDate={(vars.stamp_issue_date as string | null) ?? null}
+            savedExecutionDate={(vars.execution_date as string | null) ?? null}
+            startDate={(vars.start_date as string | null) ?? null}
+            savedPaperSize={(vars.stamp_paper_size as string | null) ?? null}
+            savedStartMm={(vars.stamp_start_mm as number | null) ?? null}
+            certificateDocumentId={(vars.estamp_certificate_document_id as string | null) ?? null}
+            certificateNumber={(vars.estamp_certificate_number as string | null) ?? null}
+            locked={agreement.status === "executed" || companyStamped(agreement) || customerSigned(agreement) || (agreement.status === "signing" && !!agreement.leegality_document_id)}
+            onSaved={fetchAgreement}
+          />
+          {agreement.status === "executed" && invoiceWarning && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{invoiceWarning} Nothing has been changed.</span>
+            </div>
+          )}
+          {agreement.status === "executed" && unpaidWarning && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <span>
+                  This agreement is already executed but the case invoice is not paid. {unpaidWarning} Nothing has been
+                  changed automatically; the warning clears once the invoice is paid.
+                </span>
+                {fixButtons("invoice is not paid")}
+              </div>
             </div>
           )}
           {needsRegenerate && (
@@ -873,6 +1029,21 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             )}
           </div>
 
+          {agreement.status !== "executed" && (
+            <AgreementNextStepsPanel
+              locked={clauseBlocked ? clauseGate.reason : null}
+              steps={nextSteps}
+              action={(message) => message === ADDRESS_STALE_REASON ? (
+                <div className="mt-2">
+                  <Button type="button" size="sm" onClick={handleRegenerate} disabled={generating}>
+                    {generating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                    Regenerate agreement
+                  </Button>
+                </div>
+              ) : fixButtons(message)}
+            />
+          )}
+
           {/* Status Workflow Buttons */}
           <div className="flex flex-wrap gap-2 pt-2 border-t">
             {/* Send is available at any point before execution. The internal
@@ -911,6 +1082,13 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               </Button>
             )}
 
+            {agreement.leegality_document_id && agreement.status !== "executed" && (
+              <Button size="sm" variant="outline" onClick={handleCheckSigning} disabled={acting}>
+                <CheckCircle2 className="mr-2 h-4 w-4" />
+                Check e-signing status
+              </Button>
+            )}
+
             {canUploadManualSign && (
               <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)} disabled={clauseBlocked} title={clauseGate?.reason ?? undefined}>
                 <Upload className="mr-2 h-4 w-4" />
@@ -937,7 +1115,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
 
             {/* A signed copy was uploaded (which executes the agreement) before TWV's
                 stamp went on: stamp that copy itself, keeping the customer's signature. */}
-            {agreement.status === "executed" && uploadedCopyId && !agreement.stamp_reference && agreement.leegality_status !== "COMPLETED" && userRole === "admin" && (
+            {(agreement.status === "executed" || isAwaitingCompanyStamp(agreement)) && uploadedCopyId && !companyStamped(agreement) && agreement.leegality_status !== "COMPLETED" && userRole === "admin" && (
               <StampUploadedDocument
                 caseId={caseId}
                 agreementId={agreement.id}
@@ -946,7 +1124,14 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
               />
             )}
 
-            {agreement.signed_document_id && agreement.stamp_reference && userRole === "admin" && (
+            {userRole === "admin" && !companyStamped(agreement) && agreement.leegality_status !== "COMPLETED" && !(agreement.status === "signing" && agreement.leegality_document_id) && (
+              <Button size="sm" variant="outline" onClick={() => setHandStampOpen(true)} disabled={clauseBlocked} title={clauseGate?.reason ?? undefined}>
+                <Stamp className="mr-2 h-4 w-4" />
+                Record hand stamp
+              </Button>
+            )}
+
+            {canCancelCompanyStamp(agreement) && userRole === "admin" && (
               <Button size="sm" variant="outline" onClick={() => { setStampError(null); setCancelStampOpen(true); }}>
                 <XCircle className="mr-2 h-4 w-4" />
                 Cancel sign & seal
@@ -1247,7 +1432,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
                 accept="application/pdf"
                 className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm file:border-0 file:bg-transparent file:text-sm file:font-medium cursor-pointer"
               />
-              <p className="text-xs text-muted-foreground">PDF only, max 20 MB. This will replace the generated PDF and mark the agreement as Executed.</p>
+              <p className="text-xs text-muted-foreground">PDF only, max 20 MB. This becomes the agreement on file. It is executed only once our stamp is also recorded.</p>
             </div>
           </div>
           <DialogFooter>
@@ -1256,7 +1441,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             </Button>
             <Button onClick={handleUploadSignedDocument} disabled={uploading}>
               {uploading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Upload & Mark Executed
+              Upload signed copy
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1269,7 +1454,8 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
             <DialogDescription>
               This is exactly what will be saved as the signed Leave &amp; License Agreement —
               TWV&apos;s signature and seal applied in the Lessor field, ref {stampPreviewRef}.
-              Review it before confirming. This marks the agreement executed and does not go
+              Review it before confirming. This records our stamp only: the agreement is
+              executed once the customer&apos;s signed copy is uploaded. It does not go
               through Leegality. You can cancel it afterward from &quot;Cancel sign &amp;
               seal&quot; if needed.
             </DialogDescription>
@@ -1290,21 +1476,38 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {stampError && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               {stampError}
+              {fixButtons(stampError, closeStampPreview)}
             </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={closeStampPreview}>
               Cancel
             </Button>
-            <Button onClick={handleStampSignSeal} disabled={stampingSignSeal}>
-              {stampingSignSeal ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Stamping...
-                </>
-              ) : (
-                "Confirm & save"
-              )}
+            <Button variant="outline" onClick={() => handleStampSignSeal(false)} disabled={stampingSignSeal}>
+              Stamp only
+            </Button>
+            <Button onClick={() => handleStampSignSeal(true)} disabled={stampingSignSeal}>
+              {stampingSignSeal && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Stamp and send
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={handStampOpen} onOpenChange={setHandStampOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Record a stamp applied by hand?</DialogTitle>
+            <DialogDescription>
+              Confirm that The WorkVilla has signed and sealed the paper copy of this agreement. Nothing is drawn
+              on the PDF. If the customer&apos;s signed copy is already uploaded, the agreement is executed.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setHandStampOpen(false)}>Cancel</Button>
+            <Button onClick={handleRecordHandStamp} disabled={recordingStamp}>
+              {recordingStamp && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Yes, we have stamped it
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1325,6 +1528,7 @@ export function CaseLeaveAgreementTab({ caseId, clauseGate: clauseGateFromCase, 
           {stampError && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               {stampError}
+              {fixButtons(stampError, closeStampPreview)}
             </div>
           )}
           <DialogFooter>

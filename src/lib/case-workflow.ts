@@ -1,4 +1,5 @@
 import { CASE_STATUS_TRANSITIONS, CASE_STATUS_LABELS, CASE_STATUS_GROUPS } from "@/lib/constants";
+import { termEndDate } from "@/lib/vo-term";
 import type { CaseStatus } from "@/types";
 
 /**
@@ -119,9 +120,22 @@ export function calculateEndDate(
 export function caseEndDate(
   startDate: string | null | undefined,
   tenureMonths: number | null | undefined,
+  tenureExtraDays: number | null | undefined = 0,
 ): string | null {
-  if (!startDate || !tenureMonths || tenureMonths <= 0) return null;
-  return calculateEndDate(startDate, tenureMonths).slice(0, 10);
+  return termEndDate(startDate, tenureMonths, tenureExtraDays);
+}
+
+/**
+ * Term end for a case read from an email. The start date comes from a parser, so
+ * only a real YYYY-MM-DD is trusted: anything else leaves the expiry absent for
+ * a person to fill in, instead of guessing it or failing the intake.
+ */
+export function intakeEndDate(
+  startDate: string | null | undefined,
+  tenureMonths: number | null | undefined,
+): string | null {
+  if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(Date.parse(startDate))) return null;
+  return caseEndDate(startDate, tenureMonths);
 }
 
 /**
