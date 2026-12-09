@@ -573,6 +573,40 @@ export async function getUserPin(device: CosecDevice, refUserId: number): Promis
 }
 
 /** Query a COSEC device to get user info by numeric ref-user-id */
+export interface CosecUserDetails {
+  cosecUserId: string;
+  name: string | null;
+  nfcCard: string | null;
+  hasPin: boolean;
+  isActive: boolean;
+}
+
+/** Parse a `users?action=get` XML response. Returns null when the user is not on the device. */
+export function parseUserDetails(xml: string): CosecUserDetails | null {
+  // Response-Code 13 = user not found
+  if (xml.includes("<Response-Code>13</Response-Code>")) return null;
+  const userId = xmlValue(xml, "user-id").trim();
+  if (!userId) return null;
+  const card = xmlValue(xml, "card1").trim();
+  return {
+    cosecUserId: userId,
+    name: xmlValue(xml, "name").trim() || null,
+    nfcCard: card && card !== "0" ? card : null,
+    hasPin: xmlValue(xml, "user-pin").trim().length > 0,
+    isActive: xmlValue(xml, "user-active").trim() === "1",
+  };
+}
+
+/**
+ * Full user record by ref id. Returns null if the user is not on the device.
+ * Unlike getUserByRefId, a network or HTTP failure (for example a rejected login)
+ * throws, so callers can tell "not on the device" from "could not ask the device".
+ */
+export async function getUserDetailsByRefId(device: CosecDevice, refUserId: number): Promise<CosecUserDetails | null> {
+  const xml = await cosecGet(device, "users", { action: "get", "ref-user-id": refUserId, format: "xml" });
+  return parseUserDetails(xml);
+}
+
 export async function getUserByRefId(device: CosecDevice, refUserId: number): Promise<CosecUserInfo | null> {
   try {
     const xml = await cosecGet(device, "users", {
