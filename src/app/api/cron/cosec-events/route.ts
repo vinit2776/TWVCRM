@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
+import { retryPendingSuspensions } from "@/lib/staff-access";
 
 /**
  * GET /api/cron/cosec-events
@@ -13,6 +14,7 @@ import { withCronHealth } from "@/lib/cron-ping";
  *   4. ACCESS_GRANTED / DENIED → write to access_logs with entity_name + denial_reason
  *   5. IN/OUT events → upsert cosec_presence (live presence state)
  *   6. Updates device polling cursors
+ *   7. Retries staff suspensions a device missed
  */
 async function handler(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -222,7 +224,15 @@ async function handler(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, summary });
+  // Staff suspensions a device missed (offline when the CRM user was deactivated).
+  let suspensions = { retried: 0, stillFailing: 0 };
+  try {
+    suspensions = await retryPendingSuspensions(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry suspensions error:", err instanceof Error ? err.message : err);
+  }
+
+  return NextResponse.json({ ok: true, summary, suspensions });
 }
 
 // ── Entity name resolution ────────────────────────────────────────────────────

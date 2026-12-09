@@ -13,6 +13,8 @@ import {
 import {
   pickStageForKind, shouldFire, sendReceivableReminder,
 } from "@/lib/receivable-reminder";
+import { readVoRemindersMode } from "@/lib/vo-reminder-send";
+import { ownedByVoReminder } from "@/lib/vo-adhoc-statements";
 import { fetchDunnableReceivables } from "@/lib/receivable-fetch";
 
 // This used to be 60s. Sends are sequential (~2s each: email + WhatsApp), so the run was
@@ -73,7 +75,7 @@ export async function GET(request: NextRequest) {
       payment_status, razorpay_payment_link_id, razorpay_payment_link_url,
       reminder_count, last_reminder_sent_at, voided_at,
       issuance_channel, tally_delivered_at, proforma_sent_at, emailed_at,
-      gst_invoice_number, gst_invoice_path, pi_cancelled_at, created_via,
+      gst_invoice_number, gst_invoice_path, pi_cancelled_at, created_via, case_id, statement_type,
       contract:contracts!billing_statements_contract_id_fkey(
         id, contract_number,
         lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile)
@@ -108,6 +110,9 @@ export async function GET(request: NextRequest) {
   const undelivered: string[] = [];
   const summary: { id: string; stmt: string; stage: number; tone: string; channel: string; status: string; reason?: string }[] = [];
 
+  // While VO reminders are live a case's ad-hoc invoice is chased in the party's
+  // combined email, not here. A failed mode read counts as off: nothing is dropped.
+  const voMode = await readVoRemindersMode(admin).catch(() => "off" as const);
   const ordered = [...(statements || [])].sort(byLeastRecentlyReminded);
 
   // Pass 1 — decide, per statement, whether it is chaseable and whether its own
@@ -119,6 +124,7 @@ export async function GET(request: NextRequest) {
     // A booking's PI is chased in the second pass (it has no contract, proposal or
     // invoice to find the customer through), so it is not counted as skipped here.
     if (s.created_via === "booking_pi") continue;
+    if (ownedByVoReminder({ statement_type: s.statement_type as string | null, created_via: s.created_via as string | null, case_id: s.case_id as string | null }, voMode)) continue;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const contract: any = s.contract;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

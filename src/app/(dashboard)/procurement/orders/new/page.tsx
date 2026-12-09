@@ -245,6 +245,13 @@ function NewPurchaseOrderFormWithPr({
   // ordered on a goods PO because they would never get cycle billing.
   const isServiceOrder = prData?.department === "amc" || !!selectedVendor?.is_service_provider;
 
+  const accountVendorId = prData?.billing_account?.vendor_id;
+  useEffect(() => {
+    if (accountVendorId && !vendorId && vendors.some((v) => v.id === accountVendorId)) handleVendorChange(accountVendorId);
+    // handleVendorChange is recreated each render; this should run only when the options arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountVendorId, vendors]);
+
   const handleVendorChange = async (newVendorId: string) => {
     const actualId = newVendorId === "__none__" ? "" : newVendorId;
     setVendorId(actualId);
@@ -466,6 +473,11 @@ function NewPurchaseOrderFormWithPr({
             Goods PO · {PROCUREMENT_DEPARTMENT_LABELS[prData.department] ?? prData.department}
           </span>
           Items pre-populated from <strong>{prData.pr_number}</strong>. Quantities and prices cannot exceed approved values.
+          {prData.billing_account && (
+            <div className="mt-1 text-xs text-blue-700">
+              Account: <span className="font-medium">{prData.billing_account.account_number} · {prData.billing_account.label}</span>. The order goes to its vendor.
+            </div>
+          )}
           {prData.approval_code && (
             <span className="ml-2 font-mono text-xs">Approval: {prData.approval_code}</span>
           )}

@@ -32,16 +32,17 @@ export function accountAppearsOnInvoice(accountNumber: string, invoiceNumbers: s
   return invoiceNumbers.some((n) => withoutCountryCode(normaliseAccountNumber(n)) === key);
 }
 
-/** Once a vendor has accounts, only account rules apply to it. */
-export function pickRule<R extends ScopedRuleLike>(
-  rules: R[],
-  opts: { vendorHasAccounts: boolean; accountId: string | null },
-): R | null {
-  const active = rules.filter((r) => (r.status ?? "active") === "active");
-  if (opts.accountId) return active.find((r) => r.account_id === opts.accountId) ?? null;
-  if (opts.vendorHasAccounts) return null;
-  return active.find((r) => !r.account_id) ?? null;
+export const NEEDS_ACCOUNT_REASON =
+  "This vendor's pre-approval has no account number yet. An admin has to map it before it applies.";
+
+/** Only a rule for a specific account can auto-approve. A vendor as a whole never does. */
+export function pickRule<R extends ScopedRuleLike>(rules: R[], accountId: string | null): R | null {
+  if (!accountId) return null;
+  return rules.find((r) => (r.status ?? "active") === "active" && r.account_id === accountId) ?? null;
 }
+
+export const hasUnmappedRule = (rules: ScopedRuleLike[]) =>
+  rules.some((r) => (r.status ?? "active") === "active" && !r.account_id);
 
 export type AccountGate = { ok: true } | { ok: false; reason: string };
 
@@ -74,21 +75,17 @@ export function previewVerdict(input: {
   if (addingAccount) return { kind: "manual", message: "This is the first bill for this account." };
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
-  const rule = pickRule(rules, { vendorHasAccounts: accounts.length > 0, accountId: account?.id ?? null });
-
-  if (!account && accounts.length > 0) {
-    return { kind: "manual", message: "No account is selected. This vendor is pre-approved account by account." };
+  if (!account) {
+    if (accounts.length > 0) return { kind: "manual", message: "No account is selected. Only a pre-approved account skips approval." };
+    return hasUnmappedRule(rules) ? { kind: "manual", message: NEEDS_ACCOUNT_REASON } : { kind: "none" };
   }
-  if (!rule) {
-    return account ? { kind: "manual", message: "This account is not pre-approved." } : { kind: "none" };
-  }
+  const rule = pickRule(rules, account.id);
+  if (!rule) return { kind: "manual", message: "This account is not pre-approved." };
   if (!rule.first_bill_id) {
     return { kind: "manual", message: "The first bill under this rule is approved by a person." };
   }
-  if (account) {
-    const gate = checkAccountOnInvoice(account, invoiceNumbers);
-    if (!gate.ok) return { kind: "manual", message: gate.reason };
-  }
+  const gate = checkAccountOnInvoice(account, invoiceNumbers);
+  if (!gate.ok) return { kind: "manual", message: gate.reason };
   if (amount === null) return { kind: "none" };
   const result = evaluateAutoApproval({ ...rule, first_bill_id: rule.first_bill_id }, { total_amount: amount, invoice_number: null, invoice_date: "" }, []);
   if (result.approved) {

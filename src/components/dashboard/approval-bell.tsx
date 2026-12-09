@@ -1,5 +1,8 @@
 "use client";
 
+import { useTaskSpendSummary } from "@/hooks/use-task-spend-summary";
+import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
+import { isLate } from "@/lib/waiting-for-me-types";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
@@ -146,7 +149,24 @@ export function ApprovalBell() {
     return unsub;
   }, [fetchApprovals]);
 
-  const pendingCount = approvals.length + pendingBills.length;
+  const { summary: spend, reload: reloadSpend } = useTaskSpendSummary();
+  // Task spends are decided on their ticket, so the bell lists and links them.
+  const pendingSpends = Object.entries(spend ?? {}).filter(
+    ([, s]) => s.bucket === "awaiting_approval" && s.waitingOnViewer
+  );
+  useEffect(() => { if (open) reloadSpend(); }, [open, reloadSpend]);
+
+  // The number on the button comes from the shared "waiting for me" list, so it
+  // counts every kind of approval, not just the ones this dropdown can decide.
+  const isApprover = userRole === "admin" || userRole === "manager";
+  const waiting = useWaitingForMe(isApprover);
+  const otherWaiting = waiting.items.filter((i) => !i.inline);
+  const pendingCount = waiting.loaded
+    ? waiting.count
+    : approvals.length + pendingBills.length + pendingSpends.length;
+  const hasLate = waiting.lateCount > 0;
+  // Only admin may decide vendor bills; managers can open them but not act.
+  const canActOnBills = userRole === "admin";
 
   const handleBillAction = async (bill: PendingBill, action: "approve" | "reject", batchType?: PaymentBatchType) => {
     if (action === "approve" && !batchType) {
@@ -252,22 +272,37 @@ export function ApprovalBell() {
   const requestsCount = approvals.length;
   const tooltipParts: string[] = [];
   if (billsCount > 0) tooltipParts.push(`${billsCount} vendor bill${billsCount === 1 ? "" : "s"}`);
+  if (pendingSpends.length > 0) tooltipParts.push(`${pendingSpends.length} task spend${pendingSpends.length === 1 ? "" : "s"}`);
   if (requestsCount > 0) tooltipParts.push(`${requestsCount} other request${requestsCount === 1 ? "" : "s"}`);
   const tooltipTitle = tooltipParts.length > 0 ? `Pending: ${tooltipParts.join(" · ")}` : "Pending Approvals";
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" title={tooltipTitle}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className={`relative h-8 gap-1.5 px-2 text-xs font-semibold ${
+            pendingCount === 0
+              ? "text-muted-foreground"
+              : hasLate
+                ? "bg-red-100 text-red-800 hover:bg-red-200 hover:text-red-900"
+                : "bg-amber-100 text-amber-900 hover:bg-amber-200 hover:text-amber-950"
+          }`}
+          title={hasLate ? `${waiting.lateCount} waiting more than a day. ${tooltipTitle}` : tooltipTitle}
+        >
           <ClipboardCheck className="h-4 w-4" />
-          {pendingCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-purple-600 text-[10px] font-bold text-white ring-2 ring-background">
-              {pendingCount > 9 ? "9+" : pendingCount}
+          {pendingCount > 0 ? (
+            <span>
+              <span className="hidden sm:inline">Waiting for you: </span>
+              {pendingCount} {pendingCount === 1 ? "approval" : "approvals"}
             </span>
+          ) : (
+            <span className="hidden sm:inline">Approvals</span>
           )}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[400px] p-0">
+      <DropdownMenuContent align="end" className="w-[min(400px,calc(100vw-1rem))] p-0">
         <div className="flex items-center justify-between border-b px-4 py-2.5">
           <div>
             <p className="text-sm font-semibold flex items-center gap-1.5">
@@ -297,7 +332,53 @@ export function ApprovalBell() {
         </div>
 
         <div className="max-h-[480px] overflow-y-auto">
-          {approvals.length === 0 && pendingBills.length === 0 ? (
+          {otherWaiting.length > 0 && (
+            <>
+              <div className="px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground bg-muted/40 border-b">
+                Also waiting for you
+              </div>
+              {otherWaiting.slice(0, 8).map((i) => (
+                <button
+                  key={i.id}
+                  type="button"
+                  className="block w-full border-b px-4 py-2.5 text-left hover:bg-muted/30"
+                  onClick={() => { setOpen(false); router.push(i.link); }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge variant="secondary" className="bg-purple-100 text-purple-800 text-[10px] px-1.5 py-0">{i.label}</Badge>
+                    <span className={`text-[10px] shrink-0 ${isLate(i) ? "font-semibold text-red-700" : "text-muted-foreground"}`}>
+                      {timeAgo(i.created_at)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs font-medium truncate">{i.title}</p>
+                  <p className="text-[11px] text-muted-foreground truncate">{i.subtitle}</p>
+                </button>
+              ))}
+              {otherWaiting.length > 8 && (
+                <button
+                  type="button"
+                  className="block w-full border-b px-4 py-2 text-left text-xs font-medium text-primary hover:underline"
+                  onClick={() => { setOpen(false); router.push("/approvals"); }}
+                >
+                  {otherWaiting.length - 8} more — see all →
+                </button>
+              )}
+            </>
+          )}
+          {pendingSpends.map(([issueId, s]) => (
+            <button
+              key={issueId}
+              type="button"
+              className="block w-full border-b px-4 py-3 text-left hover:bg-muted/30"
+              onClick={() => { setOpen(false); router.push(`/facility/issues/${issueId}?focus=spend`); }}
+            >
+              <Badge variant="secondary" className="bg-blue-100 text-blue-800 text-[10px] px-1.5 py-0">Task spend</Badge>
+              <p className="mt-1 text-xs">
+                <span className="font-medium">{s.issue_number}</span> · {s.pr_number} · {formatCurrency(s.amount)}
+              </p>
+            </button>
+          ))}
+          {pendingCount === 0 && otherWaiting.length === 0 ? (
             <div className="px-4 py-8 text-center">
               <CheckCircle2 className="h-8 w-8 text-green-400 mx-auto mb-2" />
               <p className="text-sm text-muted-foreground">No pending approvals</p>
@@ -787,7 +868,9 @@ export function ApprovalBell() {
                       View bill →
                     </button>
                     <div className="flex gap-1.5 ml-auto">
-                      {billChoosingBatchId === bill.id ? (
+                      {!canActOnBills ? (
+                        <span className="text-[10px] text-muted-foreground self-center">Only an admin can approve bills</span>
+                      ) : billChoosingBatchId === bill.id ? (
                         <Button
                           size="sm"
                           variant="outline"

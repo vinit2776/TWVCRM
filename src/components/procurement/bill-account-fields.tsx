@@ -1,11 +1,14 @@
 "use client";
 
+import { useEffect, useMemo, useState } from "react";
 import { Clock, ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Verdict } from "@/lib/procurement/billing-accounts";
-import type { VendorBillingAccount } from "@/types";
+import {
+  accountAppearsOnInvoice, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber, previewVerdict, type Verdict,
+} from "@/lib/procurement/billing-accounts";
+import type { RecurringBillRule, VendorBillingAccount } from "@/types";
 
 export const NEW_ACCOUNT = "__new__";
 export const NO_ACCOUNT = "__none__";
@@ -18,11 +21,91 @@ export interface BillAccountValue {
 
 export const EMPTY_BILL_ACCOUNT: BillAccountValue = { choice: NO_ACCOUNT, number: "", label: "" };
 
+/** Account choice and the expected outcome, shared by both invoice upload screens. */
+export function useBillAccount({
+  vendorId,
+  poId,
+  enabled,
+  amount,
+  invoiceNumbers,
+  preselectAccountId,
+}: {
+  vendorId: string | null | undefined;
+  poId: string | null | undefined;
+  enabled: boolean;
+  amount: number | null;
+  invoiceNumbers: string[];
+  /** Account chosen before the form opened, such as from a recurring-bill shortcut. */
+  preselectAccountId?: string | null;
+}) {
+  const [rules, setRules] = useState<RecurringBillRule[]>([]);
+  const [accounts, setAccounts] = useState<VendorBillingAccount[]>([]);
+  const [requestAccountId, setRequestAccountId] = useState<string | null>(null);
+  const [value, setValue] = useState<BillAccountValue>(EMPTY_BILL_ACCOUNT);
+
+  useEffect(() => {
+    setRules([]);
+    setAccounts([]);
+    setRequestAccountId(null);
+    setValue(EMPTY_BILL_ACCOUNT);
+    if (!vendorId || !enabled) return;
+    let cancelled = false;
+    const load = (path: string) =>
+      fetch(`/api/procurement/vendors/${vendorId}/${path}`)
+        .then((r) => r.json())
+        .catch(() => ({}));
+    Promise.all([
+      load("recurring-bill-rules"),
+      load(`billing-accounts${poId ? `?po_id=${poId}` : ""}`),
+    ]).then(([ruleJson, accountJson]) => {
+      if (cancelled) return;
+      setRules(ruleJson.data ?? []);
+      setAccounts(accountJson.data ?? []);
+      setRequestAccountId(accountJson.request_account_id ?? null);
+    });
+    return () => { cancelled = true; };
+  }, [vendorId, poId, enabled]);
+
+  const numbersKey = invoiceNumbers.join("|");
+  // The invoice names the account: pick it for the user, without overriding their own choice.
+  useEffect(() => {
+    const match = accounts.find((a) => accountAppearsOnInvoice(a.account_number, numbersKey ? numbersKey.split("|") : []));
+    if (match) setValue((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: match.id } : current));
+  }, [accounts, numbersKey]);
+
+  useEffect(() => {
+    if (preselectAccountId && accounts.some((a) => a.id === preselectAccountId)) {
+      setValue((current) => (current.choice === NO_ACCOUNT ? { ...current, choice: preselectAccountId } : current));
+    }
+  }, [accounts, preselectAccountId]);
+
+  const locked = !!requestAccountId;
+  const shown = useMemo(() => (requestAccountId ? { ...value, choice: requestAccountId } : value), [value, requestAccountId]);
+  const adding = enabled && shown.choice === NEW_ACCOUNT;
+  const accountId = enabled && accounts.some((a) => a.id === shown.choice) ? shown.choice : null;
+  const verdict: Verdict = !enabled || !vendorId
+    ? { kind: "none" }
+    : previewVerdict({ accounts, rules, accountId, addingAccount: adding, invoiceNumbers, amount });
+  const problem =
+    adding && (normaliseAccountNumber(shown.number).length < MIN_ACCOUNT_KEY_LENGTH || !shown.label.trim())
+      ? "Enter the account number printed on the bill and a label for it"
+      : null;
+  const payload = {
+    billing_account_id: accountId,
+    new_account: adding ? { account_number: shown.number.trim(), label: shown.label.trim() } : null,
+    invoice_account_numbers: invoiceNumbers,
+  };
+
+  return { accounts, value: shown, setValue, locked, verdict, problem, payload };
+}
+
 export function BillAccountFields({
+  locked,
   accounts,
   value,
   onChange,
 }: {
+  locked?: boolean;
   accounts: VendorBillingAccount[];
   value: BillAccountValue;
   onChange: (value: BillAccountValue) => void;
@@ -31,7 +114,7 @@ export function BillAccountFields({
     <div className="space-y-3">
       <div className="space-y-1.5">
         <Label htmlFor="billing_account">Account on this bill</Label>
-        <Select value={value.choice} onValueChange={(choice) => onChange({ ...value, choice })}>
+        <Select value={value.choice} disabled={locked} onValueChange={(choice) => onChange({ ...value, choice })}>
           <SelectTrigger id="billing_account">
             <SelectValue />
           </SelectTrigger>
@@ -46,7 +129,9 @@ export function BillAccountFields({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          For mobile, internet and similar bills: the account, mobile or connection number printed on the bill.
+          {locked
+            ? "Chosen on the material request."
+            : "For mobile, internet and similar bills: the account, mobile or connection number printed on the bill."}
         </p>
       </div>
       {value.choice === NEW_ACCOUNT && (

@@ -13,25 +13,35 @@
  * walk-in customer shouldn't have to wait on an accountant just to get a
  * payment link).
  *
- * Contrast with postpaid aggregators (src/lib/aggregator-invoicing.ts),
- * which consolidates many cases into one aggregator-billed statement, and
+ * Postpaid partner cases are invoiced the same way, one invoice per case; the
+ * older combined run (src/lib/aggregator-invoicing.ts) and this refuse to bill
+ * a case the other already has. Contrast also with
  * VO renewals (src/lib/vo-renewal.ts), which bill recurring periods after
  * a case is already active.
  */
+import { casesOnCombinedInvoices, ON_COMBINED_INVOICE } from "@/lib/case-combined-billing";
+import { caseBillingOf } from "@/lib/case-billing";
+import { termEndDate } from "@/lib/vo-term";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { handleStatementFinalized } from "@/lib/tally-handoff-server";
 import { dispatchProforma } from "@/lib/send-proforma";
 import { logAudit } from "@/lib/audit";
 import { caseDisplayName } from "@/lib/case-workflow";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 
 interface CaseForInvoicing {
   id: string;
+  case_number?: string | null;
   rate: number | null;
   start_date: string | null;
   tenure_months: number | null;
+  tenure_extra_days?: number | null;
   case_source: "aggregator" | "direct";
   bill_to: "aggregator" | "client" | null;
+  aggregator_id?: string | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   client_gst_number: string | null;
   client_name: string;
   client_company_name: string | null;
@@ -44,6 +54,8 @@ interface CaseForInvoicing {
     gst_number: string | null;
     same_state_as_twv: boolean | null;
     billing_mode?: "proforma_first" | "gst_direct" | null;
+    /** Needed for cases with no profile: a postpaid partner is billed itself. */
+    billing_method?: string | null;
   } | null;
 }
 
@@ -114,14 +126,19 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
     throw new CaseInvoicingError("Case has no rate set — cannot generate an invoice.", 400);
   }
 
-  if (caseData.case_source === "aggregator" && !caseData.bill_to) {
+  // Postpaid partner cases recorded no choice: the partner is billed.
+  const billTo = caseData.case_source === "aggregator"
+    ? caseBillingOf({ ...caseData, aggregator_id: caseData.aggregator_id ?? "aggregator" }).billTo ?? caseData.bill_to
+    : null;
+
+  if (caseData.case_source === "aggregator" && !billTo) {
     throw new CaseInvoicingError(
       "Bill-to (aggregator or client) must be selected before generating this case's invoice.",
       400,
     );
   }
 
-  const billToAggregator = caseData.case_source === "aggregator" && caseData.bill_to === "aggregator";
+  const billToAggregator = billTo === "aggregator";
 
   const buyerGstin = billToAggregator
     ? caseData.aggregator?.gst_number ?? null
@@ -147,11 +164,14 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
   // renewal statements (src/lib/vo-renewal.ts) only bill again once this
   // whole term is ending, not month-to-month within it.
   const periodStart = caseData.start_date ?? new Date().toISOString().slice(0, 10);
-  const tenureMonths = caseData.tenure_months && caseData.tenure_months > 0 ? caseData.tenure_months : 12;
-  const periodEndDate = new Date(periodStart);
-  periodEndDate.setMonth(periodEndDate.getMonth() + tenureMonths);
-  periodEndDate.setDate(periodEndDate.getDate() - 1);
-  const periodEnd = periodEndDate.toISOString().slice(0, 10);
+  // No term, no invoice: a silent 12-month fallback would bill a term nobody chose.
+  const tenureMonths = caseData.tenure_months;
+  const periodEnd = tenureMonths && tenureMonths > 0
+    ? termEndDate(periodStart, tenureMonths, caseData.tenure_extra_days ?? 0)
+    : null;
+  if (!tenureMonths || !periodEnd) {
+    throw new CaseInvoicingError("The case has no term set — choose the term before generating an invoice.", 400);
+  }
 
   // The line item always names the end client, whoever is being billed. When
   // the aggregator is the buyer this is the only place its invoice says which
@@ -161,12 +181,12 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
   // each bundled case (src/lib/aggregator-invoicing.ts).
   const endClientName = caseDisplayName(caseData);
 
-  // Aggregator-sourced cases honor the aggregator's choice; direct-client
-  // cases carry their own billing_mode (no aggregator to hold one), which
-  // defaults to proforma_first at creation.
-  const billingMode: "proforma_first" | "gst_direct" = caseData.case_source === "aggregator"
-    ? (caseData.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct")
-    : (caseData.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first");
+  // A profile case keeps the type it was sold with; otherwise partner cases follow
+  // the partner and direct cases their own.
+  const billingMode = caseBillingOf({
+    ...caseData,
+    aggregator_id: caseData.case_source === "aggregator" ? caseData.aggregator_id ?? "aggregator" : null,
+  }).invoiceType;
 
   return {
     billTo: billToAggregator ? "aggregator" : "client",
@@ -175,7 +195,12 @@ export function computeCaseInvoice(caseData: CaseForInvoicing): CaseInvoicePrevi
       : endClientName,
     buyerGstin,
     endClientName,
-    description: `Virtual Office License Fee — ${endClientName}`,
+    description: [
+      caseData.case_number,
+      "Virtual Office License Fee",
+      endClientName,
+      `${tenureMonths} months${caseData.tenure_extra_days ? ` ${caseData.tenure_extra_days} days` : ""}`,
+    ].filter(Boolean).join(" - "),
     periodStart,
     periodEnd,
     tenureMonths,
@@ -209,6 +234,23 @@ export async function createCaseInvoiceStatement(
 
   if (existing) {
     throw new CaseInvoicingError("An invoice already exists for this case.", 409);
+  }
+
+  if (caseData.aggregator_id && (await casesOnCombinedInvoices(supabase, caseData.aggregator_id)).has(caseData.id)) {
+    throw new CaseInvoicingError(ON_COMBINED_INVOICE, 409);
+  }
+
+  // Everything that sends or chases this invoice reads the case's bill_to. A
+  // postpaid case has none recorded, which they would all take to mean the end
+  // client, so record who is billed before the invoice exists.
+  if (caseData.case_source === "aggregator" && !caseData.bill_to) {
+    const { error: billToError } = await supabase
+      .from("cases")
+      .update({ bill_to: computed.billTo })
+      .eq("id", caseData.id);
+    if (billToError) {
+      throw new CaseInvoicingError(`Could not record who this case is billed to: ${billToError.message}`, 500);
+    }
   }
 
   const {
@@ -257,11 +299,16 @@ export async function createCaseInvoiceStatement(
     .select("id")
     .single();
 
+  // Two requests at once: the database allows only one live case invoice.
+  if (error?.code === "23505") {
+    throw new CaseInvoicingError("An invoice already exists for this case.", 409);
+  }
   if (error || !statement) {
     throw new CaseInvoicingError(`Failed to create case invoice: ${error?.message}`, 500);
   }
 
   await advanceCaseStage(supabase, caseData.id, "invoiced");
+  await refreshAgreementInvoiceRef(supabase, caseData.id);
 
   const handoff = await handleStatementFinalized(supabase, statement.id, billingMode, "case_invoice_request");
 

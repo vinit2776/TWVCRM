@@ -56,18 +56,21 @@ export function PreapproveAccountFields({
   bill,
   value,
   onChange,
+  alwaysOn,
 }: {
   bill: VendorBill;
   value: PreapprovalValue;
   onChange: (value: PreapprovalValue) => void;
+  /** Show the limits without the tick-box, for a form whose whole purpose is the setup. */
+  alwaysOn?: boolean;
 }) {
   const total = Number(bill.total_amount);
   const existing = bill.account_rule;
   const set = (patch: Partial<PreapprovalValue>) => onChange({ ...value, ...patch });
 
   return (
-    <div className="space-y-3 rounded-lg border px-3 py-3">
-      <label className="flex items-start gap-2 text-sm cursor-pointer">
+    <div className={alwaysOn ? "space-y-3" : "space-y-3 rounded-lg border px-3 py-3"}>
+      {!alwaysOn && <label className="flex items-start gap-2 text-sm cursor-pointer">
         <input type="checkbox" className="mt-1" checked={value.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
         <span>
           <span className="font-medium">
@@ -78,8 +81,8 @@ export function PreapproveAccountFields({
             {existing ? ` · now ${formatCurrency(existing.expected_amount)} ±${existing.tolerance_percent}%` : ""}
           </span>
         </span>
-      </label>
-      {value.enabled && (
+      </label>}
+      {(alwaysOn || value.enabled) && (
         <>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
@@ -134,8 +137,9 @@ export function AutoApprovalBanner({ bill }: { bill: VendorBill }) {
       <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-start gap-3" data-testid="auto-approval-banner">
         <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
         <p>
-          <span className="font-medium">Auto-approved and sent to Accounts.</span>
-          {bill.payment_batch_date ? ` Payment date ${formatDate(bill.payment_batch_date)}.` : ""}
+          {/* Once money has moved, a scheduled date would only mislead. */}
+          <span className="font-medium">{bill.payment_status === "unpaid" ? "Auto-approved and sent to Accounts." : "Auto-approved."}</span>
+          {bill.payment_status === "unpaid" && bill.payment_batch_date ? ` Payment date ${formatDate(bill.payment_batch_date)}.` : ""}
           {bill.auto_approval_note ? ` ${bill.auto_approval_note.replace("Auto-approved · ", "")}` : ""}
         </p>
       </div>

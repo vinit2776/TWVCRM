@@ -24,6 +24,7 @@
  * prepaid-only field and is null for postpaid — so voBillParty would fall
  * through and name the client, which is the wrong answer for all 51 of them.
  */
+import { caseBillingOf } from "@/lib/case-billing";
 
 export type RenewalPartyKind = "aggregator" | "client";
 
@@ -50,6 +51,8 @@ export interface RenewalRoutableCase {
   client_phone?: string | null;
   aggregator_id?: string | null;
   bill_to?: "aggregator" | "client" | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   aggregator?: {
     name?: string | null;
     billing_method?: string | null;
@@ -84,7 +87,7 @@ export function renewalRecipients(c: RenewalRoutableCase): RenewalRouting {
     return { billing: client, headsUp: null, blocked: null };
   }
 
-  const isPostpaid = c.aggregator?.billing_method === "postpaid";
+  const isPostpaid = caseBillingOf(c).postpaid;
 
   // Postpaid aggregators are invoiced monthly in arrears for all their cases,
   // so the aggregator is always the billing party. bill_to is a prepaid-only

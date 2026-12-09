@@ -225,6 +225,7 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 | Terminate an **active** contract | `admin`, `manager` |
 | **Withdraw** a never-activated contract (draft/sent/viewed/accepted → stored as `terminated`) | `admin`, `manager`, `sales_rep` — not renewal drafts (use Cancel Renewal) |
 | Facility tickets | `fms`, `admin` |
+| Spend on a task / work order | **Raise:** anyone working on or who reported the ticket (any role). It is a material request (`purchase_requests.facility_issue_id`). **Approve:** `manager`/`admin` under the usual MR limit and budget rules, choosing PO or no PO; **nobody approves their own** (403). Closing the ticket never waits for it. See `docs/plans/task-spend.md` |
 | `coordinator` scope | Sales + Operations + Procurement (create/edit **own** MRs, view everything, **no approvals**) + day-to-day Facility. **No** Finance, Payroll, Attendance or Admin — sidebar hides them, `isCoordinatorBlockedPath` (`src/lib/restricted-roles.ts`) redirects typed URLs, API role lists refuse writes |
 | Void billing statements | `admin` only |
 | Withdraw an unverified payment report (Report paid) | the reporter, `admin`, `accounts` — only while it is still unverified; `POST /api/queries/payment-reports/[id]/withdraw`; never for booking reports |
@@ -238,6 +239,8 @@ A book's `current_balance` is the sum of its `petty_cash_ledger` rows (migration
 
 1. **Procurement** (`/procurement/bills/[id]`): Create bills, attach invoices. `admin` approves/rejects — `manager` cannot (`canApproveOrReject` in `src/app/api/procurement/bills/[id]/route.ts` is `role === "admin"`). **No payment recording here.**
 2. **Finance > Acc Payables** (`/accounting/vendor-payments/[id]`): `accounts`/`admin`/`office_admin` record payments on approved bills only. Uses `VendorEmailBanner` (`src/components/finance-intelligence/vendor-email-banner.tsx`) to prompt for missing vendor emails.
+
+`vendor_bills`, `vendor_bill_payments` and `vendor_bill_tds` are **server-write only** (migration `00789`): signed-in users can read them, not write them. A new write goes through an API route that checks the role and then uses `createAdminClient()`. `src/lib/__tests__/vendor-bill-server-writes.test.ts` enforces this.
 
 ### Price tolerance (goods POs)
 
@@ -590,6 +593,7 @@ Applied first to the AMC warnings (item not received, delivery challan, asset de
 - **Pick the number against every branch, not just `main`.** `schema_migrations` keys on the prefix alone, so if two files share a number `db push` records the first and silently skips the rest — no error, the columns just never exist. `main` is not the source of truth here: people run `db push` from feature branches, so production is routinely ahead of `main`. CI runs `.github/scripts/check-migration-numbers.mjs`, which compares what your branch introduces against `main` and every remote branch; run it locally with `node .github/scripts/check-migration-numbers.mjs` before pushing. Re-check right before merging — the number can be taken while your PR is open.
 - Test migrations locally first: `npx supabase db push` against your local instance.
 - RLS is mandatory on every table containing user data. Default policy: deny all, then allow specific.
+- A new `SECURITY DEFINER` function skips RLS, and Supabase lets `anon` and `authenticated` execute every new function. In the same migration, `REVOKE ALL ON FUNCTION <name>(<args>) FROM PUBLIC, anon, authenticated;` and call it with `createAdminClient()` after checking the caller in the route. If signed-in users must call it directly, revoke `PUBLIC, anon` and check `auth.uid()` inside; never trust a user id passed as an argument. A changed argument list creates a new function with the open defaults, so revoke again.
 - Reversible migrations where possible — include a rollback path in the PR description for destructive changes.
 - Never query Supabase from client components with the anon key without RLS — RLS is your only protection on the wire.
 

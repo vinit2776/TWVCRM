@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { applyUserActiveChange } from "@/lib/staff-access";
 
 const VALID_ROLES = [
   "admin", "manager", "sales_rep", "floor_manager", "accounts",
@@ -40,11 +41,11 @@ export async function PATCH(
   // Check if current user is admin
   const { data: currentUser } = await supabase
     .from("users")
-    .select("role")
+    .select("id, role, is_active")
     .eq("auth_id", user.id)
     .single();
 
-  if (!currentUser || currentUser.role !== "admin") {
+  if (!currentUser || currentUser.role !== "admin" || !currentUser.is_active) {
     return NextResponse.json({ error: "Only admins can update user roles" }, { status: 403 });
   }
 
@@ -93,5 +94,11 @@ export async function PATCH(
     changes,
   });
 
-  return NextResponse.json({ data });
+  // A linked staff member's door access follows the user's active flag.
+  const access =
+    typeof allowedFields.is_active === "boolean" && before?.is_active !== allowedFields.is_active
+      ? await applyUserActiveChange(admin, id, allowedFields.is_active, currentUser.id)
+      : null;
+
+  return NextResponse.json({ data, access });
 }

@@ -1,3 +1,4 @@
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { updateCaseSchema } from "@/lib/validations";
@@ -36,7 +37,7 @@ export async function GET(
       supabase
         .from("cases")
         .select(
-          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, billing_method, billing_mode), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
+          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, email_domain, billing_method, billing_mode), billing_profile:aggregator_billing_profiles!cases_billing_profile_id_fkey(invoice_email), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
         )
         .eq("id", id)
         .single(),
@@ -134,11 +135,12 @@ export async function PATCH(
   // Keep the expiry honest when either of its inputs moves. A stale end_date
   // would leave the renewal cron chasing the wrong date rather than none.
   const patch: Record<string, unknown> = { ...result.data };
-  const touchesTerm = "start_date" in patch || "tenure_months" in patch;
+  const touchesTerm = "start_date" in patch || "tenure_months" in patch || "tenure_extra_days" in patch;
   if (touchesTerm) {
     const startDate = (patch.start_date as string | undefined) ?? oldCase?.start_date;
     const tenure = (patch.tenure_months as number | undefined) ?? oldCase?.tenure_months;
-    const derived = caseEndDate(startDate, tenure);
+    const extraDays = (patch.tenure_extra_days as number | undefined) ?? (oldCase?.tenure_extra_days as number | undefined) ?? 0;
+    const derived = caseEndDate(startDate, tenure, extraDays);
     // Renewal advances end_date beyond the original term, so only ever move
     // it forward — never pull a renewed case back to its first term's end.
     if (derived && (!oldCase?.end_date || derived > oldCase.end_date)) {
@@ -241,6 +243,10 @@ export async function PATCH(
         );
       }
     }
+  }
+
+  if (result.data.agreement_fee_display !== undefined || result.data.agreement_print_format !== undefined) {
+    await refreshAgreementInvoiceRef(await createAdminClient(), id);
   }
 
   // An address change never rebuilds an agreement by itself. The stored

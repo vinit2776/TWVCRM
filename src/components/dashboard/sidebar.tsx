@@ -56,6 +56,7 @@ import {
   CalendarCheck,
   FileSpreadsheet,
   BadgeIndianRupee,
+  ClipboardCheck,
   Flame,
   Flag,
   Inbox,
@@ -94,6 +95,7 @@ function CountPill({ count, label }: { count: number; label: string }) {
 const BADGE_LABELS: Record<SidebarBadgeKey, (n: number) => string> = {
   queries_awaiting: (n) => `${n} ${n === 1 ? "query" : "queries"} waiting on you`,
   payments_to_verify: (n) => `${n} reported ${n === 1 ? "payment" : "payments"} to verify`,
+  approvals_waiting: (n) => `${n} ${n === 1 ? "approval" : "approvals"} waiting for you`,
 };
 
 type NavSection = {
@@ -114,6 +116,7 @@ const topNavItems: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, roles: null },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon, roles: ["admin"] },
   { href: "/my-tickets", label: "My Tickets", icon: Ticket, roles: null },
+  { href: "/approvals", label: "Approvals", icon: ClipboardCheck, roles: ["admin", "manager"], badge: "approvals_waiting" },
   // Queries sits here rather than under Finance because it spans modules —
   // a thread can hang off a statement, a vendor bill, a contract or a PO.
   // Roles mirror ANY_QUERY_ROLE in src/lib/queries/registry.ts.
@@ -196,6 +199,7 @@ const navSections: NavSection[] = [
     items: [
       { href: "/aggregators", label: "Aggregators", icon: Handshake, roles: [...LEGACY_ROLES, "coordinator"] },
       { href: "/cases",       label: "Cases",       icon: Briefcase, roles: [...LEGACY_ROLES, "coordinator"] },
+      { href: "/aggregators/invoices", label: "VO Invoices", icon: Receipt, roles: ["admin", "manager", "accounts", "sales_rep"] },
     ],
   },
   {

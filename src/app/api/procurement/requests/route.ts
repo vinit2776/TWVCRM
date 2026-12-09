@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
+import { requestAccountFields, resolveRequestAccount } from "@/lib/procurement/request-account";
 import { exceedsProposalCap, lineContractTotal, proposalCapMessage } from "@/lib/procurement/proposal-cap";
 import { PROCUREMENT_APPROVAL_THRESHOLDS, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
 
@@ -30,6 +31,7 @@ const createPrSchema = z.object({
   tolerance_requested_percent: z.number().int().min(0).max(PRICE_TOLERANCE_MAX_PERCENT).default(0),
   tolerance_reason: z.string().trim().optional().nullable(),
   items: z.array(createPrItemSchema).min(1, "At least one item is required"),
+  ...requestAccountFields,
   submit: z.boolean().optional(), // If true, create in "submitted" state
 
   // Reimbursement fields — only used when department='reimbursement'. Identifies
@@ -139,6 +141,15 @@ export async function GET(request: NextRequest) {
   const { data, error, count } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // Tag requests raised from a ticket. A second query, not a join, so the list still
+  // loads if the link column is not there yet.
+  const rows = (data ?? []) as unknown as Array<{ facility_issue_id?: string | null; facility_issue?: unknown }>;
+  const issueIds = [...new Set(rows.map((r) => r.facility_issue_id).filter((v): v is string => !!v))];
+  if (issueIds.length) {
+    const { data: issues } = await supabase.from("facility_issues").select("id, issue_number").in("id", issueIds);
+    for (const row of rows) row.facility_issue = issues?.find((i) => i.id === row.facility_issue_id) ?? null;
+  }
+
   return NextResponse.json({
     data,
     pagination: {
@@ -169,7 +180,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: msg || "Invalid request data" }, { status: 400 });
   }
 
-  const { items, submit, ...prData } = parsed.data;
+  const { items, submit, billing_account_id, new_billing_account, ...prData } = parsed.data;
   // Service/AMC contracts bill fixed cycle amounts — tolerance never applies.
   if (prData.department === "amc") {
     prData.tolerance_requested_percent = 0;
@@ -214,11 +225,15 @@ export async function POST(request: NextRequest) {
   // trigger, company-scoped via prData.company_id — see
   // 00541_procurement_number_counters.sql.
   const status = submit ? "submitted" : "draft";
+  const account = await resolveRequestAccount(dbUser, { billing_account_id, new_billing_account });
+  if ("error" in account) return NextResponse.json({ error: account.error }, { status: account.status });
 
   const { data: pr, error: prError } = await supabase
     .from("purchase_requests")
     .insert({
       ...prData,
+      // Only sent when chosen, so requests keep saving before the column exists.
+      ...(account.accountId ? { billing_account_id: account.accountId } : {}),
       status,
       requested_by: dbUser.id,
       total_estimated_amount: totalEstimated,

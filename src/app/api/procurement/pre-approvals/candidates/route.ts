@@ -1,0 +1,54 @@
+import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
+import { findRecurringCandidates } from "@/lib/procurement/recurring-candidates";
+
+const LOOKBACK_MONTHS = 9;
+
+/** Approved bills that look like one recurring charge but have no pre-approval yet. */
+export async function GET() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { data: dbUser } = await supabase.from("users").select("role").eq("auth_id", user.id).single();
+  if (dbUser?.role !== "admin") return NextResponse.json({ error: "Only admin can review recurring bills" }, { status: 403 });
+
+  const since = new Date();
+  since.setMonth(since.getMonth() - LOOKBACK_MONTHS);
+  const [billsRes, rulesRes] = await Promise.all([
+    supabase
+      .from("vendor_bills")
+      .select("id, vendor_id, billing_account_id, invoice_date, total_amount")
+      .eq("approval_status", "approved")
+      .is("electricity_bill_id", null)
+      .is("service_report_id", null)
+      .gte("invoice_date", since.toISOString().slice(0, 10))
+      .not("approval_status", "in", DEAD_BILL_STATUSES_FILTER),
+    supabase.from("procurement_recurring_bill_rules").select("vendor_id, account_id").eq("status", "active"),
+  ]);
+  if (billsRes.error || rulesRes.error) return NextResponse.json({ error: "Could not look for recurring bills" }, { status: 500 });
+
+  const rules = rulesRes.data ?? [];
+  const found = findRecurringCandidates(billsRes.data ?? [], {
+    activeAccountIds: new Set(rules.filter((r) => r.account_id).map((r) => r.account_id as string)),
+    vendorsWithUnmappedRule: new Set(rules.filter((r) => !r.account_id).map((r) => r.vendor_id)),
+  });
+  if (found.length === 0) return NextResponse.json({ data: [] });
+
+  const vendorIds = [...new Set(found.map((c) => c.vendor_id))];
+  const accountIds = found.map((c) => c.account_id).filter(Boolean) as string[];
+  const [vendors, accounts] = await Promise.all([
+    supabase.from("procurement_vendors").select("id, name").in("id", vendorIds),
+    accountIds.length ? supabase.from("vendor_billing_accounts").select("id, account_number, label").in("id", accountIds) : Promise.resolve({ data: [] as { id: string; account_number: string; label: string }[] }),
+  ]);
+  const vendorName = new Map((vendors.data ?? []).map((v) => [v.id, v.name]));
+  const accountById = new Map((accounts.data ?? []).map((a) => [a.id, a]));
+  return NextResponse.json({
+    data: found.map((c) => ({
+      ...c,
+      vendor_name: vendorName.get(c.vendor_id) ?? "Vendor",
+      account_label: c.account_id ? accountById.get(c.account_id)?.label ?? null : null,
+      account_number: c.account_id ? accountById.get(c.account_id)?.account_number ?? null : null,
+    })),
+  });
+}

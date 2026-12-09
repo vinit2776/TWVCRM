@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { loadBillingAccounts } from "@/lib/procurement/billing-accounts-server";
+import { loadBillingAccounts, loadRequestAccount } from "@/lib/procurement/billing-accounts-server";
 
 const ALLOWED_ROLES = ["admin", "manager", "office_admin", "coordinator", "accounts", "viewer"];
 
-export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id: vendorId } = await params;
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -16,7 +16,12 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    return NextResponse.json({ data: await loadBillingAccounts(supabase, vendorId) });
+    const poId = new URL(request.url).searchParams.get("po_id");
+    const requestAccount = poId ? await loadRequestAccount(supabase, poId) : null;
+    return NextResponse.json({
+      data: await loadBillingAccounts(supabase, vendorId),
+      request_account_id: requestAccount?.vendor_id === vendorId ? requestAccount.id : null,
+    });
   } catch (err) {
     console.error("[billing-accounts]", err instanceof Error ? err.message : "unknown error");
     return NextResponse.json({ error: "Could not load the vendor's accounts" }, { status: 500 });
