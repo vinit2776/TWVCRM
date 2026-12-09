@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { hasStaffAccess } from "@/lib/account-access";
 
 /**
  * GET /api/me
@@ -23,9 +24,11 @@ export async function GET() {
 
     const { data } = await supabase
       .from("users")
-      .select("id, role, full_name, email, phone")
+      .select("id, role, full_name, email, phone, is_active")
       .eq("auth_id", user.id)
       .single();
+
+    if (!hasStaffAccess(data ?? null)) return NextResponse.json({ role: null });
 
     return NextResponse.json({
       id: data?.id ?? null,

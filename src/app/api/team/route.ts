@@ -62,6 +62,9 @@ export async function POST(request: NextRequest) {
         role: userRole,
         phone: phone || null,
         full_name,
+        // The new-login trigger starts every row inactive (00798); an admin
+        // creating staff is the one path that switches it on.
+        is_active: true,
       })
       .eq("auth_id", authData.user.id);
 
