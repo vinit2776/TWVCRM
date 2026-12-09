@@ -2,9 +2,11 @@ import { exceedsProposalCap, proposalCapMessage } from "@/lib/procurement/propos
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
+import { recordSpendDecision } from "@/lib/task-spend-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { z } from "zod";
-import { PROCUREMENT_APPROVAL_THRESHOLDS, PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
+import { PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
 import { computeOrderedQtyMap } from "@/lib/procurement/pr-status";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
@@ -24,6 +26,8 @@ const patchPrSchema = z.discriminatedUnion("action", [
     // Admin-only escape hatch for repeat / pre-approved orders where a fresh
     // vendor quotation adds no value. Mirrors payment_override_reason on contracts.
     quotation_override_reason: z.string().min(1).optional(),
+    // Spend raised from a ticket only: whether a purchase order must be issued.
+    po_required: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("reject"),
@@ -120,20 +124,6 @@ const AMC_FIELDS = [
   "advance_payment_mode", "advance_notes",
 ] as const;
 
-/** Read approval threshold from app_settings, fall back to constant. */
-async function getApprovalThreshold(supabase: Awaited<ReturnType<typeof createClient>>): Promise<number> {
-  const { data } = await supabase
-    .from("app_settings")
-    .select("value")
-    .eq("key", "procurement_approval_threshold")
-    .maybeSingle();
-  if (data?.value) {
-    const parsed = parseInt(data.value, 10);
-    if (!isNaN(parsed)) return parsed;
-  }
-  return PROCUREMENT_APPROVAL_THRESHOLDS.ADMIN_REQUIRED_ABOVE;
-}
-
 /** Generate next signed approval code for PRs */
 async function generateApprovalCode(supabase: Awaited<ReturnType<typeof createClient>>, entityId: string): Promise<string> {
   const { count } = await supabase
@@ -167,6 +157,12 @@ export async function GET(
   ]);
 
   if (error || !data) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+
+  if (data.facility_issue_id) {
+    const { data: issue } = await supabase
+      .from("facility_issues").select("id, issue_number, title").eq("id", data.facility_issue_id).maybeSingle();
+    data.facility_issue = issue;
+  }
 
   // Only procurement roles can access
   if (!["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role)) {
@@ -298,6 +294,7 @@ export async function PATCH(
         tolerance_percent: 0,
         tolerance_decided_by: null,
         tolerance_decided_at: null,
+        ...(pr.facility_issue_id ? { spend_po_required: null } : {}),
       };
       break;
     }
@@ -316,6 +313,9 @@ export async function PATCH(
     case "approve": {
       if (pr.status !== "submitted") {
         return NextResponse.json({ error: "Only submitted PRs can be approved" }, { status: 422 });
+      }
+      if (pr.facility_issue_id && pr.requested_by === dbUser.id) {
+        return NextResponse.json({ error: "You raised this spend, so someone else has to approve it" }, { status: 403 });
       }
       const requiresAdmin = pr.total_estimated_amount > approvalThreshold;
       if (requiresAdmin && dbUser.role !== "admin") {
@@ -510,6 +510,9 @@ export async function PATCH(
         approved_at: new Date().toISOString(),
         rejection_reason: null,
         approval_code: approvalCode,
+        ...(pr.facility_issue_id
+          ? { spend_po_required: parsed.data.po_required ?? pr.spend_po_suggested ?? false }
+          : {}),
       };
       break;
     }
@@ -677,6 +680,15 @@ export async function PATCH(
     performedBy: dbUser.id,
     changes: auditChanges,
   });
+
+  if (pr.facility_issue_id && (parsed.data.action === "approve" || parsed.data.action === "reject")) {
+    await recordSpendDecision(pr, {
+      approved: parsed.data.action === "approve",
+      poRequired: updatePayload.spend_po_required === true,
+      reason: parsed.data.action === "reject" ? parsed.data.rejection_reason : null,
+      decidedBy: dbUser.id,
+    });
+  }
 
   return NextResponse.json({ data: updated });
 }

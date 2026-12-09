@@ -225,6 +225,7 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 | Terminate an **active** contract | `admin`, `manager` |
 | **Withdraw** a never-activated contract (draft/sent/viewed/accepted → stored as `terminated`) | `admin`, `manager`, `sales_rep` — not renewal drafts (use Cancel Renewal) |
 | Facility tickets | `fms`, `admin` |
+| Spend on a task / work order | **Raise:** anyone working on or who reported the ticket (any role). It is a material request (`purchase_requests.facility_issue_id`). **Approve:** `manager`/`admin` under the usual MR limit and budget rules, choosing PO or no PO; **nobody approves their own** (403). Closing the ticket never waits for it. See `docs/plans/task-spend.md` |
 | `coordinator` scope | Sales + Operations + Procurement (create/edit **own** MRs, view everything, **no approvals**) + day-to-day Facility. **No** Finance, Payroll, Attendance or Admin — sidebar hides them, `isCoordinatorBlockedPath` (`src/lib/restricted-roles.ts`) redirects typed URLs, API role lists refuse writes |
 | Void billing statements | `admin` only |
 | Withdraw an unverified payment report (Report paid) | the reporter, `admin`, `accounts` — only while it is still unverified; `POST /api/queries/payment-reports/[id]/withdraw`; never for booking reports |
