@@ -21,6 +21,7 @@ import { PAYMENT_BATCH_TYPES, PAYMENT_BATCH_TYPE_LABELS } from "@/lib/constants"
 import { Checkbox } from "@/components/ui/checkbox";
 import { Receipt } from "lucide-react";
 import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
+import { WaitingRow } from "@/components/approvals/waiting-row";
 import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 // ---------------------------------------------------------------------------
@@ -627,29 +628,7 @@ function WaitingList({ onDecideHere }: { onDecideHere: () => void }) {
   const late = items.filter((i) => isLate(i));
   const today = items.filter((i) => !isLate(i));
 
-  const row = (i: WaitingItem) => {
-    const rowBody = (
-      <>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="text-[10px] px-1.5 py-0 bg-purple-100 text-purple-800 shrink-0">{i.label}</Badge>
-            <p className="text-sm font-medium truncate">{i.title}</p>
-          </div>
-          <p className="text-xs text-muted-foreground truncate mt-0.5">{i.subtitle}</p>
-        </div>
-        <span className={`text-xs shrink-0 ml-3 ${isLate(i) ? "font-semibold text-red-700" : "text-muted-foreground"}`}>
-          {timeAgo(i.created_at)}
-        </span>
-      </>
-    );
-    const cls = "flex w-full items-center rounded-md border bg-card px-3 py-2.5 text-left hover:bg-muted/40 transition-colors";
-    // Kinds this page can decide in place send you to the Decide tab; the rest open their own page.
-    return i.inline && i.link === "/approvals" ? (
-      <button key={i.id} type="button" className={cls} onClick={onDecideHere}>{rowBody}</button>
-    ) : (
-      <Link key={i.id} href={i.link} className={cls}>{rowBody}</Link>
-    );
-  };
+  const row = (i: WaitingItem) => <WaitingRow key={i.id} item={i} onDecideHere={onDecideHere} />;
 
   if (items.length === 0) {
     return (
