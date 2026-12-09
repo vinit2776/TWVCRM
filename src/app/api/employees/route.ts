@@ -12,6 +12,8 @@ const createSchema = z.object({
   department:  z.string().nullable().optional(),
   designation: z.string().nullable().optional(),
   location_id: z.string().uuid().nullable().optional(),
+  // Optional: create the staff record already linked to this CRM user.
+  crm_user_id: z.string().uuid().nullable().optional(),
 });
 
 export async function GET() {
@@ -48,13 +50,26 @@ export async function POST(request: NextRequest) {
   const parsed = createSchema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
 
+  if (parsed.data.crm_user_id) {
+    const { data: crmUser } = await admin.from("users").select("id").eq("id", parsed.data.crm_user_id).single();
+    if (!crmUser) return NextResponse.json({ error: "CRM user not found" }, { status: 404 });
+  }
+
+  // Only send crm_user_id when a link is requested, so creating a plain staff record
+  // does not depend on the column existing (migration 00802).
+  const { crm_user_id: linkUserId, ...fields } = parsed.data;
   const { data: emp, error } = await admin
     .from("employees")
-    .insert(parsed.data)
+    .insert(linkUserId ? { ...fields, crm_user_id: linkUserId } : fields)
     .select()
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    if (error.code === "23505" && parsed.data.crm_user_id) {
+      return NextResponse.json({ error: "That CRM user is already linked to another employee" }, { status: 409 });
+    }
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
 
   // cosec_ref_id is normally assigned by the column default (migration 00800). If the
   // database does not have that default yet, assign it here, retrying on a clash.

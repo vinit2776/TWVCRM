@@ -37,10 +37,13 @@ import {
   Clock,
   AlertTriangle,
   XCircle,
+  Link2,
+  Link2Off,
 } from "lucide-react";
 import Link from "next/link";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { matchCrmUsers, type MatchUser } from "@/lib/employee-crm-match";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -53,6 +56,7 @@ interface Employee {
   designation: string | null;
   location_id: string | null;
   cosec_ref_id: number | null;
+  crm_user_id?: string | null;
   nfc_card_number: string | null;
   is_active: boolean;
   created_at: string;
@@ -173,10 +177,18 @@ export default function EmployeesPage() {
   // Add employee dialog
   const [addOpen, setAddOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
+  const EMPTY_FORM = {
     full_name: "", phone: "", email: "",
     department: "", designation: "", location_id: "",
-  });
+    crm_user_id: "", // set only by "Add to COSEC" on a CRM user, so the new record is linked
+  };
+  const [form, setForm] = useState(EMPTY_FORM);
+
+  // CRM link dialog
+  const [crmUsers, setCrmUsers] = useState<MatchUser[]>([]);
+  const [linkDialog, setLinkDialog] = useState<Employee | null>(null);
+  const [linkSearch, setLinkSearch] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
 
   // Card dialog — assign or unassign
   const [cardDialog, setCardDialog] = useState<{
@@ -239,10 +251,13 @@ export default function EmployeesPage() {
         enrollments: enrollByEmp.get(emp.id) ?? [],
       }));
 
-      // Merge CRM users that don't already exist in employees (matched by email)
+      // Merge CRM users that have no employee record: not linked, and not matched by email
       const employeeEmails = new Set(enriched.map(e => e.email?.toLowerCase()).filter(Boolean));
-      const crmUsers = (usersRes.data ?? []) as { id: string; full_name: string; email: string | null; phone: string | null; role: string; is_active: boolean }[];
+      const linkedUserIds = new Set(enriched.map(e => e.crm_user_id).filter(Boolean) as string[]);
+      const crmUsers = (usersRes.data ?? []) as MatchUser[];
+      setCrmUsers(crmUsers);
       for (const u of crmUsers) {
+        if (linkedUserIds.has(u.id)) continue;
         if (u.email && employeeEmails.has(u.email.toLowerCase())) continue;
         enriched.push({
           id: u.id,
@@ -332,6 +347,7 @@ export default function EmployeesPage() {
           department: form.department || null,
           designation: form.designation || null,
           location_id: form.location_id || null,
+          crm_user_id: form.crm_user_id || null,
         }),
       });
       const data = await res.json();
@@ -339,7 +355,7 @@ export default function EmployeesPage() {
 
       toast.success(`${form.full_name} created`);
       setAddOpen(false);
-      setForm({ full_name: "", phone: "", email: "", department: "", designation: "", location_id: "" });
+      setForm(EMPTY_FORM);
 
       // Auto-provision after creating
       if (data.id) {
@@ -362,6 +378,44 @@ export default function EmployeesPage() {
       toast.error(err instanceof Error ? err.message : "Error");
     } finally {
       setSaving(false);
+    }
+  }
+
+  // ── CRM link ───────────────────────────────────────────────────────────────
+
+  async function handleLink(emp: Employee, userId: string) {
+    setLinkBusy(true);
+    try {
+      const res = await fetch(`/api/employees/${emp.id}/link-crm-user`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: userId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not link");
+      toast.success(`${emp.full_name} linked to the CRM user`);
+      setLinkDialog(null);
+      load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not link");
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleUnlink(emp: Employee) {
+    setLinkBusy(true);
+    try {
+      const res = await fetch(`/api/employees/${emp.id}/link-crm-user`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not unlink");
+      toast.success(`${emp.full_name} unlinked. Door access is unchanged.`);
+      setLinkDialog(null);
+      load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not unlink");
+    } finally {
+      setLinkBusy(false);
     }
   }
 
@@ -524,7 +578,7 @@ export default function EmployeesPage() {
               Attendance
             </Button>
           </Link>
-          <Button size="sm" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={() => { setForm(EMPTY_FORM); setAddOpen(true); }}>
             <UserPlus className="h-4 w-4 mr-2" />
             Add Employee
           </Button>
@@ -616,6 +670,12 @@ export default function EmployeesPage() {
                       {emp.is_crm_user && (
                         <Badge className="bg-blue-50 text-blue-700 border-blue-200 text-xs">CRM User</Badge>
                       )}
+                      {!emp.is_crm_user && emp.crm_user_id && (
+                        <Badge className="bg-blue-50 text-blue-700 border-blue-200 text-xs">
+                          <Link2 className="h-3 w-3 mr-1" />
+                          CRM linked{crmUsers.find(u => u.id === emp.crm_user_id) ? ` · ${crmUsers.find(u => u.id === emp.crm_user_id)!.role}` : ""}
+                        </Badge>
+                      )}
                       {emp.cosec_ref_id && (
                         <span className="text-xs text-muted-foreground font-mono">#{emp.cosec_ref_id}</span>
                       )}
@@ -664,13 +724,24 @@ export default function EmployeesPage() {
                         variant="outline"
                         size="sm"
                         onClick={() => {
-                          setForm(prev => ({ ...prev, full_name: emp.full_name, email: emp.email ?? "", phone: emp.phone ?? "" }));
+                          setForm({ ...EMPTY_FORM, full_name: emp.full_name, email: emp.email ?? "", phone: emp.phone ?? "", crm_user_id: emp.id });
                           setAddOpen(true);
                         }}
                         title="Create an employee record to enable COSEC enrollment"
                       >
                         <UserPlus className="h-3.5 w-3.5 mr-1" />
                         Add to COSEC
+                      </Button>
+                    )}
+                    {!emp.is_crm_user && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { setLinkSearch(""); setLinkDialog(emp); }}
+                        title={emp.crm_user_id ? "See or remove the CRM link" : "Link this staff record to a CRM user"}
+                      >
+                        {emp.crm_user_id ? <Link2Off className="h-3.5 w-3.5 mr-1" /> : <Link2 className="h-3.5 w-3.5 mr-1" />}
+                        {emp.crm_user_id ? "CRM link" : "Link CRM user"}
                       </Button>
                     )}
                     {!emp.is_crm_user && (pendingCount > 0 || failures.length > 0) && emp.is_active && (
@@ -794,6 +865,75 @@ export default function EmployeesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* CRM link dialog */}
+      {linkDialog && (() => {
+        const emp = linkDialog;
+        const linkedIds = new Set(employees.map(e => e.crm_user_id).filter(Boolean) as string[]);
+        const current = emp.crm_user_id ? crmUsers.find(u => u.id === emp.crm_user_id) : null;
+        const suggestions = matchCrmUsers(emp, crmUsers, linkedIds);
+        const q = linkSearch.trim().toLowerCase();
+        const searchHits = q.length >= 2
+          ? crmUsers.filter(u => !linkedIds.has(u.id) && (u.full_name.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q))).slice(0, 6)
+          : [];
+        const row = (u: MatchUser, note?: string) => (
+          <div key={u.id} className="flex items-center justify-between gap-3 rounded-md border p-2.5">
+            <div className="min-w-0">
+              <div className="text-sm font-medium truncate">{u.full_name} <span className="text-xs font-normal text-muted-foreground">· {u.role}</span></div>
+              <div className="text-xs text-muted-foreground truncate">{[u.email, u.phone].filter(Boolean).join(" · ")}{note ? ` · ${note}` : ""}</div>
+              {!u.is_active && <div className="text-xs text-amber-700">CRM login is currently inactive. Linking does not change door access.</div>}
+            </div>
+            <Button size="sm" disabled={linkBusy} onClick={() => handleLink(emp, u.id)}>Link</Button>
+          </div>
+        );
+        return (
+          <Dialog open onOpenChange={() => { if (!linkBusy) setLinkDialog(null); }}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle>CRM link — {emp.full_name}</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3 py-1">
+                {emp.crm_user_id ? (
+                  <>
+                    <div className="rounded-md border bg-blue-50/50 p-3 text-sm">
+                      Linked to <b>{current?.full_name ?? "a CRM user"}</b>{current ? ` (${current.role})` : ""}.
+                      If that CRM user is deactivated, this person&apos;s door access is suspended on every device; reactivating restores it.
+                    </div>
+                    <p className="text-xs text-muted-foreground">Unlinking does not change door access.</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-muted-foreground">
+                      Link only if this person has a CRM login. If they don&apos;t, leave it: nothing else is needed. Linking never changes door access today; it only makes access follow the login from now on.
+                    </p>
+                    {suggestions.length > 0 && (
+                      <div className="space-y-2">
+                        <Label className="text-xs">Possible matches</Label>
+                        {suggestions.map(m => row(m.user, `matched on ${m.reasons.join(", ")}`))}
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">Search CRM users</Label>
+                      <Input placeholder="Name or email" value={linkSearch} onChange={e => setLinkSearch(e.target.value)} />
+                      {q.length >= 2 && searchHits.length === 0 && <div className="text-xs text-muted-foreground">No unlinked CRM user found.</div>}
+                      {searchHits.map(u => row(u))}
+                    </div>
+                  </>
+                )}
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setLinkDialog(null)} disabled={linkBusy}>Close</Button>
+                {emp.crm_user_id && (
+                  <Button variant="destructive" onClick={() => handleUnlink(emp)} disabled={linkBusy}>
+                    {linkBusy && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                    Unlink
+                  </Button>
+                )}
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        );
+      })()}
 
       {/* Card assign dialog */}
       {cardDialog?.mode === "assign" && (
