@@ -2896,6 +2896,7 @@ export interface PurchaseOrder {
   companies?: Pick<Company, "id" | "name" | "brand_name" | "gstin" | "address" | "city" | "state" | "pincode" | "phone" | "email"> | null;
   orderer?: { id: string; full_name?: string; email?: string } | null;
   purchase_requests?: (Pick<PurchaseRequest, "id" | "pr_number" | "department" | "approval_code" | "approved_at" | "expenditure_type"> & {
+    billing_account_id?: string | null;
     approver?: { id: string; full_name?: string; email?: string } | null;
   }) | null;
   purchase_order_items?: PurchaseOrderItem[];
