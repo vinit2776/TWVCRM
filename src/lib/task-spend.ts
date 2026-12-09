@@ -30,6 +30,9 @@ export interface SpendBill {
   payment_status: string | null;
   total_amount: number;
   amount_paid: number;
+  created_at?: string | null;
+  approved_at?: string | null;
+  payment_batch_date?: string | null;
 }
 
 export interface SpendRequest {
