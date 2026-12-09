@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { uuidToRefId } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -56,9 +55,10 @@ export async function POST(request: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  // Deterministic cosec_ref_id in the 50001–89999 range (matches sequence intent)
-  const cosecRefId = uuidToRefId(emp.id, 50001, 89999);
-  await admin.from("employees").update({ cosec_ref_id: cosecRefId }).eq("id", emp.id);
+  // cosec_ref_id is assigned by the column default (next_employee_cosec_ref_id()).
+  if (!emp.cosec_ref_id) {
+    return NextResponse.json({ error: "Employee saved without a device ref ID" }, { status: 500 });
+  }
 
   logAudit(admin, {
     entityType: "employee",
@@ -68,5 +68,5 @@ export async function POST(request: NextRequest) {
     changes: { created: { old: null, new: emp.full_name } },
   });
 
-  return NextResponse.json({ ...emp, cosec_ref_id: cosecRefId }, { status: 201 });
+  return NextResponse.json(emp, { status: 201 });
 }
