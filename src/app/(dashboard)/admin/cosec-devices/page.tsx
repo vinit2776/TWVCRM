@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
+import { DeviceCapabilityFields } from "@/components/admin/device-capability-fields";
+import { capabilityPayload, matchPreset, readerLabel } from "@/lib/device-capabilities";
 import { Wifi, WifiOff, Plus, Pencil, Loader2, ShieldCheck, AlertTriangle } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
@@ -49,6 +51,8 @@ interface CosecDevice {
   is_enabled: boolean;
   device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  supports_pin?: boolean;
   last_ping_at: string | null;
   last_ping_success: boolean | null;
   last_polled_at: string | null;
@@ -72,6 +76,8 @@ const EMPTY_FORM = {
   device_password: "",
   device_category: "entry_point" as "entry_point" | "business_centre",
   supports_biometric: true,
+  supports_card: true,
+  supports_pin: true,
 };
 
 export default function CosecDevicesPage() {
@@ -122,6 +128,8 @@ export default function CosecDevicesPage() {
       device_password: "", // never prefill password
       device_category: device.device_category ?? "entry_point",
       supports_biometric: device.supports_biometric ?? true,
+      supports_card: device.supports_card ?? true,
+      supports_pin: device.supports_pin ?? true,
     });
     setLiveTestResult(null);
     setDialogOpen(true);
@@ -172,7 +180,7 @@ export default function CosecDevicesPage() {
           device_ip: form.device_ip,
           device_port: form.device_port,
           device_category: form.device_category,
-          supports_biometric: form.supports_biometric,
+          ...capabilityPayload(form, editing),
           updated_at: new Date().toISOString(),
         };
         if (form.device_password) payload.device_password = form.device_password;
@@ -190,7 +198,7 @@ export default function CosecDevicesPage() {
           device_port: form.device_port,
           device_password: form.device_password,
           device_category: form.device_category,
-          supports_biometric: form.supports_biometric,
+          ...capabilityPayload(form, null),
         });
         if (error) throw error;
         toast.success("Device added");
@@ -325,9 +333,9 @@ export default function CosecDevicesPage() {
                                       Entry Point
                                     </Badge>
                                   )}
-                                  {!device.supports_biometric && (
+                                  {matchPreset(device) !== "biometric_nfc" && (
                                     <Badge variant="outline" className="text-xs border-slate-400 text-slate-600 bg-slate-50">
-                                      NFC Card Only
+                                      {readerLabel(device)}
                                     </Badge>
                                   )}
                                 </CardTitle>
@@ -459,39 +467,14 @@ export default function CosecDevicesPage() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <Label>Reader Capability</Label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setForm(f => ({ ...f, supports_biometric: true }))}
-                  className={`rounded-lg border p-3 text-left transition-colors ${
-                    form.supports_biometric
-                      ? "border-green-500 bg-green-50 ring-1 ring-green-400"
-                      : "border-border hover:border-green-300 hover:bg-green-50/40"
-                  }`}
-                >
-                  <p className="text-sm font-medium text-green-800">Biometric + NFC</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Has a fingerprint scanner. Members enroll biometric first, then optionally get a card.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setForm(f => ({ ...f, supports_biometric: false }))}
-                  className={`rounded-lg border p-3 text-left transition-colors ${
-                    !form.supports_biometric
-                      ? "border-slate-500 bg-slate-50 ring-1 ring-slate-400"
-                      : "border-border hover:border-slate-300 hover:bg-slate-50/40"
-                  }`}
-                >
-                  <p className="text-sm font-medium text-slate-700">NFC Card Only</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    No fingerprint scanner. Members get access via NFC card tap only.
-                  </p>
-                </button>
-              </div>
-            </div>
+            <DeviceCapabilityFields
+              value={{
+                supports_biometric: form.supports_biometric,
+                supports_card: form.supports_card,
+                supports_pin: form.supports_pin,
+              }}
+              onChange={(next) => setForm(f => ({ ...f, ...next }))}
+            />
 
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2 space-y-2">
