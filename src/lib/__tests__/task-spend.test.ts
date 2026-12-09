@@ -7,6 +7,7 @@ import {
   spendState,
   verbalApproverBlockReason,
   whatsappLink,
+  type SpendBill,
   type SpendPerson,
   type SpendRequest,
 } from "@/lib/task-spend";
@@ -70,7 +71,41 @@ describe("spendState", () => {
   it("separates PO and no-PO approvals", () => {
     expect(spendState(request({ status: "approved", spend_po_required: true }), ctx).label).toMatch(/PO to issue/);
     expect(spendState(request({ status: "po_created", spend_po_required: true, po_numbers: ["PO-1"] }), ctx).label).toMatch(/PO issued/);
-    expect(spendState(request({ status: "approved", spend_po_required: false }), ctx).waitingOn).toBe("Facility One");
+    const noPo = spendState(request({ status: "approved", spend_po_required: false }), ctx);
+    expect(noPo.waitingOn).toBe("Office admin");
+    expect(noPo.label).toMatch(/bill to add/);
+  });
+});
+
+describe("payment status from vendor bills", () => {
+  const ctx = { people: [...people, { id: "ac", full_name: "Accounts One", role: "accounts" }], threshold: 20000 };
+  const bill = (over: Partial<SpendBill> = {}): SpendBill => ({
+    id: "b1", bill_number: "VB-1", approval_status: "pending", payment_status: "unpaid", total_amount: 8500, amount_paid: 0, ...over,
+  });
+  const approved = (bills: SpendBill[], over: Partial<SpendRequest> = {}) =>
+    spendState(request({ status: "approved", spend_po_required: false, bills, ...over }), ctx);
+
+  it("waits on an admin while the bill is unapproved", () => {
+    const s = approved([bill()]);
+    expect(s.waitingOn).toBe("An admin");
+    expect(s.nextStep).toMatch(/VB-1/);
+    expect(s.contacts.map((c) => c.id)).toEqual(["a"]);
+  });
+
+  it("waits on accounts once approved but unpaid, including part paid", () => {
+    expect(approved([bill({ approval_status: "approved" })]).waitingOn).toBe("Accounts");
+    expect(approved([bill({ approval_status: "approved", amount_paid: 3000 })]).waitingOn).toBe("Accounts");
+  });
+
+  it("is paid only when every bill is paid in full", () => {
+    const paid = bill({ approval_status: "approved", amount_paid: 8500, payment_status: "paid" });
+    expect(approved([paid]).bucket).toBe("paid");
+    expect(approved([paid, bill({ id: "b2", approval_status: "approved", total_amount: 1000 })]).waitingOn).toBe("Accounts");
+  });
+
+  it("works the same for a spend that went through a PO", () => {
+    const s = approved([bill({ approval_status: "approved" })], { spend_po_required: true, po_numbers: ["PO-1"] });
+    expect(s.waitingOn).toBe("Accounts");
   });
 });
 

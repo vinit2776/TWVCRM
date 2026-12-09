@@ -82,7 +82,7 @@ Separate piece of work: making the top bar approvals harder to miss.
 - Approval uses `PATCH /api/procurement/requests/[id]` with `po_required`; self-approval is refused for task spends only.
 - Listed in Material Requests with a "From FA-…" tag, in the approval icon, in dashboard pending actions and as an in-app notification.
 - Task list: spend chip, "Waiting on", and spend filters. Totals and reminders are stage 4.
-- Approved spends are paid through the existing screens; payment status does not return to the ticket until stage 2.
+- Approved spends are paid through the existing screens. (Stage 2, section 10, now brings payment status back to the ticket.)
 - A typed vendor name is not added to the vendor list automatically.
 - The daily digest does not list task spends yet.
 - Sign-in now returns to the page that was asked for.
@@ -102,3 +102,12 @@ Rollback: revert the code; the columns can stay, or drop them with the SQL in th
 
 - Reminder timings above.
 - Whether a bill matching the approved amount still needs the bill approval (recommended: yes, one tap).
+
+## 10. Stage 2 as built (payment status, no-PO bills)
+
+- `00799_vendor_bill_task_spend.sql`: `vendor_bills.task_spend_pr_id`, set only when an approved spend with no PO is billed directly (`/procurement/bills/new?spend=<request id>`, prefilled; admin, manager, office admin).
+- A spend's bills are found through its PO, or through that column. The Spend card lists them and says: bill to add (office admin) → bill awaiting approval (admin) → approved, to be paid (accounts) → paid. Rejected or withdrawn bills are ignored.
+- A no-PO task spend no longer counts as "approved, not ordered" on the procurement dashboard and no longer shows the order checklist on its material request.
+- Not done: petty cash entries are not linked yet (pay from petty cash and quote the request number); the daily digest still omits task spends.
+
+Rollback: revert the code; drop the column with the SQL in the migration header.

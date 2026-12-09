@@ -144,9 +144,13 @@ export async function GET(request: NextRequest) {
 
   // ── Compute aggregates ────────────────────────────────────────────────────
 
-  // Records of money already paid are approved but will never be ordered.
-  const awaitingOrder = ((mrApprovedRes.data ?? []) as Array<{ total_estimated_amount?: number | null; spend_paid_on?: string | null }>)
-    .filter((r) => !r.spend_paid_on);
+  // Records of money already paid, and task spends approved without a PO, will never be ordered.
+  const awaitingOrder = ((mrApprovedRes.data ?? []) as Array<{
+    total_estimated_amount?: number | null;
+    spend_paid_on?: string | null;
+    facility_issue_id?: string | null;
+    spend_po_required?: boolean | null;
+  }>).filter((r) => !r.spend_paid_on && !(r.facility_issue_id && r.spend_po_required === false));
   const approvedMrValue = awaitingOrder.reduce(
     (sum: number, r: { total_estimated_amount?: number | null }) => sum + (r.total_estimated_amount ?? 0), 0
   );
