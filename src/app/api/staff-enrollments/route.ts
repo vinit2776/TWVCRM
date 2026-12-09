@@ -44,19 +44,24 @@ export async function GET() {
   const empIds = rows.map((r) => r.employee_id as string);
   const creatorIds = [...new Set(rows.map((r) => r.created_by).filter(Boolean) as string[])];
 
-  const [targets, access, creators] = await Promise.all([
+  const [targets, access, creators, entries] = await Promise.all([
     ids.length ? admin.from("staff_enrollment_targets").select("enrollment_id, state").in("enrollment_id", ids) : { data: [] },
     empIds.length
       ? admin.from("cosec_access_users").select("entity_id, enrollment_status").eq("user_type", "employee").neq("enrollment_status", "deleted").in("entity_id", empIds)
       : { data: [] },
     creatorIds.length ? admin.from("users").select("id, full_name").in("id", creatorIds) : { data: [] },
+    // Granted entries (event 101), to tell who has actually been let through a door.
+    empIds.length
+      ? admin.from("access_logs").select("entity_id, event_time").eq("user_type", "employee").eq("raw_event_id", 101).in("entity_id", empIds).order("event_time", { ascending: false }).limit(2000)
+      : { data: [] },
   ]);
 
   const creatorName = new Map((creators.data ?? []).map((u) => [u.id as string, u.full_name as string]));
   const data = rows.map((r) => {
     const ts = (targets.data ?? []).filter((t) => t.enrollment_id === r.id);
     const statuses = (access.data ?? []).filter((a) => a.entity_id === r.employee_id).map((a) => a.enrollment_status as string);
-    const stage = deriveStage({ pushed_at: r.pushed_at, cancelled_at: r.cancelled_at, targets: ts, accessStatuses: statuses });
+    const verified = !!r.pushed_at && (entries.data ?? []).some((e) => e.entity_id === r.employee_id && e.event_time >= r.pushed_at);
+    const stage = deriveStage({ pushed_at: r.pushed_at, cancelled_at: r.cancelled_at, targets: ts, accessStatuses: statuses, verified });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const emp = r.employee as any;
     return {
