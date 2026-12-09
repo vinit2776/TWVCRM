@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
+import { requestAccountVendorProblem } from "@/lib/procurement/billing-accounts-server";
 import { ITEM_UNITS } from "@/lib/constants";
 import { computeOrderedQtyMap, recalculatePrStatus } from "@/lib/procurement/pr-status";
 import { isPaidEarlierRequest } from "@/lib/task-spend-server";
@@ -456,6 +457,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (parsed.data.pr_id) {
+      const accountProblem = await requestAccountVendorProblem(supabase, parsed.data.pr_id, parsed.data.vendor_id);
+      if (accountProblem) return NextResponse.json({ error: accountProblem }, { status: 422 });
+    }
+
     const { data: po, error: poError } = await supabase
       .from("purchase_orders")
       .insert({
@@ -616,6 +622,8 @@ export async function POST(request: NextRequest) {
       error: `${goodsVendor.name} is a service provider — order from them through a service PO, not a goods PO.`,
     }, { status: 422 });
   }
+  const accountProblem = await requestAccountVendorProblem(supabase, pr.id, parsed.data.vendor_id);
+  if (accountProblem) return NextResponse.json({ error: accountProblem }, { status: 422 });
   if (!["approved", "partially_ordered"].includes(pr.status)) {
     return NextResponse.json({
       error: "A Purchase Order can only be created from an approved or partially ordered Purchase Request"
