@@ -80,26 +80,49 @@ export function buildDigestAuth(challenge: string, password: string, method: str
   const response = qop
     ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
     : md5(`${ha1}:${nonce}:${ha2}`);
-  const parts = [
-    `username="admin"`, `realm="${realm}"`, `nonce="${nonce}"`, `uri="${uri}"`,
-    `algorithm=MD5`, `response="${response}"`,
-  ];
+  // Same field order as curl: some embedded device web servers parse this header positionally.
+  const parts = [`username="admin"`, `realm="${realm}"`, `nonce="${nonce}"`, `uri="${uri}"`];
+  if (qop) parts.push(`cnonce="${cnonce}"`, `nc=${nc}`, `qop=${qop}`);
+  parts.push(`response="${response}"`);
   if (opaque) parts.push(`opaque="${opaque}"`);
-  if (qop) parts.push(`qop=${qop}`, `nc=${nc}`, `cnonce="${cnonce}"`);
+  parts.push(`algorithm=MD5`);
   return "Digest " + parts.join(", ");
 }
 
+/** Auth scheme each device last answered with, so repeat calls skip the probe request. */
+const authSchemeCache = new Map<string, "basic" | "digest">();
+
 /**
- * GET a device URL. Sends Basic first (older firmware); if the device answers
- * with a Digest challenge, retries once with Digest (newer firmware rejects Basic).
+ * GET a device URL. Newer firmware is Digest-only, older firmware takes Basic.
+ * With no cached scheme we probe without credentials (like curl) and answer the
+ * device's challenge; once learned, the scheme is reused.
  */
 async function cosecFetch(device: CosecDevice, url: string, timeoutMs: number): Promise<Response> {
   const signal = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(url, { method: "GET", headers: { Authorization: basicAuth(device.password) }, signal });
-  if (res.status !== 401) return res;
-  const digest = buildDigestAuth(res.headers.get("www-authenticate") ?? "", device.password, "GET", url);
-  if (!digest) return res;
-  return fetch(url, { method: "GET", headers: { Authorization: digest }, signal });
+  const key = `${device.ip}:${device.port}`;
+  const get = (authorization?: string) =>
+    fetch(url, { method: "GET", headers: authorization ? { Authorization: authorization } : {}, signal });
+
+  let challenge: string;
+  if (authSchemeCache.get(key) === "basic") {
+    const res = await get(basicAuth(device.password));
+    if (res.status !== 401) return res;
+    challenge = res.headers.get("www-authenticate") ?? "";
+  } else {
+    const probe = await get();
+    if (probe.status !== 401) return probe;
+    challenge = probe.headers.get("www-authenticate") ?? "";
+  }
+
+  const digest = buildDigestAuth(challenge, device.password, "GET", url);
+  if (digest) {
+    const res = await get(digest);
+    if (res.status !== 401) authSchemeCache.set(key, "digest");
+    return res;
+  }
+  const res = await get(basicAuth(device.password));
+  if (res.status !== 401) authSchemeCache.set(key, "basic");
+  return res;
 }
 
 function deviceUrl(device: CosecDevice, endpoint: string, params: Record<string, string | number>): string {
