@@ -49,7 +49,8 @@ export async function GET(request: NextRequest) {
     // MRs approved but not yet fully ordered
     scoped(supabase
       .from("purchase_requests")
-      .select("id, total_estimated_amount", { count: "exact" })
+      // Every column, so past-payment records can be left out even before that column exists.
+      .select("*")
       .in("status", ["approved", "partially_ordered"])),
 
     // MRs created this month by department
@@ -143,7 +144,10 @@ export async function GET(request: NextRequest) {
 
   // ── Compute aggregates ────────────────────────────────────────────────────
 
-  const approvedMrValue = (mrApprovedRes.data ?? []).reduce(
+  // Records of money already paid are approved but will never be ordered.
+  const awaitingOrder = ((mrApprovedRes.data ?? []) as Array<{ total_estimated_amount?: number | null; spend_paid_on?: string | null }>)
+    .filter((r) => !r.spend_paid_on);
+  const approvedMrValue = awaitingOrder.reduce(
     (sum: number, r: { total_estimated_amount?: number | null }) => sum + (r.total_estimated_amount ?? 0), 0
   );
 
@@ -205,7 +209,7 @@ export async function GET(request: NextRequest) {
     data: {
       // KPI cards
       mrPendingApproval:  mrPendingRes.count ?? 0,
-      mrApprovedCount:    mrApprovedRes.count ?? 0,
+      mrApprovedCount:    awaitingOrder.length,
       mrApprovedValue: approvedMrValue,
       mrThisMonth:        mrThisMonthRes.count ?? 0,
       openPoCount:        openPoRes.count ?? 0,

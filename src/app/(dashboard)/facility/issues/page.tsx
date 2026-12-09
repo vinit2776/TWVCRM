@@ -839,13 +839,15 @@ function computeTatBar(issue: FacilityIssue): { status: TatBarStatus; durationSe
   return { status, durationSec: total / 1000, delaySec: -(elapsed / 1000) };
 }
 
-type SpendFilter = "waiting_me" | "awaiting_approval" | "approved" | "sent_back" | "none";
+type SpendFilter = "waiting_me" | "awaiting_approval" | "approved" | "sent_back" | "to_repay" | "paid" | "none";
 
 const SPEND_FILTERS: { key: SpendFilter; label: string }[] = [
   { key: "waiting_me", label: "Waiting on me" },
   { key: "awaiting_approval", label: "Awaiting approval" },
   { key: "approved", label: "Approved" },
   { key: "sent_back", label: "Rejected" },
+  { key: "to_repay", label: "To be repaid" },
+  { key: "paid", label: "Paid" },
   { key: "none", label: "No spend" },
 ];
 

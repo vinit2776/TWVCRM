@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
-import { canWorkOnIssue, logIssueEvent } from "@/lib/facility";
+import { logIssueEvent } from "@/lib/facility";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
 import {
@@ -13,6 +13,7 @@ import {
   spendState,
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
+import { notSetUp, spendContext as context } from "@/lib/task-spend-access";
 
 const fields = {
   amount: z.number().positive("Enter the estimated amount").max(10_000_000),
@@ -37,37 +38,6 @@ const changeSchema = z.discriminatedUnion("action", [
 
 type Params = { params: Promise<{ id: string }> };
 
-async function context(issueId: string) {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
-
-  const { data: dbUser } = await supabase
-    .from("users").select("id, full_name, role").eq("auth_id", user.id).single();
-  if (!dbUser) return { error: NextResponse.json({ error: "User not found" }, { status: 403 }) };
-
-  const { data: issue } = await supabase
-    .from("facility_issues")
-    .select("id, issue_number, title, status, location_id, assigned_to, reported_by, location:locations(company_id)")
-    .eq("id", issueId)
-    .maybeSingle();
-  if (!issue) return { error: NextResponse.json({ error: "Ticket not found" }, { status: 404 }) };
-
-  // Whoever is doing or raised the work can ask for money for it, whatever their role.
-  const { data: collaborator } = await supabase
-    .from("facility_issue_collaborators")
-    .select("user_id").eq("issue_id", issueId).eq("user_id", dbUser.id).maybeSingle();
-  const canRaise =
-    issue.reported_by === dbUser.id ||
-    !!collaborator ||
-    (await canWorkOnIssue(supabase, issueId, dbUser));
-
-  return { supabase, dbUser, issue, canRaise };
-}
-
-const notSetUp = () =>
-  NextResponse.json({ error: "Task spend is not set up yet", not_set_up: true }, { status: 503 });
-
 export async function GET(_request: NextRequest, { params }: Params) {
   const { id } = await params;
   const ctx = await context(id);
@@ -79,12 +49,15 @@ export async function GET(_request: NextRequest, { params }: Params) {
   if (isSpendSchemaMissing(error)) return NextResponse.json({ data: null, not_set_up: true });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const [people, threshold, companies, vendors] = await Promise.all([
-    loadSpendPeople(admin, rows.map((r) => r.requested_by)),
+  const [people, threshold, companies, vendors, staff] = await Promise.all([
+    loadSpendPeople(admin, rows.flatMap((r) => [r.requested_by, r.spend_paid_staff_id].filter((v): v is string => !!v))),
     getApprovalThreshold(supabase),
     admin.from("companies").select("id, name, brand_name").order("name"),
     canRaise
       ? admin.from("procurement_vendors").select("id, name").eq("is_active", true).order("name")
+      : Promise.resolve({ data: [] }),
+    canRaise
+      ? admin.from("users").select("id, full_name").eq("is_active", true).order("full_name")
       : Promise.resolve({ data: [] }),
   ]);
   const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.full_name ?? null;
@@ -96,6 +69,13 @@ export async function GET(_request: NextRequest, { params }: Params) {
         ...row,
         requester_name: nameOf(row.requested_by),
         approver_name: nameOf(row.approved_by),
+        spend_bill_path: undefined,
+        has_bill: !!row.spend_bill_path,
+        staff_name: nameOf(row.spend_paid_staff_id ?? null),
+        can_confirm: row.status === "submitted" && !!row.spend_paid_on && row.spend_verbal_approver_id === dbUser.id,
+        can_repay:
+          row.status === "approved" && row.spend_paid_by === "staff" && !row.spend_repaid_on &&
+          ["admin", "accounts"].includes(dbUser.role) && row.spend_paid_staff_id !== dbUser.id,
         state: spendState({ ...row, requester_name: nameOf(row.requested_by) }, { people, threshold, viewerId: dbUser.id }),
         decision_block: decisionBlockReason(dbUser, row, threshold),
         can_change: row.requested_by === dbUser.id || ["admin", "manager", "office_admin"].includes(dbUser.role),
@@ -107,6 +87,9 @@ export async function GET(_request: NextRequest, { params }: Params) {
       companies: companies.data ?? [],
       default_company_id: location?.company_id ?? null,
       vendors: vendors.data ?? [],
+      staff: staff.data ?? [],
+      approvers: people.filter((p) => p.role === "admin" || p.role === "manager").map(({ id: uid, full_name, role }) => ({ id: uid, full_name, role })),
+      viewer_id: dbUser.id,
     },
   });
 }
@@ -222,6 +205,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: "Only the person who raised it can change it" }, { status: 403 });
   }
 
+  if (input.action === "resubmit" && row.spend_paid_on) {
+    return NextResponse.json({ error: "Withdraw this past payment and enter it again" }, { status: 422 });
+  }
   const allowed = input.action === "resubmit" ? ["rejected"] : ["submitted", "rejected"];
   if (!allowed.includes(row.status)) {
     return NextResponse.json({ error: "This request has moved on and can no longer be changed here" }, { status: 422 });

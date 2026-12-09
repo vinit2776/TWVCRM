@@ -6,6 +6,22 @@ export type SpendDepartment = (typeof SPEND_DEPARTMENTS)[number];
 
 export const SPEND_RAISER_FALLBACK_ROLES = ["admin", "manager", "office_admin"];
 
+export const PAID_MODES = ["cash", "upi", "bank_transfer", "cheque", "card"] as const;
+export const REPAY_MODES = ["cash", "upi", "bank_transfer", "cheque"] as const;
+export const PAID_BY = ["company", "petty_cash", "staff"] as const;
+export const PAID_MODE_LABELS: Record<(typeof PAID_MODES)[number], string> = {
+  cash: "Cash",
+  upi: "UPI",
+  bank_transfer: "Bank transfer",
+  cheque: "Cheque",
+  card: "Card",
+};
+export const PAID_BY_LABELS: Record<(typeof PAID_BY)[number], string> = {
+  company: "Company account",
+  petty_cash: "Petty cash",
+  staff: "A staff member's own money",
+};
+
 export interface SpendRequest {
   id: string;
   pr_number: string;
@@ -15,6 +31,12 @@ export interface SpendRequest {
   requester_name?: string | null;
   spend_po_required: boolean | null;
   po_numbers?: string[];
+  // Set on a record of money already paid, approved verbally.
+  spend_paid_on?: string | null;
+  spend_paid_by?: string | null;
+  spend_paid_staff_id?: string | null;
+  spend_verbal_approver_id?: string | null;
+  spend_repaid_on?: string | null;
 }
 
 export interface SpendPerson {
@@ -24,7 +46,7 @@ export interface SpendPerson {
   phone?: string | null;
 }
 
-export type SpendBucket = "awaiting_approval" | "approved" | "sent_back" | "withdrawn";
+export type SpendBucket = "awaiting_approval" | "approved" | "sent_back" | "withdrawn" | "to_repay" | "paid";
 export type SpendTone = "amber" | "blue" | "green" | "red" | "grey";
 
 export interface SpendState {
@@ -43,15 +65,33 @@ export interface SpendState {
 /** Managers approve up to the threshold; above it only admins. Nobody approves their own. */
 export function eligibleApprovers(
   people: SpendPerson[],
-  request: Pick<SpendRequest, "requested_by" | "total_estimated_amount">,
+  request: Pick<SpendRequest, "requested_by" | "total_estimated_amount" | "spend_verbal_approver_id">,
   threshold: number
 ): SpendPerson[] {
+  // A past payment can only be confirmed by the person said to have approved it.
+  if (request.spend_verbal_approver_id) {
+    return people.filter((p) => p.id === request.spend_verbal_approver_id);
+  }
   const needsAdmin = Number(request.total_estimated_amount) > threshold;
   return people.filter(
     (p) =>
       p.id !== request.requested_by &&
       (p.role === "admin" || (p.role === "manager" && !needsAdmin))
   );
+}
+
+/** Why this person cannot be named as having approved a past payment; null when they can. */
+export function verbalApproverBlockReason(
+  approver: { id: string; role: string } | undefined,
+  input: { amount: number; staffPaidId: string | null },
+  threshold: number
+): string | null {
+  if (!approver || !["admin", "manager"].includes(approver.role)) return "Name the manager or admin who approved it";
+  if (input.staffPaidId === approver.id) return "Nobody can approve money that is owed back to themselves";
+  if (approver.role !== "admin" && input.amount > threshold) {
+    return `Above ₹${threshold.toLocaleString("en-IN")}, name the admin who approved it`;
+  }
+  return null;
 }
 
 export function decisionBlockReason(
@@ -79,9 +119,22 @@ export function spendState(
     waitingOnViewer: !!ctx.viewerId && s.contacts.some((c) => c.id === ctx.viewerId),
   });
 
+  const paidEarlier = !!request.spend_paid_on;
+  const approver = ctx.people.find((p) => p.id === request.spend_verbal_approver_id);
+
   switch (request.status) {
     case "draft":
     case "submitted": {
+      if (paidEarlier) {
+        return done({
+          bucket: "awaiting_approval",
+          label: `${amount} · paid, to be confirmed`,
+          tone: "amber",
+          waitingOn: approver?.full_name ?? "The person named as approver",
+          nextStep: "Confirm you approved this payment, or say you did not",
+          contacts: approver ? [approver] : [],
+        });
+      }
       const approvers = eligibleApprovers(ctx.people, request, ctx.threshold);
       const adminOnly = Number(request.total_estimated_amount) > ctx.threshold;
       return done({
@@ -101,7 +154,9 @@ export function spendState(
         label: `${amount} · rejected`,
         tone: "red",
         waitingOn: requesterName,
-        nextStep: "Read the reason, then change it and send again, or withdraw it",
+        nextStep: paidEarlier
+          ? "Read the reason, check with the approver, then withdraw it and enter it again"
+          : "Read the reason, then change it and send again, or withdraw it",
         contacts: requester ? [requester] : [],
       });
     case "cancelled":
@@ -114,6 +169,27 @@ export function spendState(
         contacts: [],
       });
     default: {
+      if (paidEarlier) {
+        if (request.spend_paid_by === "staff" && !request.spend_repaid_on) {
+          const staff = ctx.people.find((p) => p.id === request.spend_paid_staff_id);
+          return done({
+            bucket: "to_repay",
+            label: `${amount} · to be repaid`,
+            tone: "blue",
+            waitingOn: "Accounts",
+            nextStep: `Repay ${staff?.full_name ?? "the staff member"} and record it here`,
+            contacts: ctx.people.filter((p) => p.role === "accounts" && p.id !== request.spend_paid_staff_id),
+          });
+        }
+        return done({
+          bucket: "paid",
+          label: `${amount} · ${request.spend_repaid_on ? "repaid" : "paid earlier"}`,
+          tone: "green",
+          waitingOn: null,
+          nextStep: "Nothing to do",
+          contacts: [],
+        });
+      }
       const hasPo = (request.po_numbers?.length ?? 0) > 0;
       if (request.spend_po_required && !hasPo) {
         return done({

@@ -3,7 +3,7 @@ import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
-import { recordSpendDecision } from "@/lib/task-spend-server";
+import { isPaidEarlierRequest, recordSpendDecision } from "@/lib/task-spend-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { z } from "zod";
 import { PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
@@ -221,6 +221,11 @@ export async function PATCH(
 
   const { action } = parsed.data;
   let updatePayload: Record<string, unknown> = {};
+
+  // A record of money already paid is confirmed on its ticket, never approved or re-sent here.
+  if (pr.spend_paid_on && ["submit", "approve", "reject", "resubmit"].includes(action)) {
+    return NextResponse.json({ error: "This is a record of a past payment. Answer it on the ticket" }, { status: 422 });
+  }
 
   switch (action) {
     case "submit": {
@@ -734,6 +739,9 @@ export async function PUT(
     .eq("id", id)
     .single();
   if (fetchError || !pr) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+  if (await isPaidEarlierRequest(supabase, id)) {
+    return NextResponse.json({ error: "A past payment cannot be edited. Withdraw it on the ticket and enter it again" }, { status: 422 });
+  }
 
   // A coordinator raises and edits their own requests only.
   if (dbUser.role === "coordinator" && pr.requested_by !== dbUser.id) {
