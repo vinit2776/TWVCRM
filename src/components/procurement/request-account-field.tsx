@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import type { ProcurementVendor, VendorBillingAccount } from "@/types";
 import { NEW_ACCOUNT, NO_ACCOUNT } from "./bill-account-fields";
 
@@ -87,12 +88,14 @@ export function RequestAccountField({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="space-y-1.5">
             <Label>Vendor</Label>
-            <Select value={value.vendorId} onValueChange={(vendorId) => onChange({ ...value, vendorId })}>
-              <SelectTrigger><SelectValue placeholder="Select vendor" /></SelectTrigger>
-              <SelectContent>
-                {vendors.map((v) => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              options={vendors.map((v) => ({ value: v.id, label: v.name }))}
+              value={value.vendorId}
+              onValueChange={(vendorId) => onChange({ ...value, vendorId })}
+              placeholder="Select vendor"
+              searchPlaceholder="Search vendors..."
+              emptyMessage="No vendor found"
+            />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="request-account-number">Account, mobile or connection number</Label>
