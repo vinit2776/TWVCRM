@@ -494,6 +494,18 @@ export function uuidToRefId(uuid: string, min: number, max: number): number {
   return min + (n % (max - min + 1));
 }
 
+/**
+ * Fallback employee ref IDs (50001–89999), used only when the database has no
+ * default for employees.cosec_ref_id. Starts at the hash of the employee id and
+ * steps forward so a clash on the unique column can be retried.
+ */
+export function employeeRefIdCandidates(employeeId: string, tries = 10): number[] {
+  const min = 50001;
+  const size = 89999 - min + 1;
+  const start = uuidToRefId(employeeId, min, 89999) - min;
+  return Array.from({ length: tries }, (_, k) => min + ((start + k) % size));
+}
+
 /** Generate a random 6-digit enrollment PIN */
 export function generatePin(): string {
   return String(Math.floor(100000 + Math.random() * 900000));

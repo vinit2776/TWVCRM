@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { uuidToRefId } from "@/lib/cosec";
+import { employeeRefIdCandidates } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -56,9 +56,22 @@ export async function POST(request: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  // Deterministic cosec_ref_id in the 50001–89999 range (matches sequence intent)
-  const cosecRefId = uuidToRefId(emp.id, 50001, 89999);
-  await admin.from("employees").update({ cosec_ref_id: cosecRefId }).eq("id", emp.id);
+  // cosec_ref_id is normally assigned by the column default (migration 00800). If the
+  // database does not have that default yet, assign it here, retrying on a clash.
+  if (!emp.cosec_ref_id) {
+    let assigned: number | null = null;
+    for (const candidate of employeeRefIdCandidates(emp.id)) {
+      const { error: refErr } = await admin
+        .from("employees")
+        .update({ cosec_ref_id: candidate })
+        .eq("id", emp.id);
+      if (!refErr) { assigned = candidate; break; }
+    }
+    if (assigned === null) {
+      return NextResponse.json({ error: "Employee saved but no device ref ID could be assigned" }, { status: 500 });
+    }
+    emp.cosec_ref_id = assigned;
+  }
 
   logAudit(admin, {
     entityType: "employee",
@@ -68,5 +81,5 @@ export async function POST(request: NextRequest) {
     changes: { created: { old: null, new: emp.full_name } },
   });
 
-  return NextResponse.json({ ...emp, cosec_ref_id: cosecRefId }, { status: 201 });
+  return NextResponse.json(emp, { status: 201 });
 }
