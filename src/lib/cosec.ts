@@ -8,6 +8,8 @@
  * API base: http://<device_ip>:<device_port>/device.cgi/<endpoint>?action=<action>&...
  */
 
+import { createHash, randomBytes } from "crypto";
+
 export interface CosecDevice {
   ip: string;
   port: number;
@@ -57,6 +59,49 @@ function basicAuth(password: string): string {
   return "Basic " + Buffer.from(`admin:${password}`).toString("base64");
 }
 
+/** Build an RFC 7616 (MD5, qop=auth) Digest header from a device's 401 challenge. */
+export function buildDigestAuth(challenge: string, password: string, method: string, url: string): string | null {
+  if (!/^\s*Digest\s/i.test(challenge)) return null;
+  const field = (name: string): string | undefined =>
+    challenge.match(new RegExp(`${name}="([^"]*)"`, "i"))?.[1] ??
+    challenge.match(new RegExp(`${name}=([^,\\s]+)`, "i"))?.[1];
+  const realm = field("realm");
+  const nonce = field("nonce");
+  if (realm === undefined || !nonce) return null;
+  const opaque = field("opaque");
+  const qop = field("qop")?.split(",").map((q) => q.trim()).includes("auth") ? "auth" : undefined;
+  const u = new URL(url);
+  const uri = u.pathname + u.search;
+  const md5 = (v: string) => createHash("md5").update(v).digest("hex");
+  const ha1 = md5(`admin:${realm}:${password}`);
+  const ha2 = md5(`${method}:${uri}`);
+  const nc = "00000001";
+  const cnonce = randomBytes(8).toString("hex");
+  const response = qop
+    ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
+    : md5(`${ha1}:${nonce}:${ha2}`);
+  const parts = [
+    `username="admin"`, `realm="${realm}"`, `nonce="${nonce}"`, `uri="${uri}"`,
+    `algorithm=MD5`, `response="${response}"`,
+  ];
+  if (opaque) parts.push(`opaque="${opaque}"`);
+  if (qop) parts.push(`qop=${qop}`, `nc=${nc}`, `cnonce="${cnonce}"`);
+  return "Digest " + parts.join(", ");
+}
+
+/**
+ * GET a device URL. Sends Basic first (older firmware); if the device answers
+ * with a Digest challenge, retries once with Digest (newer firmware rejects Basic).
+ */
+async function cosecFetch(device: CosecDevice, url: string, timeoutMs: number): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const res = await fetch(url, { method: "GET", headers: { Authorization: basicAuth(device.password) }, signal });
+  if (res.status !== 401) return res;
+  const digest = buildDigestAuth(res.headers.get("www-authenticate") ?? "", device.password, "GET", url);
+  if (!digest) return res;
+  return fetch(url, { method: "GET", headers: { Authorization: digest }, signal });
+}
+
 function deviceUrl(device: CosecDevice, endpoint: string, params: Record<string, string | number>): string {
   const base = `http://${device.ip}:${device.port}/device.cgi/${endpoint}`;
   const qs = Object.entries(params)
@@ -68,11 +113,7 @@ function deviceUrl(device: CosecDevice, endpoint: string, params: Record<string,
 
 async function cosecGet(device: CosecDevice, endpoint: string, params: Record<string, string | number>, timeoutMs = 8000): Promise<string> {
   const url = deviceUrl(device, endpoint, params);
-  const res = await fetch(url, {
-    method: "GET",
-    headers: { Authorization: basicAuth(device.password) },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await cosecFetch(device, url, timeoutMs);
   if (!res.ok) {
     throw new Error(`COSEC HTTP ${res.status} for ${endpoint}`);
   }
@@ -295,11 +336,7 @@ export async function readCardFromDevice(
         // not card reading, and caused the device to return card-no=0.
       });
 
-      const res = await fetch(url, {
-        method: "GET",
-        headers: { Authorization: basicAuth(device.password) },
-        signal: AbortSignal.timeout(Math.min(3000, remaining)),
-      });
+      const res = await cosecFetch(device, url, Math.min(3000, remaining));
 
       if (res.ok) {
         const xml = await res.text();
