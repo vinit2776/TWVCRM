@@ -57,6 +57,11 @@ function NewVendorBillForm() {
 
   const presetAccountId = searchParams.get("account_id");
   const [vendorId, setVendorId] = useState(searchParams.get("vendor_id") ?? "");
+  // Arriving from a recurring-bill shortcut changes only the query, so the page is not remounted.
+  const presetVendorId = searchParams.get("vendor_id");
+  useEffect(() => {
+    if (presetVendorId) setVendorId(presetVendorId);
+  }, [presetVendorId]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [dueDate, setDueDate] = useState("");
