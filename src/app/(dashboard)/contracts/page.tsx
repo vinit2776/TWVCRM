@@ -33,6 +33,7 @@ import { formatDate, formatCurrency } from "@/lib/utils";
 import type { Contract } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { PendingReleasesCard } from "@/components/contracts/pending-releases-card";
 
 type ContractWithQuotaCount = Contract & {
   lead?: { id: string; first_name: string; last_name: string; company?: string };
@@ -249,6 +250,8 @@ export default function ContractsPage() {
           )}
         </div>
       </div>
+
+      {["admin", "manager", "sales_rep", "accounts"].includes(userRole ?? "") && <PendingReleasesCard />}
 
       {loading ? <TableSkeleton rows={6} /> : contracts.length === 0 ? (
         <EmptyState
