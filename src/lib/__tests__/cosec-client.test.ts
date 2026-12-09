@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { parseUserDetails, getUserDetailsByRefId, pingDevice } from "../cosec";
+import { parseUserDetails, getUserDetailsByRefId, pingDevice, employeeRefIdCandidates } from "../cosec";
 
 const device = { ip: "1.2.3.4", port: 10600, password: "secret" };
 const digestChallenge =
@@ -49,5 +49,19 @@ describe("Digest-only device", () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response("", { status: 401, headers: { "WWW-Authenticate": digestChallenge } })));
     await expect(getUserDetailsByRefId({ ...device, port: 10602 }, 50001)).rejects.toThrow("COSEC HTTP 401");
+  });
+});
+
+describe("employeeRefIdCandidates", () => {
+  it("returns distinct IDs inside 50001-89999, starting at the id's hash", () => {
+    const ids = employeeRefIdCandidates("8a3f2c1e-0000-4000-8000-000000000000");
+    expect(ids).toHaveLength(10);
+    expect(new Set(ids).size).toBe(10);
+    expect(ids.every((n) => n >= 50001 && n <= 89999)).toBe(true);
+  });
+
+  it("wraps around at the top of the range instead of exceeding it", () => {
+    const ids = employeeRefIdCandidates("ffffffff-0000-4000-8000-000000000000", 50000);
+    expect(ids.every((n) => n >= 50001 && n <= 89999)).toBe(true);
   });
 });
