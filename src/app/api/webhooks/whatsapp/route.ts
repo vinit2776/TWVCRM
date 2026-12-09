@@ -40,6 +40,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { ingestInboundWhatsAppEnquiry, isInboundEvent } from "@/lib/whatsapp-intake";
 import { pickProfileName } from "@/lib/whatsapp-names";
+import { maskPhone } from "@/lib/utils";
 
 const WEBHOOK_TOKEN = process.env.MSG91_WEBHOOK_TOKEN?.trim() || undefined;
 
@@ -271,7 +272,7 @@ export async function POST(request: NextRequest) {
             changes: {
               sms_delivery: {
                 old: "sent",
-                new: `${statusLabel} (${channelLabel} to ${msg.to_number || "unknown"})`,
+                new: `${statusLabel} (${channelLabel} to ${maskPhone(msg.to_number)})`,
               },
               template: { old: null, new: msg.template_name || "unknown" },
             },
@@ -312,7 +313,7 @@ export async function POST(request: NextRequest) {
             lead_id: leadId,
             type: "note",
             subject: `${channelLabel} ${statusLabel} — ${msg.template_name || "message"}`,
-            description: `${channelLabel} to ${msg.to_number || "unknown"}: ${statusLabel}. Template: ${msg.template_name || "—"}`,
+            description: `${channelLabel} to ${maskPhone(msg.to_number)}: ${statusLabel}. Template: ${msg.template_name || "—"}`,
           }).then(({ error }) => { if (error) console.error("[webhook] activity insert failed:", error.message); });
         }
       }
