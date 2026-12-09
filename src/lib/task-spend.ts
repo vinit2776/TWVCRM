@@ -35,6 +35,28 @@ export interface SpendBill {
   payment_batch_date?: string | null;
 }
 
+/** A petty cash expense that pays a task spend with no PO. */
+export interface SpendPettyEntry {
+  id: string;
+  entry_number: string;
+  status: string; // pending_manager | pending_admin | approved | rejected
+  amount: number;
+  rejection_note?: string | null;
+  withdrawn_at?: string | null;
+  created_at?: string | null;
+  submitter_name?: string | null;
+}
+
+/** Live means still counting towards the spend: not rejected, not withdrawn. */
+export const livePettyEntries = (entries: SpendPettyEntry[] | undefined) =>
+  (entries ?? []).filter((e) => e.status !== "rejected" && !e.withdrawn_at);
+
+/** How much of an approved spend petty cash expenses may still cover. */
+export function pettyRemaining(approved: number, entries: SpendPettyEntry[] | undefined): number {
+  const used = livePettyEntries(entries).reduce((n, e) => n + Number(e.amount), 0);
+  return Math.max(0, Math.round((Number(approved) - used) * 100) / 100);
+}
+
 export interface SpendRequest {
   id: string;
   pr_number: string;
@@ -46,6 +68,8 @@ export interface SpendRequest {
   po_numbers?: string[];
   /** Live vendor bills (not rejected or withdrawn) that pay this spend. */
   bills?: SpendBill[];
+  /** Petty cash expenses that pay this spend. */
+  petty?: SpendPettyEntry[];
   // Set on a record of money already paid, approved verbally.
   spend_paid_on?: string | null;
   spend_paid_by?: string | null;
@@ -246,6 +270,31 @@ export function spendState(
           contacts: [],
         });
       }
+      const petty = livePettyEntries(request.petty);
+      if (petty.length > 0) {
+        const waiting = petty.filter((e) => e.status !== "approved");
+        if (waiting.length > 0) {
+          const first = waiting.find((e) => e.status === "pending_admin") ?? waiting[0];
+          const second = first.status === "pending_admin";
+          return done({
+            bucket: "approved",
+            label: `${amount} · petty cash expense awaiting approval`,
+            tone: "blue",
+            waitingOn: second ? "Accounts or an admin" : "A manager or admin",
+            nextStep: `Approve petty cash expense ${first.entry_number} on the Petty Cash page${second ? " (second approval)" : ""}`,
+            contacts: ctx.people.filter((p) => (second ? p.role === "accounts" || p.role === "admin" : p.role === "manager" || p.role === "admin")),
+          });
+        }
+        const paidOut = petty.reduce((n, e) => n + Number(e.amount), 0);
+        return done({
+          bucket: "paid",
+          label: `₹${paidOut.toLocaleString("en-IN")} of ${amount} · paid from petty cash`,
+          tone: "green",
+          waitingOn: null,
+          nextStep: "Nothing to do",
+          contacts: [],
+        });
+      }
       if (request.spend_po_required && !hasPo) {
         return done({
           bucket: "approved",
@@ -271,7 +320,7 @@ export function spendState(
         label: `${amount} · approved, bill to add`,
         tone: "green",
         waitingOn: "Office admin",
-        nextStep: "Add the vendor's bill against this approval. If a staff member paid from their own pocket, they claim it back here instead",
+        nextStep: "Add the vendor's bill against this approval, or pay it from petty cash. If a staff member paid from their own pocket, they claim it back here instead",
         contacts: ctx.people.filter((p) => p.role === "office_admin"),
       });
     }

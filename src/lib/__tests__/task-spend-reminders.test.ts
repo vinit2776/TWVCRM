@@ -92,6 +92,26 @@ describe("stuckItem", () => {
   });
 });
 
+describe("petty cash expense", () => {
+  const approved = (petty: StuckRequest["petty"]) =>
+    stuckItem(req({ status: "approved", spend_po_required: false, approved_at: daysAgo(9), petty }), ctx);
+  const entry = (over = {}) => ({ id: "e", entry_number: "PCE-1", status: "pending_manager", amount: 3000, created_at: daysAgo(2), ...over });
+
+  it("chases the manager, then accounts for the second approval", () => {
+    const one = approved([entry()])!;
+    expect(one.stage).toBe("petty_to_approve");
+    expect(one.overdue).toBe(true);
+    expect(one.recipients.map((p) => p.id).sort()).toEqual(["a", "m"]);
+    expect(approved([entry({ status: "pending_admin" })])!.recipients.map((p) => p.id).sort()).toEqual(["a", "ac"]);
+  });
+
+  it("is quiet once the expense is approved, and ignores rejected or withdrawn ones", () => {
+    expect(approved([entry({ status: "approved" })])).toBeNull();
+    expect(approved([entry({ status: "rejected" })])?.stage).toBe("bill_to_add");
+    expect(approved([entry({ withdrawn_at: daysAgo(1) })])?.stage).toBe("bill_to_add");
+  });
+});
+
 describe("reminderText", () => {
   it("makes the admin rung a different reminder from the first", () => {
     const base = { label: "Approval waiting", days: 2, nextStep: "Approve or reject" };

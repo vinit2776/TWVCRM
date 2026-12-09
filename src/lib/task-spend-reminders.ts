@@ -1,7 +1,7 @@
 // Where each task spend is stuck, for how long, and who should be nudged. Pure, so the daily reminder
 // job and the "stuck" list on the totals page say the same thing.
 
-import { spendState, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
+import { livePettyEntries, spendState, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
 
 export const REMINDER_MODES = ["off", "dry_run", "live"] as const;
 export type ReminderMode = (typeof REMINDER_MODES)[number];
@@ -19,6 +19,7 @@ export type StuckStage =
   | "bill_to_add"
   | "bill_to_approve"
   | "bill_to_pay"
+  | "petty_to_approve"
   | "claim_to_repay";
 
 /** Whole days before the first reminder, per stage. */
@@ -30,6 +31,7 @@ export const STAGE_AFTER_DAYS: Record<StuckStage, number> = {
   bill_to_add: 3,
   bill_to_approve: 1,
   bill_to_pay: 1,
+  petty_to_approve: 1,
   claim_to_repay: 2,
 };
 /** An approval nobody has decided reaches the admins at this many days. */
@@ -45,6 +47,7 @@ export const STAGE_LABELS: Record<StuckStage, string> = {
   bill_to_add: "Vendor bill to add",
   bill_to_approve: "Vendor bill waiting for approval",
   bill_to_pay: "Vendor bill approved, to be paid",
+  petty_to_approve: "Petty cash expense waiting for approval",
   claim_to_repay: "Staff claim to repay",
 };
 
@@ -103,6 +106,9 @@ export function stuckItem(
   } else if (bills.length > 0) {
     stage = "bill_to_pay";
     since = bills.map((b) => b.payment_batch_date ?? b.approved_at).filter(Boolean).sort()[0];
+  } else if (livePettyEntries(request.petty).some((e) => e.status !== "approved")) {
+    stage = "petty_to_approve";
+    since = livePettyEntries(request.petty).filter((e) => e.status !== "approved").map((e) => e.created_at).filter(Boolean).sort()[0];
   } else if (request.spend_po_required && (request.po_numbers?.length ?? 0) === 0) {
     stage = "po_to_issue";
     since = request.approved_at;

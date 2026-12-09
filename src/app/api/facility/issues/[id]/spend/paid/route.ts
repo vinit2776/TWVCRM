@@ -13,6 +13,7 @@ import {
   REPAY_MODES,
   SPEND_DEPARTMENTS,
   isSpendSchemaMissing,
+  livePettyEntries,
   verbalApproverBlockReason,
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
@@ -220,8 +221,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     if (!ctx.canRaise) {
       return NextResponse.json({ error: "Only people working on this ticket can claim money back on it" }, { status: 403 });
     }
-    if (row.status !== "approved" || row.spend_po_required !== false || row.spend_paid_on || (row.bills?.length ?? 0) > 0 || (row.po_numbers?.length ?? 0) > 0) {
-      return NextResponse.json({ error: "Only an approved spend with no purchase order and no vendor bill can be claimed" }, { status: 422 });
+    if (row.status !== "approved" || row.spend_po_required !== false || row.spend_paid_on || (row.bills?.length ?? 0) > 0 || (row.po_numbers?.length ?? 0) > 0 || livePettyEntries(row.petty).length > 0) {
+      return NextResponse.json({ error: "Only an approved spend with no purchase order, no vendor bill and no petty cash expense can be claimed" }, { status: 422 });
     }
     if (input.amount > Number(row.total_estimated_amount)) {
       return NextResponse.json(
