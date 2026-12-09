@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AttachToAccount, type AttachTarget } from "@/components/procurement/attach-to-account";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import type { RecurringBillRule } from "@/types";
@@ -140,17 +141,20 @@ interface Candidate {
   typical_amount: number;
   latest_bill_id: string;
   latest_invoice_date: string;
+  bill_ids: string[];
+  vendor_accounts: AttachTarget[];
 }
 
 /** Bills that repeat but have no pre-approval, so the admin can set each one up without hunting through invoices. */
 function LooksRecurring() {
   const [rows, setRows] = useState<Candidate[] | null>(null);
-  useEffect(() => {
+  const load = useCallback(() => {
     fetch("/api/procurement/pre-approvals/candidates")
       .then((r) => (r.ok ? r.json() : { data: [] }))
       .then((j) => setRows(j.data ?? []))
       .catch(() => setRows([]));
   }, []);
+  useEffect(() => { load(); }, [load]);
   if (!rows || rows.length === 0) return null;
   return (
     <div className="space-y-2">
@@ -173,6 +177,19 @@ function LooksRecurring() {
             <Button asChild size="sm" variant="outline">
               <Link href={`/procurement/bills/${c.latest_bill_id}?recurring=1`}>Review and set up</Link>
             </Button>
+            {c.vendor_accounts.length > 0 && (
+              <div className="w-full space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  This vendor already has a pre-approved account. If these are its older bills, attach them to it instead.
+                </p>
+                <AttachToAccount
+                  billIds={c.bill_ids}
+                  accounts={c.vendor_accounts}
+                  onDone={load}
+                  buttonLabel={`Attach ${c.bill_ids.length} bills`}
+                />
+              </div>
+            )}
           </CardContent>
         </Card>
       ))}
