@@ -8,7 +8,7 @@ import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft, Loader2, Truck, FileText, Calendar, CreditCard, Package, ExternalLink,
@@ -48,6 +48,7 @@ import { VendorBillDocuments } from "@/components/procurement/vendor-bill-docume
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
 import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import { RecurringSetupDialog } from "@/components/procurement/recurring-setup-dialog";
 import {
   AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
   type PreapprovalValue,
@@ -167,6 +168,8 @@ export default function VendorBillDetailPage() {
   // Discount / credit-note claims on this bill (reported by the Deductions card)
   const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
+  const [recurringOpen, setRecurringOpen] = useState(false);
+  const wantsRecurring = useSearchParams().get("recurring") === "1";
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
   const [approveToleranceAck, setApproveToleranceAck] = useState(false);
@@ -235,6 +238,11 @@ export default function VendorBillDetailPage() {
     }
     setLoading(false);
   }, [id, router]);
+
+  const canMakeRecurring = currentUserRole === "admin" && bill?.approval_status === "approved";
+  useEffect(() => {
+    if (wantsRecurring && canMakeRecurring) setRecurringOpen(true);
+  }, [wantsRecurring, canMakeRecurring]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -646,6 +654,21 @@ export default function VendorBillDetailPage() {
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
       <AutoApprovalBanner bill={bill} />
+      {currentUserRole === "admin" && bill.approval_status === "approved" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
+          <p>
+            {bill.account_rule
+              ? <>Recurring bill: {bill.billing_account?.account_number} · {bill.billing_account?.label}, usually {formatCurrency(bill.account_rule.expected_amount)} ±{bill.account_rule.tolerance_percent}%.</>
+              : "Does this bill repeat every month or quarter? Make it recurring so the next ones go straight to Accounts."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setRecurringOpen(true)}>
+            {bill.account_rule ? "Edit recurring setup" : "Make this a recurring bill"}
+          </Button>
+        </div>
+      )}
+      {recurringOpen && (
+        <RecurringSetupDialog bill={bill} open={recurringOpen} onOpenChange={setRecurringOpen} onSaved={fetchAll} />
+      )}
 
       {/* Header */}
       <div className="flex items-start justify-between gap-4">

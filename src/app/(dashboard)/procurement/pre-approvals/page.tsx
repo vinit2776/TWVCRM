@@ -130,6 +130,56 @@ function MapRuleCard({ rule, onDone }: { rule: UnmappedRule; onDone: () => void 
   );
 }
 
+interface Candidate {
+  vendor_id: string;
+  vendor_name: string;
+  account_id: string | null;
+  account_label: string | null;
+  account_number: string | null;
+  months: number;
+  typical_amount: number;
+  latest_bill_id: string;
+  latest_invoice_date: string;
+}
+
+/** Bills that repeat but have no pre-approval, so the admin can set each one up without hunting through invoices. */
+function LooksRecurring() {
+  const [rows, setRows] = useState<Candidate[] | null>(null);
+  useEffect(() => {
+    fetch("/api/procurement/pre-approvals/candidates")
+      .then((r) => (r.ok ? r.json() : { data: [] }))
+      .then((j) => setRows(j.data ?? []))
+      .catch(() => setRows([]));
+  }, []);
+  if (!rows || rows.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <div>
+        <h2 className="text-lg font-semibold">Looks recurring</h2>
+        <p className="text-sm text-muted-foreground">
+          The same vendor billed a similar amount in several months and none of these has a pre-approval. Open one to confirm and set it up.
+        </p>
+      </div>
+      {rows.map((c) => (
+        <Card key={`${c.vendor_id}-${c.account_id ?? "none"}`}>
+          <CardContent className="py-3 flex flex-wrap items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">{c.vendor_name}{c.account_label ? ` · ${c.account_label}` : ""}</p>
+              <p className="text-sm text-muted-foreground">
+                {c.months} months, about {formatCurrency(c.typical_amount)}, last {formatDate(c.latest_invoice_date)}
+                {c.account_number ? ` · ${c.account_number}` : " · no account number on these bills"}
+              </p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/procurement/bills/${c.latest_bill_id}?recurring=1`}>Review and set up</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
 export default function PreApprovalMappingPage() {
   const [rules, setRules] = useState<UnmappedRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +211,7 @@ export default function PreApprovalMappingPage() {
       ) : (
         rules.map((rule) => <MapRuleCard key={rule.id} rule={rule} onDone={load} />)
       )}
+      <LooksRecurring />
     </div>
   );
 }
