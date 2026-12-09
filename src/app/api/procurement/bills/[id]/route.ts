@@ -285,6 +285,10 @@ export async function PATCH(
     return NextResponse.json({ error: message, details: fieldErrors }, { status: 400 });
   }
 
+  // Signed-in users cannot write bills, payments or TDS rows directly (migration 00789),
+  // so these writes use the service role. The role checks in this handler are the gate.
+  const billWriter = createAdminClient();
+
   let updatePayload: Record<string, unknown> = {};
   // Extra audit-trail entries that don't come from the vendor_bills row diff
   // (e.g. partial_reason lives on vendor_bill_payments, but we want it
@@ -389,7 +393,7 @@ export async function PATCH(
       const paymentDate = parsed.data.payment_date ?? today;
 
       // Insert payment history record — capture ID for TDS linkage
-      const { data: paymentRow } = await supabase
+      const { data: paymentRow } = await billWriter
         .from("vendor_bill_payments")
         .insert({
           bill_id: id,
@@ -409,7 +413,7 @@ export async function PATCH(
       if (parsed.data.tds && paymentRow?.id) {
         const tds = parsed.data.tds;
         const pd = new Date(paymentDate);
-        await supabase.from("vendor_bill_tds").insert({
+        await billWriter.from("vendor_bill_tds").insert({
           bill_id: id,
           payment_id: paymentRow.id,
           section_code: tds.section_code,
@@ -1168,7 +1172,7 @@ export async function PATCH(
       // together (same vendor, reference and signing moment) — clear them together.
       afterBillUpdate = async () => {
         if (!bill.payment_reference || !bill.vendor_id) return;
-        const { data: siblings } = await supabase
+        const { data: siblings } = await billWriter
           .from("vendor_bills")
           .update({ cheque_signed_at: null, cheque_signed_by: null })
           .eq("vendor_id", bill.vendor_id)
@@ -1210,7 +1214,7 @@ export async function PATCH(
       }
       const signedAt = new Date().toISOString();
       // Sign this bill
-      const { error: signErr } = await supabase
+      const { error: signErr } = await billWriter
         .from("vendor_bills")
         .update({ cheque_signed_at: signedAt, cheque_signed_by: dbUser.id })
         .eq("id", id);
@@ -1241,7 +1245,7 @@ export async function PATCH(
 
         if (siblings && siblings.length > 0) {
           const siblingIds = siblings.map((s: { id: string }) => s.id);
-          await supabase
+          await billWriter
             .from("vendor_bills")
             .update({ cheque_signed_at: signedAt, cheque_signed_by: dbUser.id })
             .in("id", siblingIds);
@@ -1538,7 +1542,7 @@ export async function PATCH(
     }
   }
 
-  const { data: updated, error: updateError } = await supabase
+  const { data: updated, error: updateError } = await billWriter
     .from("vendor_bills")
     .update(updatePayload)
     .eq("id", id)
