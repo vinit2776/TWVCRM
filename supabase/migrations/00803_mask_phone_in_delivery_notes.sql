@@ -1,7 +1,9 @@
 -- The MSG91 delivery webhook used to write the recipient's full phone number into
 --   audit_trail.changes -> sms_delivery -> new   "Delivered (SMS to 919876543210)"
 --   activities.description                       "SMS to 919876543210: Delivered. Template: ..."
--- New notes are masked in code (maskPhone in src/lib/utils.ts, "XXXXXXXX3210").
+-- and the proposal routes wrote it into activities.description too, as
+--   "... sent via WhatsApp to 9876543210. Payment link: ..."
+-- New delivery notes are masked in code (maskPhone in src/lib/utils.ts, "XXXXXXXX3210").
 -- This masks the ones already written, to the same form: every digit but the last
 -- four becomes X.
 --
@@ -42,4 +44,4 @@ WHERE changes #>> '{sms_delivery,new}' ~ '(SMS|WhatsApp) to \+?[0-9][0-9 -]{4,}[
 UPDATE activities
 SET description = pg_temp.mask_phone_in_note(description)
 WHERE type = 'note'
-  AND description ~ '^(SMS|WhatsApp) to \+?[0-9][0-9 -]{4,}[0-9]';
+  AND description ~ '(SMS|WhatsApp) to \+?[0-9][0-9 -]{4,}[0-9]';
