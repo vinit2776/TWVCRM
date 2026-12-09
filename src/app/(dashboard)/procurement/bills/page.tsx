@@ -24,6 +24,7 @@ import { VendorBillsSummary, monthLabel } from "@/components/procurement/vendor-
 import { monthKey, type BillsMonthlySummary } from "@/lib/bills-monthly-summary";
 import { UnmappedPreapprovalsNotice } from "@/components/procurement/unmapped-preapprovals-notice";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
 
 type MonthlyPayload = BillsMonthlySummary & { openQueriesByBill: Record<string, number> };
 
@@ -158,6 +159,7 @@ function VendorBillsPageInner() {
   return (
     <div className="space-y-4">
       <UnmappedPreapprovalsNotice />
+      <RecurringDueCard />
       <PageBreadcrumb resetTo={{ label: "Vendor Bills" }} />
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>

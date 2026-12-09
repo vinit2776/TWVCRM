@@ -32,6 +32,7 @@ import { uploadQuotation } from "@/lib/procurement/upload-quotation";
 import { cyclesBetween, cycleFromUnit, CYCLE_COST_LABEL, CYCLE_ITEM_UNIT, CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { PROPOSAL_CAP_TOLERANCE, proposalCapMessage } from "@/lib/procurement/proposal-cap";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PriceToleranceField } from "@/components/procurement/price-tolerance-field";
 import {
   emptyRequestAccount, RequestAccountField, requestAccountPayload, requestAccountProblem,
@@ -1148,7 +1149,8 @@ export function MaterialRequestForm(props: MaterialRequestFormProps) {
           )}
 
           {showAccount && (
-            <div className="sm:col-span-2">
+            <div className="space-y-3 sm:col-span-2">
+              <RecurringBillCard context="request" />
               <RequestAccountField value={account} onChange={setAccount} canAdd={["admin", "manager", "office_admin"].includes(userRole)} />
             </div>
           )}
