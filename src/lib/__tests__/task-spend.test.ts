@@ -77,6 +77,35 @@ describe("spendState", () => {
   });
 });
 
+describe("staff claims", () => {
+  const ctx = { people: [...people, { id: "ac", full_name: "Accounts One", role: "accounts" }, { id: "s", full_name: "Staff One", role: "fms" }], threshold: 20000 };
+  const claimed = (over: Partial<SpendRequest> = {}) =>
+    spendState(request({
+      status: "approved", spend_po_required: false, total_estimated_amount: 8500,
+      spend_paid_on: "2026-12-05", spend_paid_by: "staff", spend_paid_staff_id: "s", spend_claim_amount: 7000, ...over,
+    }), ctx);
+
+  it("waits on accounts for the amount claimed, not the amount approved", () => {
+    const s = claimed();
+    expect(s.bucket).toBe("to_repay");
+    expect(s.waitingOn).toBe("Accounts");
+    expect(s.label).toMatch(/7,000.*claim to be repaid/);
+    expect(s.nextStep).toMatch(/Acc Payables/);
+    expect(s.contacts.map((c) => c.id)).toEqual(["ac"]);
+  });
+
+  it("is finished once repaid", () => {
+    const s = claimed({ spend_repaid_on: "2026-12-08" });
+    expect(s.bucket).toBe("paid");
+    expect(s.label).toMatch(/7,000.*repaid/);
+  });
+
+  it("tells an approved no-PO spend how a staff member can claim it", () => {
+    const s = spendState(request({ status: "approved", spend_po_required: false }), ctx);
+    expect(s.nextStep).toMatch(/claim it back/);
+  });
+});
+
 describe("payment status from vendor bills", () => {
   const ctx = { people: [...people, { id: "ac", full_name: "Accounts One", role: "accounts" }], threshold: 20000 };
   const bill = (over: Partial<SpendBill> = {}): SpendBill => ({

@@ -76,6 +76,15 @@ export async function GET(_request: NextRequest, { params }: Params) {
         can_repay:
           row.status === "approved" && row.spend_paid_by === "staff" && !row.spend_repaid_on &&
           ["admin", "accounts"].includes(dbUser.role) && row.spend_paid_staff_id !== dbUser.id,
+        can_claim:
+          canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
+          (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0,
+        can_withdraw_claim:
+          row.spend_claim_amount != null && !row.spend_repaid_on &&
+          (row.spend_paid_staff_id === dbUser.id || dbUser.role === "admin"),
+        can_return_claim:
+          row.spend_claim_amount != null && !row.spend_repaid_on &&
+          ["admin", "accounts"].includes(dbUser.role) && row.spend_paid_staff_id !== dbUser.id,
         state: spendState({ ...row, requester_name: nameOf(row.requested_by) }, { people, threshold, viewerId: dbUser.id }),
         decision_block: decisionBlockReason(dbUser, row, threshold),
         can_change: row.requested_by === dbUser.id || ["admin", "manager", "office_admin"].includes(dbUser.role),
