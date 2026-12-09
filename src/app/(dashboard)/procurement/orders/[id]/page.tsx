@@ -46,6 +46,7 @@ import { formatDate, formatCurrency } from "@/lib/utils";
 import { ServiceCyclesCard, type CycleBill } from "@/components/procurement/service-cycles-card";
 import { poKind, PO_KIND_STYLES } from "@/lib/procurement/po-type";
 import { PoTypeChip } from "@/components/procurement/po-type-chip";
+import { poSkipsDelivery } from "@/lib/procurement/recurring-bill-po";
 import { ConvertToServiceDialog, type ConvertBill } from "@/components/procurement/convert-to-service-dialog";
 import { CONVERTIBLE_STATUSES } from "@/lib/procurement/convert-to-service";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
@@ -776,7 +777,7 @@ export default function PurchaseOrderDetailPage() {
     }
 
     // Proportionate value check for goods POs with delivery shortfall
-    if (po?.po_type !== "service" && po?.purchase_order_items && po?.po_delivery_receipts) {
+    if (po?.po_type !== "service" && !poSkipsDelivery({ poType: po?.po_type, requestBillingAccountId: po?.purchase_requests?.billing_account_id }) && po?.purchase_order_items && po?.po_delivery_receipts) {
       const priceMap: Record<string, number> = {};
       for (const item of po.purchase_order_items) {
         priceMap[item.id] = Number(item.unit_price ?? 0);
@@ -986,6 +987,8 @@ export default function PurchaseOrderDetailPage() {
     isAmcPo &&
     !po.amc_terminated_at &&
     (CONVERTIBLE_STATUSES as readonly string[]).includes(po.status);
+  // A recurring-bill PO (phone, internet) has nothing to receive; the invoice follows the order.
+  const skipsDelivery = poSkipsDelivery({ poType: po.po_type, requestBillingAccountId: po.purchase_requests?.billing_account_id });
   const canCancelOrder = ["pending", "ordered", "partially_received", "received"].includes(po.status);
 
   const kind = poKind(po);
@@ -1096,7 +1099,7 @@ export default function PurchaseOrderDetailPage() {
               Mark as Ordered
             </Button>
           )}
-          {["ordered", "partially_received"].includes(po.status) && po.po_type !== "service" && (
+          {["ordered", "partially_received"].includes(po.status) && po.po_type !== "service" && !skipsDelivery && (
             <Button
               size="sm"
               className="bg-green-600 hover:bg-green-700"
@@ -1131,8 +1134,8 @@ export default function PurchaseOrderDetailPage() {
                 setInvAmount(String(po.total_ordered_amount || ""));
                 setActionDialog("add_invoice");
               }}
-              disabled={!(po.po_delivery_receipts ?? []).length}
-              title={!(po.po_delivery_receipts ?? []).length ? "Record a delivery before uploading a vendor invoice" : undefined}
+              disabled={skipsDelivery ? po.status === "pending" : !(po.po_delivery_receipts ?? []).length}
+              title={skipsDelivery ? (po.status === "pending" ? "Mark the order as ordered first" : undefined) : !(po.po_delivery_receipts ?? []).length ? "Record a delivery before uploading a vendor invoice" : undefined}
             >
               <Receipt className="h-4 w-4 mr-1" /> Vendor Invoice
             </Button>
