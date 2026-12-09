@@ -49,6 +49,8 @@ export interface SpendRequest {
   spend_paid_staff_id?: string | null;
   spend_verbal_approver_id?: string | null;
   spend_repaid_on?: string | null;
+  /** Set when a staff member claims an approved spend back; never above the approved amount. */
+  spend_claim_amount?: number | null;
 }
 
 export interface SpendPerson {
@@ -184,18 +186,22 @@ export function spendState(
       if (paidEarlier) {
         if (request.spend_paid_by === "staff" && !request.spend_repaid_on) {
           const staff = ctx.people.find((p) => p.id === request.spend_paid_staff_id);
+          const isClaim = request.spend_claim_amount != null;
+          const owed = `₹${Number(request.spend_claim_amount ?? request.total_estimated_amount).toLocaleString("en-IN")}`;
           return done({
             bucket: "to_repay",
-            label: `${amount} · to be repaid`,
+            label: `${owed} · ${isClaim ? "claim to be repaid" : "to be repaid"}`,
             tone: "blue",
             waitingOn: "Accounts",
-            nextStep: `Repay ${staff?.full_name ?? "the staff member"} and record it here`,
+            nextStep: isClaim
+              ? `Check the bill, then repay ${staff?.full_name ?? "the staff member"} ${owed} from Acc Payables → Staff claims (or send it back with a reason)`
+              : `Repay ${staff?.full_name ?? "the staff member"} and record it here`,
             contacts: ctx.people.filter((p) => p.role === "accounts" && p.id !== request.spend_paid_staff_id),
           });
         }
         return done({
           bucket: "paid",
-          label: `${amount} · ${request.spend_repaid_on ? "repaid" : "paid earlier"}`,
+          label: `${request.spend_claim_amount != null ? `₹${Number(request.spend_claim_amount).toLocaleString("en-IN")}` : amount} · ${request.spend_repaid_on ? "repaid" : "paid earlier"}`,
           tone: "green",
           waitingOn: null,
           nextStep: "Nothing to do",
@@ -262,7 +268,7 @@ export function spendState(
         label: `${amount} · approved, bill to add`,
         tone: "green",
         waitingOn: "Office admin",
-        nextStep: "Add the vendor's bill against this approval (no purchase order needed)",
+        nextStep: "Add the vendor's bill against this approval. If a staff member paid from their own pocket, they claim it back here instead",
         contacts: ctx.people.filter((p) => p.role === "office_admin"),
       });
     }

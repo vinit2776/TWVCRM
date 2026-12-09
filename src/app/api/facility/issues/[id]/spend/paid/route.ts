@@ -41,6 +41,17 @@ const recordSchema = z.object({
 });
 
 const changeSchema = z.discriminatedUnion("action", [
+  // A staff member paid an approved no-PO spend from their own money and claims it back.
+  z.object({
+    action: z.literal("claim"),
+    pr_id: z.string().uuid(),
+    amount: z.number().positive("Enter the amount you paid").max(10_000_000),
+    paid_on: date,
+    paid_mode: z.enum(PAID_MODES),
+    paid_reference: z.string().trim().max(120).nullish(),
+  }),
+  z.object({ action: z.literal("withdraw_claim"), pr_id: z.string().uuid() }),
+  z.object({ action: z.literal("return_claim"), pr_id: z.string().uuid(), reason: z.string().trim().min(3, "Say what is wrong").max(300) }),
   z.object({ action: z.literal("confirm"), pr_id: z.string().uuid() }),
   z.object({ action: z.literal("not_approved"), pr_id: z.string().uuid(), reason: z.string().trim().min(3, "Say why").max(300) }),
   z.object({
@@ -193,14 +204,72 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   if (isSpendSchemaMissing(loadError)) return notSetUp();
   if (loadError) return NextResponse.json({ error: loadError.message }, { status: 500 });
   const row = rows.find((r) => r.id === input.pr_id);
-  if (!row?.spend_paid_on) return NextResponse.json({ error: "Past payment not found on this ticket" }, { status: 404 });
+  if (!row) return NextResponse.json({ error: "Spend not found on this ticket" }, { status: 404 });
+  if (input.action !== "claim" && !row.spend_paid_on) {
+    return NextResponse.json({ error: "Nothing has been paid on this spend yet" }, { status: 404 });
+  }
 
   const [people, threshold] = await Promise.all([loadSpendPeople(admin), getApprovalThreshold(supabase)]);
-  const amount = Number(row.total_estimated_amount);
+  // A claim can be for less than was approved; that is what gets repaid.
+  const amount = Number(row.spend_claim_amount ?? row.total_estimated_amount);
   let update: Record<string, unknown>;
   let message: string;
+  const isClaimRow = row.spend_claim_amount != null;
 
-  if (input.action === "repaid") {
+  if (input.action === "claim") {
+    if (!ctx.canRaise) {
+      return NextResponse.json({ error: "Only people working on this ticket can claim money back on it" }, { status: 403 });
+    }
+    if (row.status !== "approved" || row.spend_po_required !== false || row.spend_paid_on || (row.bills?.length ?? 0) > 0 || (row.po_numbers?.length ?? 0) > 0) {
+      return NextResponse.json({ error: "Only an approved spend with no purchase order and no vendor bill can be claimed" }, { status: 422 });
+    }
+    if (input.amount > Number(row.total_estimated_amount)) {
+      return NextResponse.json(
+        { error: `The approval is for ${rupees(Number(row.total_estimated_amount))}. Ask the approver to approve the extra first, then claim` },
+        { status: 422 }
+      );
+    }
+    if (input.paid_on > todayIst()) {
+      return NextResponse.json({ error: "The payment date cannot be in the future" }, { status: 400 });
+    }
+    update = {
+      spend_paid_on: input.paid_on,
+      spend_paid_mode: input.paid_mode,
+      spend_paid_reference: input.paid_reference || null,
+      spend_paid_by: "staff",
+      spend_paid_staff_id: dbUser.id,
+      spend_claim_amount: input.amount,
+      spend_recorded_at: new Date().toISOString(),
+    };
+    message = `${dbUser.full_name} paid ${rupees(input.amount)} from their own money on ${formatDate(input.paid_on)} and claimed it back (${row.pr_number})`;
+  } else if (input.action === "withdraw_claim" || input.action === "return_claim") {
+    if (!isClaimRow || row.spend_repaid_on) {
+      return NextResponse.json({ error: "There is no unpaid claim on this spend" }, { status: 422 });
+    }
+    if (input.action === "withdraw_claim") {
+      if (row.spend_paid_staff_id !== dbUser.id && dbUser.role !== "admin") {
+        return NextResponse.json({ error: "Only the person who claimed it can withdraw it" }, { status: 403 });
+      }
+    } else {
+      if (!["admin", "accounts"].includes(dbUser.role)) {
+        return NextResponse.json({ error: "Only accounts or an admin can send a claim back" }, { status: 403 });
+      }
+      if (row.spend_paid_staff_id === dbUser.id) {
+        return NextResponse.json({ error: "Someone else has to look at your own claim" }, { status: 403 });
+      }
+    }
+    update = {
+      spend_paid_on: null,
+      spend_paid_mode: null,
+      spend_paid_reference: null,
+      spend_paid_by: null,
+      spend_paid_staff_id: null,
+      spend_claim_amount: null,
+    };
+    message = input.action === "withdraw_claim"
+      ? `Claim of ${rupees(amount)} withdrawn (${row.pr_number})`
+      : `Claim of ${rupees(amount)} sent back (${row.pr_number}): ${input.reason}`;
+  } else if (input.action === "repaid") {
     if (!["admin", "accounts"].includes(dbUser.role)) {
       return NextResponse.json({ error: "Only accounts or an admin can record a repayment" }, { status: 403 });
     }
@@ -241,7 +310,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 
   // Guarded on what was read, so two people cannot both act.
   let query = admin.from("purchase_requests").update(update).eq("id", row.id).eq("status", row.status);
-  if (input.action === "repaid") query = query.is("spend_repaid_on", null);
+  if (input.action === "repaid" || input.action === "withdraw_claim" || input.action === "return_claim") query = query.is("spend_repaid_on", null);
+  if (input.action === "claim") query = query.is("spend_paid_on", null);
   const { data: changed, error } = await query.select("id");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!changed?.length) return NextResponse.json({ error: "Someone else just updated this. Refresh and look again" }, { status: 409 });
@@ -256,7 +326,18 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   await logIssueEvent(admin, { issueId: id, eventType: `spend_${input.action}`, actorId: dbUser.id, message });
 
   const link = { entityType: "facility_issue", entityId: id, url: `/facility/issues/${id}?focus=spend` };
-  if (input.action !== "repaid") {
+  if (input.action === "claim") {
+    await notifyAccountsToRepay(people, dbUser.id, Number(input.amount), issue.issue_number, link, true);
+  } else if (input.action === "return_claim") {
+    await createNotificationsForUsers([row.spend_paid_staff_id ?? row.requested_by], {
+      type: "task_spend_claim_returned",
+      title: `${issue.issue_number}: your claim of ${rupees(amount)} was sent back`,
+      body: input.reason,
+      ...link,
+    });
+  } else if (input.action === "withdraw_claim") {
+    // Nothing to tell anyone: it never left the ticket.
+  } else if (input.action !== "repaid") {
     await createNotificationsForUsers([row.requested_by], {
       type: input.action === "confirm" ? "task_spend_approved" : "task_spend_rejected",
       title: `${issue.issue_number}: ${input.action === "confirm" ? "past payment confirmed" : "past payment not confirmed"}`,
@@ -268,6 +349,15 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     }
   }
 
+  if (input.action === "repaid" && row.spend_paid_staff_id) {
+    await createNotificationsForUsers([row.spend_paid_staff_id], {
+      type: "task_spend_repaid",
+      title: `${issue.issue_number}: ${rupees(amount)} repaid to you`,
+      body: message,
+      ...link,
+    });
+  }
+
   return NextResponse.json({ ok: true });
 }
 
@@ -276,13 +366,16 @@ async function notifyAccountsToRepay(
   staffId: string,
   amount: number,
   issueNumber: string,
-  link: { entityType: string; entityId: string; url: string }
+  link: { entityType: string; entityId: string; url: string },
+  isClaim = false
 ) {
   const accounts = people.filter((p) => p.role === "accounts" && p.id !== staffId).map((p) => p.id);
   await createNotificationsForUsers(accounts, {
     type: "task_spend_repay",
-    title: `${issueNumber}: ${rupees(amount)} to be repaid`,
-    body: "A staff member paid this from their own money. Record the repayment on the ticket.",
+    title: `${issueNumber}: ${rupees(amount)} ${isClaim ? "claim to check and repay" : "to be repaid"}`,
+    body: isClaim
+      ? "A staff member paid this from their own money. Check the bill, then repay it from Acc Payables → Staff claims."
+      : "A staff member paid this from their own money. Record the repayment on the ticket.",
     ...link,
   });
 }

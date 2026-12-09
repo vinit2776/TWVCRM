@@ -1,6 +1,6 @@
 # Spend on tasks and work orders
 
-Status: **stage 1 built** (migration `00787_task_spend.sql`); stages 2 to 4 not built.
+Status: **stage 1 built** (migration `00787_task_spend.sql`); stage 2 and 3 built; stage 4 not built.
 Example case: FA-2026-00023 (painting, resolved, no vendor, amount, approval or payment recorded).
 
 ## 1. Requirement
@@ -109,5 +109,16 @@ Rollback: revert the code; the columns can stay, or drop them with the SQL in th
 - A spend's bills are found through its PO, or through that column. The Spend card lists them and says: bill to add (office admin) → bill awaiting approval (admin) → approved, to be paid (accounts) → paid. Rejected or withdrawn bills are ignored.
 - A no-PO task spend no longer counts as "approved, not ordered" on the procurement dashboard and no longer shows the order checklist on its material request.
 - Not done: petty cash entries are not linked yet (pay from petty cash and quote the request number); the daily digest still omits task spends.
+
+Rollback: revert the code; drop the column with the SQL in the migration header.
+
+## 11. Stage 3 as built (staff claims)
+
+- `00801_task_spend_staff_claim.sql`: `purchase_requests.spend_claim_amount`. A claim reuses the "already paid" payment columns (paid on / mode / reference / by staff / who).
+- Who: anyone working on the ticket, on an approved spend with no PO and no vendor bill (**I paid this from my own pocket**). Amount up to the approved amount (above it: ask the approver to approve the extra first), date, mode, optional reference, and a bill or receipt (required; uploaded first).
+- Where accounts see it: **Finance → Acc Payables → Staff claims to repay** (admin and accounts), also on the task and in the task list's "To be repaid" filter, plus an in-app notification to accounts. Accounts open the bill, tick that it matches, enter date / mode / reference and **Verify & repay**, or **Send back** with a reason. Nobody repays or returns their own claim.
+- The claimant can withdraw a claim until it is repaid, and is notified when it is repaid or sent back. Repayment is recorded here only; it does not move money.
+- A claim and a vendor bill cannot both exist for one spend: each refuses once the other is there.
+- Not done: reminders for old unrepaid claims and totals by centre and month (stage 4); the top-bar approvals icon does not list claims.
 
 Rollback: revert the code; drop the column with the SQL in the migration header.
