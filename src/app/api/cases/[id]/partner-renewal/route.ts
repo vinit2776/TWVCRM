@@ -1,3 +1,4 @@
+import { caseBillingOf } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -75,7 +76,7 @@ async function authorise() {
 async function loadPartnerCase(admin: any, id: string) {
   const { data } = await admin
     .from("cases")
-    .select("id, case_number, status, end_date, rate, renewal_escalation_percentage, aggregator_id, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
+    .select("id, case_number, status, end_date, rate, renewal_escalation_percentage, aggregator_id, billing_profile_id, payment_timing, metadata, aggregator:aggregators!cases_aggregator_id_fkey(billing_method)")
     .eq("id", id)
     .maybeSingle();
   return data as
@@ -87,6 +88,8 @@ async function loadPartnerCase(admin: any, id: string) {
         rate: number;
         renewal_escalation_percentage: number | null;
         aggregator_id: string | null;
+        billing_profile_id: string | null;
+        payment_timing: string | null;
         metadata: unknown;
         aggregator: { billing_method: string } | { billing_method: string }[] | null;
       }
@@ -94,8 +97,7 @@ async function loadPartnerCase(admin: any, id: string) {
 }
 
 function isPostpaid(c: NonNullable<Awaited<ReturnType<typeof loadPartnerCase>>>): boolean {
-  const agg = Array.isArray(c.aggregator) ? c.aggregator[0] : c.aggregator;
-  return !!c.aggregator_id && agg?.billing_method === "postpaid";
+  return caseBillingOf(c).postpaid;
 }
 
 function metadataOf(c: { metadata: unknown }): Record<string, unknown> {

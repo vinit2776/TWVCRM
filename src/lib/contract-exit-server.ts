@@ -3,7 +3,9 @@ import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { sendPushToUsers } from "@/lib/push";
 import { balanceDue, paymentCredit } from "@/lib/settlement";
 import { fetchUnbilledCharges } from "@/lib/usage-billing";
-import { computeSettlement, exitDepositAvailable, ownDepositRemaining, reservedForContract, type DepositContractRow, type Settlement } from "@/lib/contract-exit";
+import { computeSettlement, DEPOSIT_HOLDING_STATUSES, releasableDeposit, type Settlement } from "@/lib/contract-exit";
+import { contractDepositRequirement } from "@/lib/deposit-requirement";
+import { renewalChainContractIds } from "@/lib/renewal-chain";
 
 /**
  * Server-side loaders for the exit workflow. Reads use the admin client; every
@@ -48,6 +50,9 @@ export interface UnpaidInvoice {
   id: string;
   reference: string | null;
   balance_due: number;
+  contract_id: string;
+  /** Deposit already asked to be used against this invoice, awaiting approval. */
+  deposit_pending: number;
   due_date: string | null;
 }
 
@@ -59,8 +64,10 @@ export interface ExitView {
   depositAvailable: number;
   /** The customer's whole pooled balance. */
   depositPool: number;
-  /** Held back for the customer's other live contracts. */
+  /** Held back for the customer's other contracts. */
   reservedForOthers: number;
+  /** The contracts it is held back for. */
+  reservedContracts: string[];
   depositCollected: number;
   /** Ex-GST total of billable (not held) unbilled usage. */
   unbilledUsage: number;
@@ -94,12 +101,15 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
   const exit = await getLiveExit(admin, contractId);
   if (!exit) return null;
 
-  const DEPOSIT_COLS = "security_deposit_amount, deposit_payment_status, deposit_payment_amount, deposit_refunded_amount, deposit_pool_applied_amount";
-  const { data: thisContract } = await admin.from("contracts").select(`lead_id, ${DEPOSIT_COLS}`).eq("id", contractId).single();
-  const { data: otherLive } = thisContract
-    ? await admin.from("contracts").select(DEPOSIT_COLS).eq("lead_id", (thisContract as { lead_id: string }).lead_id)
-        .in("status", ["active", "renewal_in_progress"]).neq("id", contractId)
+  const { data: thisContract } = await admin.from("contracts").select("lead_id").eq("id", contractId).single();
+  const { data: others } = thisContract
+    ? await admin.from("contracts")
+        .select("contract_number, status, security_deposit_amount, security_deposit_months, subtotal, total_amount")
+        .eq("lead_id", thisContract.lead_id)
+        .in("status", [...DEPOSIT_HOLDING_STATUSES]).neq("id", contractId)
     : { data: [] };
+
+  const chain = await renewalChainContractIds(admin, contractId);
 
   const [chargesRes, balanceRes, statementsRes, unbilled] = await Promise.all([
     admin
@@ -110,8 +120,9 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
     admin.rpc("get_deposit_available_balance", { p_contract_id: contractId }),
     admin
       .from("billing_statements")
-      .select("id, statement_number, gst_invoice_number, total_amount, due_date")
-      .eq("contract_id", contractId)
+      .select("id, contract_id, statement_number, gst_invoice_number, total_amount, due_date")
+      // Earlier terms of a renewed contract too: their invoices are this customer's dues on exit.
+      .in("contract_id", chain)
       .in("status", ["finalized", "exported"])
       .in("payment_status", ["unpaid", "partially_paid"])
       .is("voided_at", null)
@@ -140,8 +151,22 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
       paid.set(row.billing_statement_id, (paid.get(row.billing_statement_id) ?? 0) + paymentCredit(row));
     }
   }
+  const pendingAdjustments = new Map<string, number>();
+  if (ids.length > 0) {
+    const { data: adjustments } = await admin
+      .from("deposit_adjustments")
+      .select("billing_statement_id, amount")
+      .in("billing_statement_id", ids)
+      .eq("status", "pending_approval");
+    for (const a of adjustments ?? []) {
+      const key = a.billing_statement_id as string;
+      pendingAdjustments.set(key, (pendingAdjustments.get(key) ?? 0) + Number(a.amount));
+    }
+  }
   const unpaidInvoices: UnpaidInvoice[] = statements.map((s) => ({
+    deposit_pending: pendingAdjustments.get(s.id as string) ?? 0,
     id: s.id as string,
+    contract_id: s.contract_id as string,
     reference: (s.gst_invoice_number as string | null) ?? (s.statement_number as string | null) ?? null,
     balance_due: balanceDue(s.total_amount as number, paid.get(s.id as string) ?? 0),
     due_date: (s.due_date as string | null) ?? null,
@@ -149,9 +174,10 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
 
   const bal = (balanceRes.data as Array<{ available: number; deposit_collected: number }> | null)?.[0];
   const depositPool = Number(bal?.available ?? 0);
-  const reservedForOthers = ((otherLive ?? []) as unknown as DepositContractRow[]).reduce((n, c) => n + reservedForContract(c), 0);
-  const ownRemaining = thisContract ? ownDepositRemaining(thisContract as unknown as DepositContractRow) : 0;
-  const depositAvailable = exitDepositAvailable(depositPool, ownRemaining, reservedForOthers);
+  const holding = (others ?? []).filter((c) => contractDepositRequirement(c) > 0);
+  const reservedForOthers = holding.reduce((n, c) => n + contractDepositRequirement(c), 0);
+  const reservedContracts = holding.map((c) => c.contract_number as string);
+  const depositAvailable = releasableDeposit(depositPool, reservedForOthers);
   const unbilledUsage = Math.round(unbilled.filter((u) => !u.held).reduce((n, u) => n + u.amount, 0) * 100) / 100;
 
   const settlement = computeSettlement({
@@ -162,7 +188,7 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
   });
 
   return {
-    exit, charges, unpaidInvoices, depositAvailable, depositPool, reservedForOthers,
+    exit, charges, unpaidInvoices, depositAvailable, depositPool, reservedForOthers, reservedContracts,
     depositCollected: Number(bal?.deposit_collected ?? 0),
     unbilledUsage, settlement,
   };

@@ -13,7 +13,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const { data: me } = await supabase.from("users").select("role").eq("auth_id", user.id).single();
+  const { data: me } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
   if (!me || !(SETTLEMENT_VIEW_ROLES as readonly string[]).includes(me.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const admin = createAdminClient();
@@ -38,12 +38,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const e = exit as unknown as (Record<string, unknown> & { started_user?: { full_name: string | null } | null; completed_user?: { full_name: string | null } | null; inspection_user?: { full_name: string | null } | null }) | null;
   const c = contract as unknown as { contract_number: string; end_date: string | null; seats: number | null; lead: { first_name: string | null; last_name: string | null; company: string | null } | null; location: { name: string } | null } | null;
   const charges = settlement.snapshot.charges ?? [];
+  const { data: receiver } = settlement.transfer_lead_id
+    ? await admin.from("leads").select("first_name, last_name, company").eq("id", settlement.transfer_lead_id).maybeSingle()
+    : { data: null };
 
   const checks = [
     { ok: !!e, label: `Notice recorded${e ? ` ${e.notice_received_on}, last day ${e.last_day}` : ""}` },
     { ok: e?.status === "completed", label: e?.status === "completed" ? `Exit completed ${String(e?.completed_at ?? "").slice(0, 10)} by ${e?.completed_user?.full_name ?? "staff"}` : "Exit not completed" },
     { ok: !!e?.inspection_done_at, label: e?.inspection_done_at ? `Inspection marked done by ${e?.inspection_user?.full_name ?? "staff"}` : "Inspection not marked done" },
-    { ok: settlement.retained_amount + settlement.refund_amount <= settlement.deposit_amount + 0.01, label: "Refund plus retained charges do not exceed the deposit available" },
+    { ok: settlement.retained_amount + settlement.refund_amount + settlement.transfer_amount <= settlement.deposit_amount + 0.01, label: "Refund, transfer and retained charges do not exceed the releasable deposit" },
     ...(e?.is_early_exit ? [{ ok: true, warn: true, label: "Early exit: before the contract end date (no penalty applied)" }] : []),
     ...(charges.some((x) => x.edited_after_add) ? [{ ok: true, warn: true, label: `${charges.filter((x) => x.edited_after_add).length} charge(s) edited after being added` }] : []),
   ];
@@ -64,6 +67,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         ...(e?.completed_at ? [{ action: "exit_completed", changes: {}, at: e.completed_at as string, by: e.completed_user?.full_name ?? null }] : []),
       ].sort((x, y) => x.at.localeCompare(y.at)),
       checks,
+      transfer_to_name: receiver ? customerLabel(receiver) : null,
+      needs_other_admin: settlement.transfer_amount > 0 && settlement.cleared_by === me.id,
       self_cleared: !!settlement.cleared_by && settlement.cleared_by === settlement.approved_by,
     },
   });

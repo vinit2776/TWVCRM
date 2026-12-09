@@ -1,3 +1,4 @@
+import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -77,7 +78,7 @@ export async function POST(
         lead:leads!proforma_invoices_lead_id_fkey(id, first_name, last_name, company, email, billing_emails, mobile, phone)
       ),
       case:cases!billing_statements_case_id_fkey(
-        id, case_number, bill_to, client_name, client_company_name, client_email, client_phone,
+        ${BILLING_PROFILE_EMBED}, id, case_number, bill_to, client_name, client_company_name, client_email, client_phone,
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone)
@@ -156,32 +157,9 @@ export async function POST(
     aggregator: { id: string; name: string; primary_email: string | null; primary_phone: string | null } | null;
   };
 
-  /** Mirrors leadFromVoSource in upload-gst-invoice/route.ts. */
-  function leadFromVoSource(s: typeof statement) {
-    if (s.case) {
-      const billToAggregator = s.case.bill_to === "aggregator" ? s.case.aggregator : null;
-      if (billToAggregator) {
-        return {
-          id: billToAggregator.id, first_name: null, last_name: null, company: billToAggregator.name,
-          email: billToAggregator.primary_email, billing_emails: null, mobile: billToAggregator.primary_phone, phone: null,
-        };
-      }
-      return {
-        id: s.case.id, first_name: null, last_name: null, company: s.case.client_company_name || s.case.client_name,
-        email: s.case.client_email, billing_emails: null, mobile: s.case.client_phone, phone: null,
-      };
-    }
-    if (s.aggregator) {
-      return {
-        id: s.aggregator.id, first_name: null, last_name: null, company: s.aggregator.name,
-        email: s.aggregator.primary_email, billing_emails: null, mobile: s.aggregator.primary_phone, phone: null,
-      };
-    }
-    return null;
-  }
 
   const partyRef = statement.contract?.contract_number ?? statement.proposal?.proposal_number ?? statement.invoice?.invoice_number ?? statement.case?.case_number ?? statement.aggregator?.name ?? "";
-  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? leadFromVoSource(statement);
+  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? voRecipient(statement);
 
   // D3 (deliver once): refuse to re-dispatch a statement that's already gone out.
   // tally_delivered_at alone isn't proof of that: the Tally bridge stamps it when it

@@ -35,6 +35,11 @@ export interface SoaStatementInput {
   period_start: string | null;
   period_end: string | null;
   statement_type: string | null;
+  /** Set when the invoice reached the customer through Tally. */
+  tally_delivered_at?: string | null;
+  /** A written-off invoice is not owed any more: the amount shows as a credit. */
+  written_off_at?: string | null;
+  written_off_amount?: number | string | null;
   /** What the charge belongs to, ready to print: "Contract TWV-C-0039", "Booking BK-0012", … */
   reference?: string | null;
   /** What was charged, one entry per line of the invoice. */
@@ -150,7 +155,7 @@ export function soaFyOptions(today: Date = new Date()): SoaRange[] {
  */
 export function isCustomerFacing(s: SoaStatementInput, hasPayment = false): boolean {
   if (EXCLUDED_STATUSES.includes(s.status) || s.voided_at) return false;
-  return !!(s.proforma_sent_at || s.emailed_at || s.gst_invoice_number || hasPayment);
+  return !!(s.proforma_sent_at || s.emailed_at || s.tally_delivered_at || s.gst_invoice_number || hasPayment);
 }
 
 const statementDate = (s: SoaStatementInput): string =>
@@ -208,6 +213,24 @@ export function buildLedger(
       },
     });
   }
+  // A write-off closes what is left of an invoice: the customer no longer owes
+  // it, so it is a credit on the day it was written off.
+  const writtenOff = new Map<string, { date: string; amount: number }>();
+  for (const s of live) {
+    const amount = Number(s.written_off_amount || 0);
+    if (!s.written_off_at || amount <= 0) continue;
+    const date = istDate(s.written_off_at);
+    writtenOff.set(s.id, { date, amount });
+    entries.push({
+      date, order: 2,
+      row: {
+        date,
+        document: describeStatement(s).document.split(" (")[0],
+        particulars: `Written off${s.reference ? `\n${s.reference}` : ""}`,
+        debit: 0, credit: amount,
+      },
+    });
+  }
   // Invoice before payment on the same day, so a same-day payment never
   // shows the balance dipping below zero.
   entries.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
@@ -234,7 +257,8 @@ export function buildLedger(
     const paid = payments
       .filter((p) => p.billing_statement_id === st.id && p.payment_date.slice(0, 10) <= asOf)
       .reduce((sum, p) => sum + paymentCredit(p), 0);
-    const balance = amount - paid;
+    const wo = writtenOff.get(st.id);
+    const balance = amount - paid - (wo && wo.date <= asOf ? wo.amount : 0);
     if (balance <= 0) continue;
     const days = Math.floor((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86400e3);
     const idx = days <= 30 ? 0 : days <= 60 ? 1 : days <= 90 ? 2 : 3;

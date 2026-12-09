@@ -1,8 +1,11 @@
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { updateComplianceCheckSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
-import { advanceCaseStage } from "@/lib/case-status-events";
+import { approveCaseIfComplete } from "@/lib/case-compliance-approval";
+import { checkRequirement, complianceUpdateError, type EvidenceDocument } from "@/lib/compliance-evidence-rules";
+import { CASE_COMPLIANCE_ROLES } from "@/lib/constants";
 
 /**
  * GET: List all compliance checks for a case
@@ -33,6 +36,18 @@ export async function GET(
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  const { data: documents, error: documentsError } = await supabase
+    .from("case_documents")
+    .select("document_type, label, is_required, status")
+    .eq("case_id", id);
+  if (documentsError) {
+    return NextResponse.json({ error: documentsError.message }, { status: 500 });
+  }
+  const withRequirements = (data ?? []).map((check) => ({
+    ...check,
+    requirement: checkRequirement(check.check_name, (documents ?? []) as EvidenceDocument[]),
+  }));
+
   // Compute summary
   const total = data?.length || 0;
   const passed = data?.filter((c) => c.status === "passed").length || 0;
@@ -41,7 +56,7 @@ export async function GET(
   const pending = data?.filter((c) => c.status === "pending").length || 0;
 
   return NextResponse.json({
-    data,
+    data: withRequirements,
     summary: {
       total,
       passed,
@@ -89,7 +104,7 @@ export async function PATCH(
   // Verify the check belongs to this case
   const { data: existingCheck, error: fetchError } = await supabase
     .from("case_compliance_checks")
-    .select("id, status, case_id")
+    .select("id, status, case_id, check_name")
     .eq("id", checkId)
     .eq("case_id", caseId)
     .single();
@@ -107,9 +122,26 @@ export async function PATCH(
     .eq("auth_id", user.id)
     .single();
 
-  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
-  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+  if (!dbUser || !(CASE_COMPLIANCE_ROLES as readonly string[]).includes(dbUser.role)) {
     return NextResponse.json({ error: "Not authorized to update compliance checks" }, { status: 403 });
+  }
+
+  const { data: documents, error: documentsError } = await supabase
+    .from("case_documents")
+    .select("document_type, label, is_required, status")
+    .eq("case_id", caseId);
+  if (documentsError) {
+    return NextResponse.json({ error: documentsError.message }, { status: 500 });
+  }
+  const blocked = complianceUpdateError({
+    status: result.data.status,
+    checkName: existingCheck.check_name,
+    documents: (documents ?? []) as EvidenceDocument[],
+    note: result.data.notes,
+    role: dbUser.role,
+  });
+  if (blocked) {
+    return NextResponse.json({ error: blocked }, { status: 409 });
   }
 
   const { data: updatedCheck, error: updateError } = await supabase
@@ -131,27 +163,7 @@ export async function PATCH(
     );
   }
 
-  // Check if all compliance checks now pass — auto-update case
-  const { data: allChecks } = await supabase
-    .from("case_compliance_checks")
-    .select("status")
-    .eq("case_id", caseId);
-
-  const allPassed = (allChecks || []).every(
-    (c) => c.status === "passed" || c.status === "waived"
-  );
-
-  if (allPassed) {
-    await supabase
-      .from("cases")
-      .update({
-        compliance_passed: true,
-        compliance_passed_at: new Date().toISOString(),
-      })
-      .eq("id", caseId);
-
-    await advanceCaseStage(supabase, caseId, "internal_approved");
-  }
+  await approveCaseIfComplete(supabase, caseId);
 
   // Audit log
   if (dbUser?.id) {
@@ -168,6 +180,8 @@ export async function PATCH(
       },
     });
   }
+
+  await activateCaseIfReady(await createAdminClient(), caseId, "compliance_check");
 
   return NextResponse.json({ data: updatedCheck });
 }

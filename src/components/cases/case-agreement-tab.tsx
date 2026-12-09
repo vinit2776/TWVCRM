@@ -25,6 +25,7 @@ import {
   RefreshCw,
   AlertTriangle,
 } from "lucide-react";
+import { useAgreementFixes } from "@/components/cases/use-agreement-fixes";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import type { CaseAgreement } from "@/types";
@@ -41,6 +42,7 @@ interface CaseAgreementTabProps {
 export function CaseAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseAddress }: CaseAgreementTabProps) {
   const [agreement, setAgreement] = useState<CaseAgreement | null>(null);
   // A draft with no client address (or no pincode) may exist, but must not go out.
+  const { fixButtons } = useAgreementFixes(caseId);
   const addressGate = agreement
     ? agreementAddressGate(((agreement.variables ?? {}) as Record<string, unknown>).client_address as string | undefined)
     : { blocked: false, reason: null };
@@ -319,7 +321,10 @@ export function CaseAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseA
           {!needsRegenerate && addressGate.blocked && !["executed", "signing"].includes(agreement.status) && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{addressGate.reason}</span>
+              <div>
+                <span>{addressGate.reason}</span>
+                {fixButtons(addressGate.reason)}
+              </div>
             </div>
           )}
           {needsRegenerate && (

@@ -495,9 +495,13 @@ export async function POST(request: NextRequest) {
   }
 
   // ── Create the bill (number generation, insert, PO status update, audit) ───
+  // Signed-in users cannot write bills directly (migration 00789), so creating and
+  // auto-approving use the service role. The checks above are the gate.
+  const billWriter = createAdminClient();
+
   let bill: { id: string; bill_number: string };
   try {
-    bill = await createVendorBill(supabase, {
+    bill = await createVendorBill(billWriter, {
       company_id: billCompanyId!,
       po_id: parsed.data.po_id ?? null,
       vendor_id: parsed.data.vendor_id,
@@ -556,7 +560,7 @@ export async function POST(request: NextRequest) {
   const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
   if (!needsHumanReview && !accountFailed) {
-    autoApproval = await tryAutoApproveBill(supabase, bill.id, parsed.data.vendor_id, {
+    autoApproval = await tryAutoApproveBill(billWriter, bill.id, parsed.data.vendor_id, {
       accountId: billingAccountId,
       invoiceAccountNumbers: parsed.data.invoice_account_numbers,
     });
@@ -568,7 +572,7 @@ export async function POST(request: NextRequest) {
   // been through one manual approval — see tryAutoApproveAmcBill for why.
   if (!autoApproval.autoApproved && parsed.data.po_id && !needsHumanReview) {
     autoApproval = await tryAutoApproveAmcBill(
-      supabase, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
+      billWriter, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
     );
     if (autoApproval.autoApproved) autoApprovalSource = "amc_cycle";
   }
@@ -583,7 +587,7 @@ export async function POST(request: NextRequest) {
       heldReason = autoApproval.note.replace(HELD_NOTE_PREFIX, "");
     }
     if (heldReason) {
-      const { error: noteError } = await supabase
+      const { error: noteError } = await billWriter
         .from("vendor_bills")
         .update({ auto_approval_note: `${HELD_NOTE_PREFIX}${heldReason}` })
         .eq("id", bill.id);

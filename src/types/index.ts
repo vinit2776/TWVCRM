@@ -2204,6 +2204,11 @@ export interface VoCase {
   // Prepaid-aggregator cases only: who the per-case invoice bills. Set
   // explicitly per case (varies case to case), no default.
   bill_to?: 'aggregator' | 'client' | null;
+  // Frozen from the aggregator's billing profile when the case was created.
+  billing_profile_id?: string | null;
+  payment_timing?: "prepaid" | "postpaid" | null;
+  customer_price?: number | null;
+  price_basis?: Record<string, unknown> | null;
   aggregator_contact_id?: string;
   aggregator_contact?: AggregatorContact;
   location_id?: string;
@@ -2211,6 +2216,8 @@ export interface VoCase {
   status: CaseStatus;
   purpose: VoPurpose;
   is_renewal: boolean;
+  // Direct-client cases only; aggregator cases follow aggregators.billing_mode.
+  billing_mode?: "proforma_first" | "gst_direct";
   parent_case_id?: string;
   // End-client
   client_name: string;
@@ -2233,6 +2240,7 @@ export interface VoCase {
   // Financials
   rate?: number;
   tenure_months: number;
+  tenure_extra_days?: number;
   start_date?: string;
   end_date?: string;
   security_deposit: number;
@@ -2261,6 +2269,8 @@ export interface VoCase {
   renewal_notices_enabled?: boolean;
   /** Agreed increase applied to the license fee on renewal; 0 renews flat.
    *  Written into the agreement's renewal clause — see migration 00527. */
+  agreement_fee_display?: "amount" | "invoice" | null;
+  agreement_print_format?: "a4" | "stamp" | "estamp" | null;
   renewal_escalation_percentage?: number;
   compliance_passed: boolean;
   compliance_passed_at?: string;
@@ -2387,6 +2397,11 @@ export interface CaseAgreement {
   signed_document?: CrmDocument;
   stamp_reference?: string | null;
   pre_stamp_status?: AgreementStatus | null;
+  company_stamped_at?: string | null;
+  company_stamped_by?: string | null;
+  customer_signed_at?: string | null;
+  customer_signed_by_upload?: string | null;
+  customer_signed_document_id?: string | null;
   internal_approved_by?: string;
   internal_approved_at?: string;
   sent_to_client_at?: string;

@@ -3,6 +3,8 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
+import { mayUploadToSlot } from "@/lib/case-document-versions";
 
 /**
  * GET: List all document slots for a case
@@ -25,7 +27,7 @@ export async function GET(
 
   const { data, error } = await supabase
     .from("case_documents")
-    .select("*, document:documents(id, file_name, file_path, mime_type, size_bytes), reviewer:users!case_documents_reviewed_by_fkey(id, full_name)")
+    .select("*, document:documents(id, file_name, file_path, mime_type, size_bytes, version), reviewer:users!case_documents_reviewed_by_fkey(id, full_name)")
     .eq("case_id", id)
     .order("is_required", { ascending: false })
     .order("created_at", { ascending: true });
@@ -104,7 +106,7 @@ export async function POST(
   // Verify the case document slot exists
   const { data: docSlot, error: slotError } = await adminSupabase
     .from("case_documents")
-    .select("id, document_type, case_id")
+    .select("id, document_type, case_id, status, document_id")
     .eq("id", documentId)
     .eq("case_id", caseId)
     .single();
@@ -114,6 +116,30 @@ export async function POST(
       { error: "Document slot not found" },
       { status: 404 }
     );
+  }
+
+  const { data: dbUser } = await adminSupabase
+    .from("users")
+    .select("id, role")
+    .eq("auth_id", user.id)
+    .single();
+  if (!mayUploadToSlot(docSlot.status, dbUser?.role)) {
+    return NextResponse.json({ error: "This document is already approved. Replacing it needs someone who can approve documents." }, { status: 403 });
+  }
+
+  // The file being replaced is kept and linked, so it stays viewable.
+  let previous: { id: string; version: number | null; file_name: string } | null = null;
+  if (docSlot.document_id) {
+    const { data, error: previousError } = await adminSupabase
+      .from("documents")
+      .select("id, version, file_name")
+      .eq("id", docSlot.document_id)
+      .maybeSingle();
+    // Carrying on without it would silently break the history.
+    if (previousError) {
+      return NextResponse.json({ error: "Could not read the current file: " + previousError.message }, { status: 500 });
+    }
+    previous = data;
   }
 
   if (legacyFile) {
@@ -147,11 +173,6 @@ export async function POST(
   }
 
   // Create a document record
-  const { data: dbUser } = await adminSupabase
-    .from("users")
-    .select("id")
-    .eq("auth_id", user.id)
-    .single();
 
   const { data: docRecord, error: docError } = await adminSupabase
     .from("documents")
@@ -163,6 +184,8 @@ export async function POST(
       size_bytes: storedBytes,
       category: "case_document",
       uploaded_by: dbUser?.id,
+      parent_document_id: previous?.id ?? null,
+      version: previous ? (previous.version ?? 1) + 1 : 1,
     })
     .select("id")
     .single();
@@ -180,6 +203,10 @@ export async function POST(
     .update({
       document_id: docRecord?.id,
       status: "uploaded",
+      // The earlier decision was about the earlier file.
+      reviewed_by: null,
+      reviewed_at: null,
+      rejection_reason: null,
     })
     .eq("id", documentId)
     .select("*")
@@ -190,6 +217,13 @@ export async function POST(
       { error: "Failed to link document: " + linkError.message },
       { status: 500 }
     );
+  }
+
+  if (previous) {
+    await adminSupabase
+      .from("documents")
+      .update({ description: `Replaced on ${new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}. It was ${docSlot.status} at the time.` })
+      .eq("id", previous.id);
   }
 
   // Check if all required documents are now uploaded — auto-transition
@@ -226,11 +260,14 @@ export async function POST(
       action: "update",
       performedBy: dbUser.id,
       changes: {
-        status: { old: "pending", new: "uploaded" },
-        file: { old: null, new: fileName },
+        status: { old: docSlot.status, new: "uploaded" },
+        file: { old: previous?.file_name ?? null, new: fileName },
       },
     });
   }
+
+  // A replaced file is no longer the approved one, so its checks reopen.
+  if (dbUser?.id) await syncComplianceWithDocuments(adminSupabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updatedSlot }, { status: 201 });
 }
