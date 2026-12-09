@@ -1,6 +1,6 @@
 # Spend on tasks and work orders
 
-Status: **stage 1 built** (migration `00787_task_spend.sql`); stage 2 and 3 built; stage 4 not built.
+Status: **stage 1 built** (migration `00787_task_spend.sql`); stages 2, 3 and 4 built.
 Example case: FA-2026-00023 (painting, resolved, no vendor, amount, approval or payment recorded).
 
 ## 1. Requirement
@@ -122,3 +122,13 @@ Rollback: revert the code; drop the column with the SQL in the migration header.
 - Not done: reminders for old unrepaid claims and totals by centre and month (stage 4); the top-bar approvals icon does not list claims.
 
 Rollback: revert the code; drop the column with the SQL in the migration header.
+
+## 12. Stage 4 as built (reminders and totals)
+
+- **Totals:** Facility → Task Spend (`/facility/spend`; admin, manager, accounts, office admin). Month picker; by centre: awaiting approval, approved not paid, staff to be repaid, paid, total, count (rejected counted but not summed). A spend counts in the month it was asked for (a past payment in the month paid), the same date the budgets use. API `GET /api/facility/spend/totals?month=YYYY-MM`.
+- **Stuck right now:** the same page lists every spend waiting on someone, with days, who it waits on, the next step and who to contact; "overdue" once past its quiet period. It clears itself when the step is done.
+- **Reminders:** daily job `/api/cron/task-spend-reminders` (10:45 IST), rules in `src/lib/task-spend-reminders.ts`: approval 1 day (admins at 2), past payment to confirm 1, rejected 1, PO to issue 1, bill to add 3 days after the task is resolved, bill to approve 1, bill to pay 1 after its batch date, staff claim 2. One reminder per stage (a climb to the admins is a new one), in-app + push to staff only, nothing older than 30 days or before the effective date.
+- **Ships dark:** `app_settings.task_spend_reminder_mode` is `off` / `dry_run` (default) / `live`; live also needs `task_spend_reminder_effective_from` (an ISO date; nothing earlier is chased). `?dry=1` previews. To switch on: insert both settings rows after reading a dry run.
+- No migration. Reminder timings are the suggested ones in section 5; change `STAGE_AFTER_DAYS` to adjust.
+
+Rollback: revert the code (no schema change).

@@ -83,6 +83,10 @@
       "schedule": "45 3 * * *"
     },
     {
+      "path": "/api/cron/task-spend-reminders",
+      "schedule": "15 5 * * *"
+    },
+    {
       "path": "/api/cron/rent-gap-alert",
       "schedule": "30 4 * * *"
     },

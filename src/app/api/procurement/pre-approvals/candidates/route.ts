@@ -36,7 +36,9 @@ export async function GET() {
   if (found.length === 0) return NextResponse.json({ data: [] });
 
   const vendorIds = [...new Set(found.map((c) => c.vendor_id))];
-  const accountIds = found.map((c) => c.account_id).filter(Boolean) as string[];
+  // Accounts that already have a pre-approval, offered as targets for bills that were never tagged.
+  const ruleAccountIds = rules.filter((r) => r.account_id && vendorIds.includes(r.vendor_id)).map((r) => r.account_id as string);
+  const accountIds = [...new Set([...(found.map((c) => c.account_id).filter(Boolean) as string[]), ...ruleAccountIds])];
   const [vendors, accounts] = await Promise.all([
     supabase.from("procurement_vendors").select("id, name").in("id", vendorIds),
     accountIds.length ? supabase.from("vendor_billing_accounts").select("id, account_number, label").in("id", accountIds) : Promise.resolve({ data: [] as { id: string; account_number: string; label: string }[] }),
@@ -49,6 +51,11 @@ export async function GET() {
       vendor_name: vendorName.get(c.vendor_id) ?? "Vendor",
       account_label: c.account_id ? accountById.get(c.account_id)?.label ?? null : null,
       account_number: c.account_id ? accountById.get(c.account_id)?.account_number ?? null : null,
+      vendor_accounts: c.account_id
+        ? []
+        : rules
+            .filter((r) => r.vendor_id === c.vendor_id && r.account_id && accountById.has(r.account_id as string))
+            .map((r) => ({ id: r.account_id as string, label: accountById.get(r.account_id as string)!.label, account_number: accountById.get(r.account_id as string)!.account_number })),
     })),
   });
 }

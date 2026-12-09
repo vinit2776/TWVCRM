@@ -62,7 +62,7 @@ export async function loadSpendRows(
     }
 
     // Bills reach a spend through its PO, or name it directly when the approver chose no PO.
-    const billCols = "id, bill_number, po_id, task_spend_pr_id, approval_status, payment_status, total_amount, amount_paid";
+    const billCols = "id, bill_number, po_id, task_spend_pr_id, approval_status, payment_status, total_amount, amount_paid, created_at, approved_at, payment_batch_date";
     const poIds = (orders ?? []).map((o) => o.id as string);
     const [byPo, direct] = await Promise.all([
       poIds.length
@@ -83,6 +83,9 @@ export async function loadSpendRows(
         payment_status: b.payment_status,
         total_amount: Number(b.total_amount),
         amount_paid: Number(b.amount_paid ?? 0),
+        created_at: b.created_at ?? null,
+        approved_at: b.approved_at ?? null,
+        payment_batch_date: b.payment_batch_date ?? null,
       }));
     }
   }
