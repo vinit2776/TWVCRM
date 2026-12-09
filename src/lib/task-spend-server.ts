@@ -2,7 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
 import { logIssueEvent } from "@/lib/facility";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { headlineRequest, spendState, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
+import { headlineRequest, spendState, type SpendBill, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
+import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
 
 export interface SpendRow extends SpendRequest {
   department: string;
@@ -53,11 +54,36 @@ export async function loadSpendRows(
   if (rows.length) {
     const { data: orders } = await client
       .from("purchase_orders")
-      .select("pr_id, po_number, status")
+      .select("id, pr_id, po_number, status")
       .in("pr_id", rows.map((r) => r.id))
       .neq("status", "cancelled");
     for (const row of rows) {
       row.po_numbers = (orders ?? []).filter((o) => o.pr_id === row.id).map((o) => o.po_number as string);
+    }
+
+    // Bills reach a spend through its PO, or name it directly when the approver chose no PO.
+    const billCols = "id, bill_number, po_id, task_spend_pr_id, approval_status, payment_status, total_amount, amount_paid";
+    const poIds = (orders ?? []).map((o) => o.id as string);
+    const [byPo, direct] = await Promise.all([
+      poIds.length
+        ? client.from("vendor_bills").select(billCols).in("po_id", poIds).not("approval_status", "in", DEAD_BILL_STATUSES_FILTER)
+        : Promise.resolve({ data: [] as unknown[], error: null }),
+      // Fails harmlessly before migration 00798: the spend then simply has no direct bills.
+      client.from("vendor_bills").select(billCols).in("task_spend_pr_id", rows.map((r) => r.id)).not("approval_status", "in", DEAD_BILL_STATUSES_FILTER),
+    ]);
+    type BillRow = SpendBill & { po_id: string | null; task_spend_pr_id?: string | null };
+    const found = [...((byPo.data ?? []) as BillRow[]), ...((direct.error ? [] : direct.data ?? []) as BillRow[])];
+    for (const row of rows) {
+      const myPos = new Set((orders ?? []).filter((o) => o.pr_id === row.id).map((o) => o.id as string));
+      const mine = found.filter((b) => b.task_spend_pr_id === row.id || (b.po_id && myPos.has(b.po_id)));
+      row.bills = [...new Map(mine.map((b) => [b.id, b])).values()].map((b) => ({
+        id: b.id,
+        bill_number: b.bill_number,
+        approval_status: b.approval_status,
+        payment_status: b.payment_status,
+        total_amount: Number(b.total_amount),
+        amount_paid: Number(b.amount_paid ?? 0),
+      }));
     }
   }
   return { rows, error: null };

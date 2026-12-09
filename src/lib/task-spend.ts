@@ -22,6 +22,16 @@ export const PAID_BY_LABELS: Record<(typeof PAID_BY)[number], string> = {
   staff: "A staff member's own money",
 };
 
+/** A vendor bill that pays a task spend, through its PO or named on it directly. */
+export interface SpendBill {
+  id: string;
+  bill_number: string;
+  approval_status: string;
+  payment_status: string | null;
+  total_amount: number;
+  amount_paid: number;
+}
+
 export interface SpendRequest {
   id: string;
   pr_number: string;
@@ -31,6 +41,8 @@ export interface SpendRequest {
   requester_name?: string | null;
   spend_po_required: boolean | null;
   po_numbers?: string[];
+  /** Live vendor bills (not rejected or withdrawn) that pay this spend. */
+  bills?: SpendBill[];
   // Set on a record of money already paid, approved verbally.
   spend_paid_on?: string | null;
   spend_paid_by?: string | null;
@@ -191,6 +203,40 @@ export function spendState(
         });
       }
       const hasPo = (request.po_numbers?.length ?? 0) > 0;
+      const bills = request.bills ?? [];
+      if (bills.length > 0) {
+        const unapproved = bills.filter((b) => b.approval_status !== "approved");
+        const billed = bills.reduce((n, b) => n + Number(b.total_amount), 0);
+        const paid = bills.reduce((n, b) => n + Number(b.amount_paid ?? 0), 0);
+        if (unapproved.length > 0) {
+          return done({
+            bucket: "approved",
+            label: `${amount} · bill awaiting approval`,
+            tone: "blue",
+            waitingOn: "An admin",
+            nextStep: `Approve vendor bill ${unapproved[0].bill_number}`,
+            contacts: ctx.people.filter((p) => p.role === "admin"),
+          });
+        }
+        if (paid + 0.005 < billed) {
+          return done({
+            bucket: "approved",
+            label: `${amount} · bill approved, to be paid`,
+            tone: "blue",
+            waitingOn: "Accounts",
+            nextStep: `Pay vendor bill ${bills[0].bill_number}${bills.length > 1 ? " and the others" : ""} from Acc Payables`,
+            contacts: ctx.people.filter((p) => p.role === "accounts"),
+          });
+        }
+        return done({
+          bucket: "paid",
+          label: `${amount} · paid`,
+          tone: "green",
+          waitingOn: null,
+          nextStep: "Nothing to do",
+          contacts: [],
+        });
+      }
       if (request.spend_po_required && !hasPo) {
         return done({
           bucket: "approved",
@@ -213,12 +259,11 @@ export function spendState(
       }
       return done({
         bucket: "approved",
-        label: `${amount} · approved`,
+        label: `${amount} · approved, bill to add`,
         tone: "green",
-        waitingOn: requesterName,
-        nextStep:
-          "Pay it the usual way (vendor bill or petty cash) and quote the request number. Payment status does not show here yet",
-        contacts: requester ? [requester] : [],
+        waitingOn: "Office admin",
+        nextStep: "Add the vendor's bill against this approval (no purchase order needed)",
+        contacts: ctx.people.filter((p) => p.role === "office_admin"),
       });
     }
   }

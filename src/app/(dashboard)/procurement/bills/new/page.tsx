@@ -51,6 +51,9 @@ function NewVendorBillForm() {
   const searchParams = useSearchParams();
   const poId = searchParams.get("po_id");
   const replacesId = searchParams.get("replaces");
+  // An approved task spend with no PO that this bill pays.
+  const spendId = searchParams.get("spend");
+  const [spendInfo, setSpendInfo] = useState<{ pr_number: string; issue_number: string | null } | null>(null);
 
   const today = new Date().toISOString().split("T")[0];
 
@@ -180,6 +183,22 @@ function NewVendorBillForm() {
       })
       .finally(() => setLoadingPo(false));
   }, [poId]);
+
+  useEffect(() => {
+    if (!spendId || poId) return;
+    fetch(`/api/procurement/requests/${spendId}`)
+      .then((r) => r.json())
+      .then((json) => {
+        const pr = json.data;
+        if (!pr || !pr.facility_issue_id) return;
+        setSpendInfo({ pr_number: pr.pr_number, issue_number: pr.facility_issue?.issue_number ?? null });
+        if (pr.spend_vendor_id) setVendorId(pr.spend_vendor_id);
+        if (pr.company_id) setCompanyId(pr.company_id);
+        if (Number(pr.total_estimated_amount) > 0) setTotalAmount(String(pr.total_estimated_amount));
+        setNotes((n) => n || `Task spend ${pr.pr_number}${pr.facility_issue?.issue_number ? ` (${pr.facility_issue.issue_number})` : ""}`);
+      })
+      .catch(() => {});
+  }, [spendId, poId]);
 
   // ── Steer AMC service invoices to the guided flow ───────────────────────────
   // A standalone bill here has no service_report_id, isn't capped at the cycle
@@ -510,6 +529,7 @@ function NewVendorBillForm() {
 
       const payload = {
         po_id: poId ?? null,
+        task_spend_pr_id: spendInfo ? spendId : null,
         company_id: companyId || null,
         vendor_id: vendorId,
         invoice_number: invoiceNumber.trim() || null,
@@ -692,6 +712,13 @@ function NewVendorBillForm() {
 
           {showAccount && (
             <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
+          )}
+
+          {spendInfo && (
+            <p className="text-sm rounded-md border border-teal-300 bg-teal-50 px-3 py-2">
+              This bill pays task spend <strong>{spendInfo.pr_number}</strong>
+              {spendInfo.issue_number ? <> on <strong>{spendInfo.issue_number}</strong></> : null}, approved without a purchase order.
+            </p>
           )}
 
           {/* Company */}
