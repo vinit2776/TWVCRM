@@ -484,7 +484,7 @@ export default function ProcurementDashboard() {
         ) : null}
       </div>
 
-      <RecurringDueCard />
+      <RecurringDueCard showManage={user?.role === "admin"} />
 
       {/* ── Department Budget Gauges (admin/manager only) ─────────────────── */}
       {canSeePrices && (
