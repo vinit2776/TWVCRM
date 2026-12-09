@@ -322,6 +322,40 @@ export async function deleteUserFromDevice(device: CosecDevice, cosecUserId: str
   assertResponseCode(text, `deleteUser(${cosecUserId})`);
 }
 
+// ─── Remote fingerprint enrollment ────────────────────────────────────────────
+
+/** Plain-words reasons for the device's response codes on the enrollment call (Matrix Devices API guide). */
+const ENROLL_CODE_REASON: Record<string, string> = {
+  "13": "The device does not have this person's user ID",
+  "14": "The device's credential limit is reached",
+  "15": "The reader is not set up for fingerprints",
+  "16": "The device is busy, try again in a moment",
+  "17": "The device had an internal error",
+  "19": "No fingerprint credential found",
+  "22": "The device did not accept the enrollment request",
+};
+
+/**
+ * Ask a door controller to start enrolling a fingerprint for a user, so the person
+ * can place their finger on the reader (no keypad or display needed). This follows
+ * the Matrix Devices API guide's `enrolluser` call (type 2 = fingerprint); it has
+ * not yet been proven on every firmware, so a refusal surfaces the device's code.
+ * fingerCount follows the guide: 0 = one finger, 1 = two fingers, and so on.
+ */
+export async function startFingerEnrollment(device: CosecDevice, cosecUserId: string, fingerCount = 0): Promise<void> {
+  const text = await cosecGet(device, "enrolluser", {
+    action: "enroll",
+    "user-id": cosecUserId,
+    type: 2,
+    "finger-count": fingerCount,
+  });
+  const code = text.match(/Response-Code=(\d+)/i)?.[1] ?? xmlValue(text, "response-code");
+  if (code && code !== "0") {
+    const reason = ENROLL_CODE_REASON[code] ?? "The device refused the request";
+    throw new Error(`${reason} (device code ${code})`);
+  }
+}
+
 // ─── Card scanning ────────────────────────────────────────────────────────────
 
 export interface ReadCardResult {
@@ -591,6 +625,8 @@ export interface CosecUserDetails {
   nfcCard: string | null;
   hasPin: boolean;
   isActive: boolean;
+  /** Fingerprints enrolled, or null when this firmware's response has no such field. */
+  fingerCount: number | null;
 }
 
 /** Parse a `users?action=get` XML response. Returns null when the user is not on the device. */
@@ -600,12 +636,14 @@ export function parseUserDetails(xml: string): CosecUserDetails | null {
   const userId = xmlValue(xml, "user-id").trim();
   if (!userId) return null;
   const card = xmlValue(xml, "card1").trim();
+  const fingers = xmlValue(xml, "no-of-finger").trim();
   return {
     cosecUserId: userId,
     name: xmlValue(xml, "name").trim() || null,
     nfcCard: card && card !== "0" ? card : null,
     hasPin: xmlValue(xml, "user-pin").trim().length > 0,
     isActive: xmlValue(xml, "user-active").trim() === "1",
+    fingerCount: fingers === "" ? null : parseInt(fingers, 10) || 0,
   };
 }
 
