@@ -3,6 +3,8 @@ import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
 import { retryPendingSuspensions } from "@/lib/staff-access";
+import { recordDoorHealth } from "@/lib/door-health";
+import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
 import { retryStaffEnrollments } from "@/lib/staff-enrollment";
 
 /**
@@ -28,7 +30,7 @@ async function handler(request: NextRequest) {
 
   const { data: devices, error: devErr } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
+    .select("id, label, device_code, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
     .eq("is_enabled", true);
 
   if (devErr) {
@@ -45,10 +47,13 @@ async function handler(request: NextRequest) {
     access: number; denied: number; error?: string;
   }> = {};
 
+  const notices: DoorHealthNotice[] = [];
+
   for (const dev of devices) {
     const device = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
     summary[dev.id] = { events: 0, enrolled: 0, cardEnrolled: 0, access: 0, denied: 0 };
 
+    let reached = false;
     try {
       const { events, lastRollOverCount, lastSeqNumber } = await pollEvents(
         device,
@@ -56,6 +61,9 @@ async function handler(request: NextRequest) {
         dev.last_seq_number + 1,
         100
       );
+      reached = true;
+      const up = await recordDoorHealth(admin, dev.id, true, null);
+      if (up.alertUp) notices.push({ kind: "up", label: dev.label, code: dev.device_code });
 
       if (events.length === 0) {
         // Still update last_polled_at
@@ -223,6 +231,19 @@ async function handler(request: NextRequest) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cosec-events] device ${dev.id} error:`, msg);
       summary[dev.id].error = msg;
+      // Only a failure to reach the door counts against it, not a failure while saving its events.
+      if (!reached) {
+        const down = await recordDoorHealth(admin, dev.id, false, msg);
+        if (down.alertDown) notices.push({ kind: "down", label: dev.label, code: dev.device_code, error: msg });
+      }
+    }
+  }
+
+  if (notices.length > 0) {
+    try {
+      await sendDoorHealthEmail(notices);
+    } catch (err) {
+      console.error("[cosec-events] door health email failed:", err instanceof Error ? err.message : err);
     }
   }
 
