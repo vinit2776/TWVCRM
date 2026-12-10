@@ -107,8 +107,8 @@ export default function TaskSpendPage() {
           <Card className="p-4 space-y-2">
             <div className="text-sm font-semibold">Stuck right now <span className="font-normal text-muted-foreground">· {report.stuck.length}</span></div>
             <p className="text-xs text-muted-foreground">
-              Every spend waiting on someone, whatever month it was raised in. “Overdue” means it has waited past its quiet period, so a reminder goes to the people named
-              (approval 1 day, then the admins at 2; bill to add 3 days after the task is resolved; bill to approve or pay 1; staff claim 2). It leaves this list on its own once the step is done.
+              Every spend waiting on someone, whatever month it was raised in. “Overdue” means it has waited longer than usual
+              (approval 1 day; bill to add 3 days after the task is resolved; bill to approve or pay 1; staff claim 2), so contact the people named. It leaves this list on its own once the step is done.
             </p>
             {report.stuck.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nothing is waiting. Every spend is either done or has not been raised.</p>
