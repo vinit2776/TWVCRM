@@ -25,11 +25,15 @@ const median = (values: number[]) => {
 /**
  * Bills that look like one recurring charge: the same vendor and account billing a similar
  * amount in at least `minMonths` different months. Accounts that already have an active
- * pre-approval, and vendors still holding an unmapped vendor-wide one, are left out.
+ * pre-approval, vendors still holding an unmapped vendor-wide one, and groups marked
+ * "Not recurring" are left out.
  */
+/** One suggestion per vendor and account; bills with no account form their own. */
+export const candidateKey = (vendorId: string, accountId: string | null) => `${vendorId}|${accountId ?? ""}`;
+
 export function findRecurringCandidates(
   bills: CandidateBill[],
-  opts: { activeAccountIds: Set<string>; vendorsWithUnmappedRule: Set<string>; minMonths?: number; spread?: number },
+  opts: { activeAccountIds: Set<string>; vendorsWithUnmappedRule: Set<string>; dismissedKeys?: Set<string>; minMonths?: number; spread?: number },
 ): RecurringCandidate[] {
   const minMonths = opts.minMonths ?? 2;
   const spread = opts.spread ?? 0.2;
@@ -37,7 +41,8 @@ export function findRecurringCandidates(
   for (const b of bills) {
     if (b.billing_account_id && opts.activeAccountIds.has(b.billing_account_id)) continue;
     if (!b.billing_account_id && opts.vendorsWithUnmappedRule.has(b.vendor_id)) continue;
-    const key = `${b.vendor_id}|${b.billing_account_id ?? ""}`;
+    const key = candidateKey(b.vendor_id, b.billing_account_id);
+    if (opts.dismissedKeys?.has(key)) continue;
     groups.set(key, [...(groups.get(key) ?? []), b]);
   }
 

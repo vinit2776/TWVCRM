@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
-import { findRecurringCandidates } from "@/lib/procurement/recurring-candidates";
+import { candidateKey, findRecurringCandidates } from "@/lib/procurement/recurring-candidates";
 
 const LOOKBACK_MONTHS = 9;
+
+// The code can deploy before migration 00814 is applied; until then nothing is hidden.
+const MISSING_TABLE = ["PGRST205", "42P01"];
 
 /** Approved bills that look like one recurring charge but have no pre-approval yet. */
 export async function GET() {
@@ -15,7 +18,7 @@ export async function GET() {
 
   const since = new Date();
   since.setMonth(since.getMonth() - LOOKBACK_MONTHS);
-  const [billsRes, rulesRes] = await Promise.all([
+  const [billsRes, rulesRes, dismissedRes] = await Promise.all([
     supabase
       .from("vendor_bills")
       .select("id, vendor_id, billing_account_id, invoice_date, total_amount")
@@ -25,15 +28,28 @@ export async function GET() {
       .gte("invoice_date", since.toISOString().slice(0, 10))
       .not("approval_status", "in", DEAD_BILL_STATUSES_FILTER),
     supabase.from("procurement_recurring_bill_rules").select("vendor_id, account_id").eq("status", "active"),
+    supabase
+      .from("procurement_recurring_dismissals")
+      .select("id, vendor_id, account_id, procurement_vendors(name), vendor_billing_accounts(label)")
+      .order("dismissed_at", { ascending: false }),
   ]);
-  if (billsRes.error || rulesRes.error) return NextResponse.json({ error: "Could not look for recurring bills" }, { status: 500 });
+  const dismissedFailed = dismissedRes.error && !MISSING_TABLE.includes(dismissedRes.error.code);
+  if (billsRes.error || rulesRes.error || dismissedFailed) return NextResponse.json({ error: "Could not look for recurring bills" }, { status: 500 });
 
   const rules = rulesRes.data ?? [];
+  const dismissedRows = dismissedRes.data ?? [];
+  const one = <T,>(value: T | T[] | null) => (Array.isArray(value) ? value[0] ?? null : value);
+  const dismissed = dismissedRows.map((d) => ({
+    id: d.id,
+    vendor_name: one(d.procurement_vendors)?.name ?? "Vendor",
+    account_label: one(d.vendor_billing_accounts)?.label ?? null,
+  }));
   const found = findRecurringCandidates(billsRes.data ?? [], {
     activeAccountIds: new Set(rules.filter((r) => r.account_id).map((r) => r.account_id as string)),
     vendorsWithUnmappedRule: new Set(rules.filter((r) => !r.account_id).map((r) => r.vendor_id)),
+    dismissedKeys: new Set(dismissedRows.map((d) => candidateKey(d.vendor_id, d.account_id))),
   });
-  if (found.length === 0) return NextResponse.json({ data: [] });
+  if (found.length === 0) return NextResponse.json({ data: [], dismissed });
 
   const vendorIds = [...new Set(found.map((c) => c.vendor_id))];
   // Accounts that already have a pre-approval, offered as targets for bills that were never tagged.
@@ -46,6 +62,7 @@ export async function GET() {
   const vendorName = new Map((vendors.data ?? []).map((v) => [v.id, v.name]));
   const accountById = new Map((accounts.data ?? []).map((a) => [a.id, a]));
   return NextResponse.json({
+    dismissed,
     data: found.map((c) => ({
       ...c,
       vendor_name: vendorName.get(c.vendor_id) ?? "Vendor",

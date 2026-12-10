@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findRecurringCandidates, type CandidateBill } from "../procurement/recurring-candidates";
+import { candidateKey, findRecurringCandidates, type CandidateBill } from "../procurement/recurring-candidates";
 
 const bill = (id: string, date: string, amount: number, account: string | null = "a1", vendor = "v1"): CandidateBill => ({
   id, vendor_id: vendor, billing_account_id: account, invoice_date: date, total_amount: amount,
@@ -33,5 +33,13 @@ describe("findRecurringCandidates", () => {
       bill("3", "2026-10-05", 900, "a2"), bill("4", "2026-11-05", 900, "a2"),
     ], none);
     expect(r.map((c) => c.account_id).sort()).toEqual(["a1", "a2"]);
+  });
+  it("leaves out a group marked not recurring, and only that one", () => {
+    const bills = [
+      bill("1", "2026-10-03", 4000, "a1"), bill("2", "2026-11-03", 4000, "a1"),
+      bill("3", "2026-10-05", 900, null), bill("4", "2026-11-05", 900, null),
+    ];
+    const r = findRecurringCandidates(bills, { ...none, dismissedKeys: new Set([candidateKey("v1", null)]) });
+    expect(r.map((c) => c.account_id)).toEqual(["a1"]);
   });
 });
