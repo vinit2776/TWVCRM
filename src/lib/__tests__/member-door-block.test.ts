@@ -19,6 +19,7 @@ const row = (n: number, label: string, status: string) => ({
 const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   offline: [] as string[],
+  offlineError: "",
   calls: [] as string[],
 }));
 
@@ -60,7 +61,7 @@ vi.mock("@/lib/audit", () => ({ logAudit: vi.fn() }));
 vi.mock("@/lib/cosec", async importOriginal => ({
   ...(await importOriginal<typeof import("@/lib/cosec")>()),
   setUserActive: vi.fn(async (_device: unknown, cosecUserId: string) => {
-    if (state.offline.includes(cosecUserId)) throw new Error("COSEC HTTP 500");
+    if (state.offline.includes(cosecUserId)) throw new Error(state.offlineError);
     state.calls.push(cosecUserId);
   }),
 }));
@@ -89,6 +90,8 @@ describe("blocking a contract member", () => {
       row(3, "Cabin", "blocked"),
     ];
     state.offline = [];
+    // The door answered and refused; an unreachable door is queued instead.
+    state.offlineError = "COSEC HTTP 500";
     state.calls = [];
   });
 
@@ -117,10 +120,13 @@ describe("blocking a contract member", () => {
   });
 
   it("passes on the route's queued message for an offline door", async () => {
-    const queued = (async () =>
-      Response.json({ ok: true, queued: true, message: "Door is offline. Saved." })) as unknown as typeof fetch;
-    const result = await blockMemberDoors([row(1, "Main door", "fully_enrolled")], queued);
+    state.offline = ["M2"];
+    state.offlineError = "fetch failed";
+    const result = await blockMemberDoors(await loadAccess(), callRoute);
 
-    expect(result).toEqual({ blocked: 1, queued: ["Door is offline. Saved."], failed: [] });
+    expect(result.blocked).toBe(2);
+    expect(result.failed).toEqual([]);
+    expect(result.queued).toEqual([expect.stringContaining("Door is offline")]);
+    expect(statuses()).toEqual(["blocked", "blocked", "blocked"]);
   });
 });
