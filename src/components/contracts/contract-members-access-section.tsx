@@ -691,7 +691,11 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access_user_id: firstAccess.device_id }),
       });
-      if (res.ok) { toast.success("Access blocked"); await load(); }
+      if (res.ok) {
+        const result = await res.json();
+        if (result.queued) toast.warning(result.message); else toast.success("Access blocked");
+        await load();
+      }
       else toast.error("Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [`block_${member.id}`]: false }));

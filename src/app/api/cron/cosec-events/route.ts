@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
 import { retryPendingSuspensions } from "@/lib/staff-access";
+import { retryPendingDoorChanges } from "@/lib/door-sync";
 import { recordDoorHealth } from "@/lib/door-health";
 import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
 import { retryStaffEnrollments } from "@/lib/staff-enrollment";
@@ -19,6 +20,7 @@ import { retryStaffEnrollments } from "@/lib/staff-enrollment";
  *   6. Updates device polling cursors
  *   7. Retries staff suspensions a device missed
  *   8. Retries staff enrollments on devices that were offline; adds new devices
+ *   9. Applies blocks / unblocks queued while a door was offline
  */
 async function handler(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -48,6 +50,7 @@ async function handler(request: NextRequest) {
   }> = {};
 
   const notices: DoorHealthNotice[] = [];
+  const unreachable = new Set<string>();
 
   for (const dev of devices) {
     const device = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
@@ -233,6 +236,7 @@ async function handler(request: NextRequest) {
       summary[dev.id].error = msg;
       // Only a failure to reach the door counts against it, not a failure while saving its events.
       if (!reached) {
+        unreachable.add(dev.id);
         const down = await recordDoorHealth(admin, dev.id, false, msg);
         if (down.alertDown) notices.push({ kind: "down", label: dev.label, code: dev.device_code, error: msg });
       }
@@ -263,7 +267,15 @@ async function handler(request: NextRequest) {
     console.error("[cosec-events] retry staff enrollments error:", err instanceof Error ? err.message : err);
   }
 
-  return NextResponse.json({ ok: true, summary, suspensions, enrollments });
+  // Blocks / unblocks made while a door was offline.
+  let doorChanges = { applied: 0, stillPending: 0 };
+  try {
+    doorChanges = await retryPendingDoorChanges(admin, unreachable);
+  } catch (err) {
+    console.error("[cosec-events] retry door changes error:", err instanceof Error ? err.message : err);
+  }
+
+  return NextResponse.json({ ok: true, summary, suspensions, enrollments, doorChanges });
 }
 
 // ── Entity name resolution ────────────────────────────────────────────────────

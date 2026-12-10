@@ -11,7 +11,9 @@ the space's Access tab show "Offline since …".
 
 ## What waits until the door is back
 - New enrollments, access changes, revokes, the remote open-door action.
-- Staff suspensions are retried automatically every 5 minutes until the door answers.
+- Blocks, unblocks and revocations (contract end, member removed, staff deactivated) are saved and
+  retried automatically every 5 minutes until the door answers. Until then the door still lets the person in.
+- New staff enrollments are retried the same way. Fingerprint and card capture need the door online and the person at it.
 
 ## Likely causes, in order
 1. Site internet or router down. The device port forward can also be lost when the router restarts.
