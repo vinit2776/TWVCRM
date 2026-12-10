@@ -320,7 +320,7 @@ export default function EmployeeDetailPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const data = await res.json();
-      if (res.ok) { toast.success(data.message ?? "Done"); await load(); }
+      if (res.ok) { if (data.queued) toast.warning(data.message); else toast.success(data.message ?? "Done"); await load(); }
       else toast.error(data.error ?? "Failed");
     } finally {
       setRowLoading(prev => { const n = { ...prev }; delete n[enrollment.id + "_block"]; return n; });
