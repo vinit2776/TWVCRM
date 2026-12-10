@@ -25,6 +25,16 @@ export const canOverrideAggregator = (role: string | null | undefined) =>
 export const AGGREGATOR_PRICE_MESSAGE =
   "Only an admin or manager can lower the price of a booking billed to a booking aggregator.";
 
+export const AGGREGATOR_DEFER_MESSAGE =
+  "Defer isn't available on a booking aggregator booking: the aggregator pays for the booked hours. Use Check Out instead.";
+
+/**
+ * Unused hours never become a time credit on an aggregator booking. The booker
+ * phone on it is the aggregator's, and the attendee didn't pay for the room.
+ */
+export const canDeferBooking = (booking: { booking_aggregator_id?: string | null }) =>
+  !booking.booking_aggregator_id;
+
 export type Payer = "customer" | "aggregator";
 
 export interface BookingAggregator {

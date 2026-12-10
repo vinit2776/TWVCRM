@@ -1081,16 +1081,19 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               {/* Defer remaining time — partial-checkout carry-forward.
                   Floor manager+ only (server enforces); we still show the
                   button to all staff so juniors can flag the request,
-                  and the API gate fires on submit. */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setDeferDialogOpen(true)}
-                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                title="Customer leaving early — issue a credit for unused hours"
-              >
-                <Coins className="mr-1 h-4 w-4" />Defer
-              </Button>
+                  and the API gate fires on submit. Not offered on aggregator
+                  bookings (the server refuses those too). */}
+              {!aggregatorData && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDeferDialogOpen(true)}
+                  className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                  title="Customer leaving early — issue a credit for unused hours"
+                >
+                  <Coins className="mr-1 h-4 w-4" />Defer
+                </Button>
+              )}
             </>
           )}
           {/* Single "Collect Payment" entry — pops a chooser asking
