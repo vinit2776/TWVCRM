@@ -15,3 +15,9 @@ export function hasStaffAccess(row: AccessRow): boolean {
   if (row === null) return false;
   return row.is_active !== false;
 }
+
+/** `?reason=` value on /login after the middleware turns an account away. */
+export const INACTIVE_REASON = "inactive";
+
+export const INACTIVE_MESSAGE =
+  "This account isn't active yet. Ask a TWV admin to activate it (Team page), then sign in again.";
