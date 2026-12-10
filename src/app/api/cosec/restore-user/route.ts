@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { setUserActive } from "@/lib/cosec";
+import { applyDoorChange } from "@/lib/door-sync";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -31,10 +31,14 @@ export async function POST(request: NextRequest) {
   const dev = row.device as any;
   const device = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
 
-  try {
-    await setUserActive(device, row.cosec_user_id, true);
-  } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Device error" }, { status: 422 });
+  const change = await applyDoorChange(admin, {
+    rowId: parsed.data.access_user_id,
+    device,
+    cosecUserId: row.cosec_user_id,
+    active: true,
+  });
+  if (!change.synced && !change.queued) {
+    return NextResponse.json({ error: change.error ?? "Device error" }, { status: 422 });
   }
 
   const now = new Date().toISOString();
@@ -52,5 +56,9 @@ export async function POST(request: NextRequest) {
     changes: { enrollment_status: { old: row.enrollment_status, new: "biometric_enrolled" } },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({
+    ok: true,
+    queued: change.queued,
+    ...(change.queued ? { message: "Door is offline. Saved, and it will be applied when the door is back." } : {}),
+  });
 }

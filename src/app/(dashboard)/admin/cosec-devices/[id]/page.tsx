@@ -567,7 +567,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/block-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 
@@ -576,7 +576,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/restore-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 

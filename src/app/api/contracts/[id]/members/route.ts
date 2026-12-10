@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, memberCosecId, uuidToRefId, generatePin } from "@/lib/cosec";
 import { z } from "zod";
@@ -264,7 +265,6 @@ export async function DELETE(
   // Block on all devices (fire-and-forget)
   (async () => {
     try {
-      const { setUserActive } = await import("@/lib/cosec");
       const { data: accessUsers } = await admin
         .from("cosec_access_users")
         .select("id, cosec_user_id, device:cosec_devices(device_ip, device_port, device_password)")
@@ -276,8 +276,8 @@ export async function DELETE(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const dev = au.device as any;
         if (!dev) return;
-        try { await setUserActive({ ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, au.cosec_user_id, false); } catch { /* non-fatal */ }
         await admin.from("cosec_access_users").update({ enrollment_status: "blocked", blocked_at: now, updated_at: now }).eq("id", au.id);
+        await applyDoorChange(admin, { rowId: au.id, device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, cosecUserId: au.cosec_user_id, active: false, queueRejected: true });
       }));
     } catch (err) {
       console.error("[members] block on remove failed:", err);
