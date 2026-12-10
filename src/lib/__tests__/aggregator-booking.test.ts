@@ -17,6 +17,16 @@ describe("payerShares", () => {
   });
 });
 
+describe("extras never change the room bill", () => {
+  // Room 500 + GST 90; the stored total is rounded across room and extras.
+  const room = { total_amount: 500, gst_amount: 90 };
+  it.each([11.8, 23.6, 318.6, 11.5])("keeps the room at 590 with %s of extras", (extra) => {
+    const total = Math.round(590 + extra);
+    expect(payerShares({ ...room, total_amount_with_gst: total }, [{ total_with_gst: extra }]))
+      .toEqual({ aggregator: 590, customer: extra });
+  });
+});
+
 describe("two payers never mix", () => {
   const payments = [
     { amount: 236, status: "verified", payer: "customer", payment_mode: "cash" },

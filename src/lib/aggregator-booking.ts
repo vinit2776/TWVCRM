@@ -6,7 +6,7 @@
  * Nothing about the extras is ever shown to the aggregator.
  */
 
-import { bookingPaymentTolerance } from "@/lib/booking-payment-rules";
+import { bookingPaymentTolerance, roundToRupee } from "@/lib/booking-payment-rules";
 
 export const AGGREGATOR_PI_CREATED_VIA = "booking_aggregator_pi";
 
@@ -46,12 +46,15 @@ const round2 = (v: number) => Math.round(v * 100) / 100;
 export interface SplittableBooking {
   total_amount: number | string;
   total_amount_with_gst?: number | string | null;
+  /** GST on the room alone; extras carry their own on their lines. */
+  gst_amount?: number | string | null;
 }
 
 /**
- * The attendee owes the extras; the aggregator owes the rest of the stored
- * total, so the rupee rounding stays with the aggregator and the two shares
- * always add up to the booking.
+ * The attendee owes the extras; the aggregator owes the room. With extras on
+ * the booking the room is taken from its own figures, not as "total less
+ * extras": the stored total is rounded to a rupee across both, which would put
+ * the extras' paise on the aggregator's bill.
  */
 export function payerShares(
   booking: SplittableBooking,
@@ -59,7 +62,11 @@ export function payerShares(
 ): { aggregator: number; customer: number } {
   const total = n(booking.total_amount_with_gst) || n(booking.total_amount);
   const customer = round2(addons.reduce((s, a) => s + n(a.total_with_gst), 0));
-  return { aggregator: round2(Math.max(0, total - customer)), customer };
+  if (customer <= 0) return { aggregator: round2(total), customer };
+  const room = booking.gst_amount != null
+    ? n(booking.total_amount) + n(booking.gst_amount)
+    : total - customer;
+  return { aggregator: roundToRupee(Math.max(0, room)), customer };
 }
 
 export function paidByPayer(

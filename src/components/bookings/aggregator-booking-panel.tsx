@@ -16,6 +16,8 @@ export interface AggregatorPanelData {
   roomShare: number;
   /** Extras still to collect from the attendee. */
   extrasDue: number;
+  /** Every extra on the booking, collected or not. */
+  extras: { description: string; total: number }[];
 }
 
 export async function sendAggregatorProforma(bookingId: string): Promise<boolean> {
@@ -101,13 +103,14 @@ export function AggregatorBookingPanel({
   );
 }
 
-/** Check Out on an aggregator booking: confirm who is billed, and send now or later. */
+/** Check Out on an aggregator booking: ask for extras, confirm who is billed, send now or later. */
 export function AggregatorCheckoutDialog({
   open,
   onOpenChange,
   data,
   complimentary,
   onCollectExtras,
+  onAddCharges,
   onConfirm,
 }: {
   open: boolean;
@@ -115,6 +118,8 @@ export function AggregatorCheckoutDialog({
   data: AggregatorPanelData;
   complimentary: boolean;
   onCollectExtras: () => void;
+  /** Absent once a payment is recorded: charges can then only be added after checkout. */
+  onAddCharges?: () => void;
   onConfirm: (send: boolean) => void;
 }) {
   const [send, setSend] = useState(true);
@@ -136,14 +141,35 @@ export function AggregatorCheckoutDialog({
             </label>
           </>
         )}
-        {data.extrasDue > 0 && (
-          <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 space-y-2">
-            <div><b>Collect from {data.attendeeName}: {formatCurrency(data.extrasDue)}</b><div className="text-xs">Extras. The aggregator does not see this.</div></div>
-            <Button size="sm" variant="outline" className="bg-white" onClick={() => { onOpenChange(false); onCollectExtras(); }}>
-              Collect now
-            </Button>
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 space-y-2">
+          <div>
+            <b>Any extra charges for {data.attendeeName}?</b>
+            <div className="text-xs">Collected from them directly. {data.aggregatorName} is not billed for extras.</div>
           </div>
-        )}
+          {data.extras.length > 0 && (
+            <ul className="space-y-0.5 text-xs">
+              {data.extras.map((e, i) => (
+                <li key={i} className="flex justify-between gap-2"><span>{e.description}</span><span>{formatCurrency(e.total)}</span></li>
+              ))}
+            </ul>
+          )}
+          {data.extrasDue > 0 && <div><b>Still to collect: {formatCurrency(data.extrasDue)}</b></div>}
+          <div className="flex flex-wrap items-center gap-2">
+            {onAddCharges && (
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => { onOpenChange(false); onAddCharges(); }}>
+                Add extra charges
+              </Button>
+            )}
+            {data.extrasDue > 0 && (
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => { onOpenChange(false); onCollectExtras(); }}>
+                Collect now
+              </Button>
+            )}
+          </div>
+          {!onAddCharges && (
+            <div className="text-xs">A payment is already recorded, so add any more with Add Charge right after checkout.</div>
+          )}
+        </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button size="sm" onClick={() => { onOpenChange(false); onConfirm(send && !complimentary); }}>

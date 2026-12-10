@@ -129,6 +129,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [resendPinOpen, setResendPinOpen] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [aggregatorCheckoutOpen, setAggregatorCheckoutOpen] = useState(false);
+  // Adding an extra from the checkout popup brings the popup back afterwards.
+  const resumeCheckoutRef = useRef(false);
   const [markCompDialogOpen, setMarkCompDialogOpen] = useState(false);
   const [logChargeOpen, setLogChargeOpen] = useState(false);
   const [waiverOpen, setWaiverOpen] = useState(false);
@@ -883,6 +885,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     attendeeName: booking.guest_name || "the attendee",
     roomShare: payerShares(booking, bookingAddons).aggregator,
     extrasDue: attendeeExtrasDue(booking, bookingAddons, existingPayments),
+    extras: bookingAddons.map((a) => ({ description: a.description || "Extra charge", total: Number(a.total_with_gst) })),
   } : null;
   const isTerminalStatus = ["cancelled", "checked_out", "no_show", "closed"].includes(booking.status);
   const isPaid = booking.payment_status === "paid";
@@ -1177,6 +1180,10 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             data={aggregatorData}
             complimentary={booking.payment_status === "waived"}
             onCollectExtras={() => setPaymentDialogOpen(true)}
+            onAddCharges={canEditPricing && booking.space_id ? () => {
+              resumeCheckoutRef.current = true;
+              openExtras();
+            } : undefined}
             onConfirm={(send) => handleStatusAction("check_out", send)}
           />
         </>
@@ -2456,6 +2463,10 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             onDialogClose={() => {
               setAddonOpenSignal(0);
               setAddonPrefill(null);
+              if (resumeCheckoutRef.current) {
+                resumeCheckoutRef.current = false;
+                setAggregatorCheckoutOpen(true);
+              }
             }}
           />
         ) : (

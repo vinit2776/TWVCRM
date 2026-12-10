@@ -37,7 +37,7 @@ export async function maybeCreateBookingGstTask(
   try {
     const { data: booking, error: fetchErr } = await adminClient
       .from("bookings")
-      .select("id, status, payment_status, customer_type, contract_id, total_amount, total_amount_with_gst, booking_aggregator_id")
+      .select("id, status, payment_status, customer_type, contract_id, total_amount, gst_amount, total_amount_with_gst, booking_aggregator_id")
       .eq("id", bookingId)
       .maybeSingle();
 
