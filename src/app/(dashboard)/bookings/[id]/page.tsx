@@ -939,7 +939,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   <Repeat className="h-3 w-3 mr-1" />Recurring
                 </Badge>
               )}
-              {booking.reschedule_count && booking.reschedule_count > 0 && (
+              {(booking.reschedule_count ?? 0) > 0 && (
                 <Badge variant="outline" className="bg-amber-50 text-amber-700 text-[10px]">
                   Rescheduled x{booking.reschedule_count}
                 </Badge>
@@ -2453,6 +2453,10 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             onChange={fetchBooking}
             prefill={addonPrefill}
             openSignal={addonOpenSignal}
+            onDialogClose={() => {
+              setAddonOpenSignal(0);
+              setAddonPrefill(null);
+            }}
           />
         ) : (
           <div className="rounded-lg border bg-card p-4 flex items-center justify-between">
