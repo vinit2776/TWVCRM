@@ -144,3 +144,11 @@ Rollback: revert the code (no schema change).
 - Not done: paying more than one way for the same spend (e.g. part bill, part petty cash).
 
 Rollback: revert the code; drop the column with the SQL in the migration header.
+
+## 14. As built: daily digest
+
+The daily digest (`/api/digest`) has a Task Spend block: the stuck spends (capped at 8) and a month
+line with asked, paid and each centre. It is left out when both are empty, and left out (the email
+still sends) if the data cannot be read. It and Facility → Task Spend share
+`loadTaskSpendSummary` (`src/lib/task-spend-summary.ts`); the email markup is in
+`src/lib/task-spend-digest.ts`. It does not depend on `task_spend_reminder_mode`.
