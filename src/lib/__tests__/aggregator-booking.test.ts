@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  aggregatorForPhone, aggregatorPiDueDate, asBuyer, attendeeExtrasDue, paidByPayer, payerShares, shareSettled,
+  aggregatorForPhone, aggregatorPiDueDate, asBuyer, attendeeExtrasDue, canDeferBooking, paidByPayer, payerShares, shareSettled,
 } from "@/lib/aggregator-booking";
 import { createBookingSchema } from "@/lib/validations";
 
@@ -62,6 +62,15 @@ describe("asBuyer", () => {
   it("leaves an ordinary booking alone", () => {
     const plain = { booking_aggregator_id: null, total_amount_with_gst: 100 };
     expect(asBuyer(plain, "customer")).toBe(plain);
+  });
+});
+
+describe("canDeferBooking", () => {
+  it("refuses a time credit on an aggregator booking", () => {
+    expect(canDeferBooking({ booking_aggregator_id: "a1" })).toBe(false);
+  });
+  it("allows it on an ordinary booking", () => {
+    expect(canDeferBooking({ booking_aggregator_id: null })).toBe(true);
   });
 });
 
