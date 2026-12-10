@@ -60,6 +60,7 @@ import {
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 type VendorBillItem = {
   id: string;
@@ -1216,6 +1217,7 @@ export default function AccountingPage() {
                                     )}
                                   </p>
                                 )}
+                                <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                 {bill.approved_at && (
                                   <p
                                     className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1223,7 +1225,7 @@ export default function AccountingPage() {
                                   >
                                     <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                     <span className="truncate">
-                                      {bill.auto_approved ? "Auto-approved" : bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                      {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                     </span>
                                   </p>
                                 )}
@@ -1450,6 +1452,7 @@ export default function AccountingPage() {
                                       )}
                                     </p>
                                   )}
+                                  <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                   {bill.approved_at && (
                                     <p
                                       className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1457,7 +1460,7 @@ export default function AccountingPage() {
                                     >
                                       <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                       <span className="truncate">
-                                        {bill.auto_approved ? "Auto-approved" : bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                        {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                       </span>
                                     </p>
                                   )}

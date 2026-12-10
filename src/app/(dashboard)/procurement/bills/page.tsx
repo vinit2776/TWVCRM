@@ -25,6 +25,7 @@ import { monthKey, type BillsMonthlySummary } from "@/lib/bills-monthly-summary"
 import { UnmappedPreapprovalsNotice } from "@/components/procurement/unmapped-preapprovals-notice";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
 import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 type MonthlyPayload = BillsMonthlySummary & { openQueriesByBill: Record<string, number> };
 
@@ -346,11 +347,7 @@ function VendorBillsPageInner() {
                       <Badge variant="secondary" className={`text-xs ${BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}`}>
                         {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
                       </Badge>
-                      {bill.auto_approved && (
-                        <Badge variant="secondary" className={`text-xs ${AUTO_APPROVED_BADGE_CLASS}`} title={bill.auto_approval_note ?? undefined}>
-                          Auto-approved
-                        </Badge>
-                      )}
+                      <PreApprovedBadge bill={bill} />
                       {bill.out_of_tolerance && (
                         <Badge
                           variant="secondary"

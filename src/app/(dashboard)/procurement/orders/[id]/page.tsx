@@ -57,6 +57,7 @@ import { AmcLifecycleStrip } from "@/components/procurement/amc-lifecycle-strip"
 import { computeAmcLifecycle } from "@/lib/amc-lifecycle";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
+import { isPreApproved, PRE_APPROVED_LABEL } from "@/components/procurement/pre-approved-badge";
 
 const ACCEPTED_FILE_TYPES = ["application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"];
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -188,7 +189,7 @@ function buildTimeline(
       ts: bill.created_at,
       type: "invoice",
       title: `Invoice — ${bill.bill_number}`,
-      subtitle: `${formatCurrency(bill.total_amount)}${bill.approval_status === "approved" ? " · Approved for Payment" : bill.approval_status === "rejected" ? " · Rejected" : bill.approval_status === "withdrawn" ? " · Withdrawn" : " · Pending Payment Approval"}${bill.creator?.full_name ? ` · by ${bill.creator.full_name}` : ""}`,
+      subtitle: `${formatCurrency(bill.total_amount)}${isPreApproved(bill) ? ` · ${PRE_APPROVED_LABEL}` : bill.approval_status === "approved" ? " · Approved for Payment" : bill.approval_status === "rejected" ? " · Rejected" : bill.approval_status === "withdrawn" ? " · Withdrawn" : " · Pending Payment Approval"}${bill.creator?.full_name ? ` · by ${bill.creator.full_name}` : ""}`,
       fileUrl: bill.invoice_file_url,
       fileLabel: "View Invoice",
       billId: bill.id,

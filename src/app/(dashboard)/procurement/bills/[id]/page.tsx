@@ -59,6 +59,7 @@ import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -692,11 +693,7 @@ export default function VendorBillDetailPage() {
               <Badge variant="secondary" className={BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}>
                 {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
               </Badge>
-              {bill.auto_approved && (
-                <Badge variant="secondary" className={AUTO_APPROVED_BADGE_CLASS}>
-                  Auto-approved
-                </Badge>
-              )}
+              <PreApprovedBadge bill={bill} />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               {vendor?.name ?? "Unknown vendor"}

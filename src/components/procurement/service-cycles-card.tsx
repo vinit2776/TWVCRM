@@ -13,6 +13,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { CYCLE_UNIT_LABEL, partitionBillsByCycle, serviceNextStep } from "@/lib/procurement/amc-billing";
 import type { ServicePoBillingCycle } from "@/lib/constants";
 import type { PoServiceReport } from "@/types";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 export interface CycleBill {
   id: string;
@@ -21,6 +22,7 @@ export interface CycleBill {
   approval_status: string;
   payment_status: string;
   service_report_id?: string | null;
+  auto_approved?: boolean | null;
 }
 
 interface Props {
@@ -315,6 +317,7 @@ export function ServiceCyclesCard({
                           <p className="text-xs text-muted-foreground">{formatCurrency(bill.total_amount)}</p>
                           <div className="flex items-center gap-2">
                             <Badge variant="secondary" className={`text-[10px] ${approval.cls}`}>{approval.label}</Badge>
+                            <PreApprovedBadge bill={bill} />
                             {bill.approval_status !== "approved" && (
                               <button
                                 type="button"

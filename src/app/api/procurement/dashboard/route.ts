@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
       .from("vendor_bills")
       .select(`
         id, bill_number, total_amount, amount_paid, due_date, payment_status,
-        invoice_date, created_at,
+        invoice_date, created_at, auto_approved,
         procurement_vendors(id, name),
         purchase_orders(id, po_number)
       `)

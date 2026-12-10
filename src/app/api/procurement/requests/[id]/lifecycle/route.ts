@@ -34,7 +34,7 @@ export async function GET(
       procurement_vendors(id, name),
       po_delivery_receipts(id, received_at, status, receiver:users!po_delivery_receipts_received_by_fkey(id, full_name), po_delivery_receipt_items(id)),
       po_service_reports(id, service_date, notes, recorder:users!po_service_reports_recorded_by_fkey(id, full_name)),
-      vendor_bills(id, bill_number, invoice_date, total_amount, payment_status, approval_status, approved_at, payment_date, approver:users!vendor_bills_approved_by_fkey(id, full_name))
+      vendor_bills(id, bill_number, invoice_date, total_amount, payment_status, approval_status, auto_approved, approved_at, payment_date, approver:users!vendor_bills_approved_by_fkey(id, full_name))
     `)
     .eq("pr_id", id)
     .order("created_at", { ascending: true });

@@ -31,6 +31,7 @@ import type { VendorBill, PurchaseOrder, PaymentBatchType } from "@/types";
 import type { GapAlertItem } from "@/app/api/finance-intelligence/gap-alerts/route";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 const today = new Date().toISOString().split("T")[0];
 
@@ -497,6 +498,7 @@ export default function PayablesPage() {
                           >
                             {bill.bill_number}
                           </Link>
+                          <PreApprovedBadge bill={bill} className="mt-1 flex" />
                           {isOverdue(bill) && (
                             <span className="ml-1.5 text-xs text-amber-700 font-normal">Overdue</span>
                           )}
