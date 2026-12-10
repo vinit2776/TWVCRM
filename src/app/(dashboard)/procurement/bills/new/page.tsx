@@ -28,6 +28,7 @@ import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/l
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
+import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
   if (!po.purchase_order_items || !po.po_delivery_receipts) return null;
@@ -365,6 +366,9 @@ function NewVendorBillForm() {
     });
   };
 
+  // The account number comes from this read; saving before it ends would send the bill for approval.
+  const readingInvoice = invoiceCheck.status === "loading";
+
   const applyInvoiceSuggestion = useCallback((field: SuggestionField, value: string) => {
     if (field === "amount") setTotalAmount(value);
     else if (field === "gstAmount") setGstAmount(value);
@@ -491,10 +495,13 @@ function NewVendorBillForm() {
 
   // Findings from the invoice check get one pause at Save — a guide, never a block ("Save anyway").
   const [findingsConfirmOpen, setFindingsConfirmOpen] = useState(false);
+  const [preApprovedOpen, setPreApprovedOpen] = useState(false);
 
   const handleSave = () => {
     const err = validate();
     if (err) { toast.error(err, { duration: 6000 }); return; }
+    // A bill that skips approval gets its own pause, which also lists any differences.
+    if (verdict.kind === "auto") { setPreApprovedOpen(true); return; }
     if (invoiceFindings.length > 0) { setFindingsConfirmOpen(true); return; }
     void handleSubmit();
   };
@@ -1158,7 +1165,12 @@ function NewVendorBillForm() {
         </CardContent>
       </Card>
 
-      <ApprovalVerdict verdict={verdict} />
+      {/* A verdict before the read finishes would wrongly say the account number is missing. */}
+      {readingInvoice ? (
+        <p className="text-sm text-muted-foreground">Reading the invoice…</p>
+      ) : (
+        <ApprovalVerdict verdict={verdict} />
+      )}
 
       <div className="flex flex-col items-end gap-2">
         {invoiceFindings.length > 0 && (
@@ -1172,17 +1184,29 @@ function NewVendorBillForm() {
         )}
         <Button
           onClick={handleSave}
-          disabled={submitting || !!amountError || hasExactDuplicate}
+          disabled={submitting || readingInvoice || !!amountError || hasExactDuplicate}
           size="lg"
           className={invoiceFindings.length > 0 ? "bg-amber-600 hover:bg-amber-700 text-white" : undefined}
         >
           {submitting ? (
             <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Saving…</>
+          ) : readingInvoice ? (
+            <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Reading invoice…</>
           ) : (
             "Save Vendor Invoice"
           )}
         </Button>
       </div>
+
+      <PreApprovedConfirm
+        open={preApprovedOpen}
+        onOpenChange={setPreApprovedOpen}
+        onConfirm={() => { setPreApprovedOpen(false); void handleSubmit(); }}
+        amount={parseFloat(totalAmount) || 0}
+        gst={parseFloat(gstAmount) || 0}
+        batchType={billAccount.rule?.default_batch_type}
+        notes={invoiceFindings.map((f) => f.message)}
+      />
 
       <Dialog open={findingsConfirmOpen} onOpenChange={setFindingsConfirmOpen}>
         <DialogContent className="max-w-md">

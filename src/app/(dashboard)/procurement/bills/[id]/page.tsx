@@ -59,6 +59,8 @@ import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
+import { PaymentTracker } from "@/components/procurement/payment-tracker";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -655,6 +657,12 @@ export default function VendorBillDetailPage() {
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
       <AutoApprovalBanner bill={bill} />
+      {isPreApproved(bill) && (
+        <PaymentTracker
+          bill={bill}
+          holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
+        />
+      )}
       {currentUserRole === "admin" && bill.approval_status === "approved" && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
           <p>
@@ -692,11 +700,7 @@ export default function VendorBillDetailPage() {
               <Badge variant="secondary" className={BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}>
                 {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
               </Badge>
-              {bill.auto_approved && (
-                <Badge variant="secondary" className={AUTO_APPROVED_BADGE_CLASS}>
-                  Auto-approved
-                </Badge>
-              )}
+              <PreApprovedBadge bill={bill} />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               {vendor?.name ?? "Unknown vendor"}

@@ -44,6 +44,7 @@ import type { PurchaseRequest } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { PriceToleranceField } from "@/components/procurement/price-tolerance-field";
 import { QueryButton } from "@/components/queries/query-button";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 type ActionType = "approve" | "reject" | "cancel" | "submit" | "resubmit";
 
@@ -59,7 +60,7 @@ interface LinkedPo {
   procurement_vendors?: { id: string; name: string } | null;
   po_delivery_receipts?: Array<{ id: string; status: string; received_at: string }>;
   po_service_reports?: Array<{ id: string; service_date: string }>;
-  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number }>;
+  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number; auto_approved?: boolean | null }>;
 }
 
 interface AuditEvent {
@@ -1347,6 +1348,7 @@ export default function PurchaseRequestDetailPage() {
                             >
                               {BILL_APPROVAL_STATUS_LABELS[bill.approval_status] ?? bill.approval_status}
                             </Badge>
+                            <PreApprovedBadge bill={bill} />
                             <Badge
                               variant="secondary"
                               className={`text-xs ${BILL_PAYMENT_STATUS_COLORS[bill.payment_status] ?? "bg-gray-100 text-gray-700"}`}

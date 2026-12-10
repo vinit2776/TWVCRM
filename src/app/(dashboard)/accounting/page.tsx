@@ -60,6 +60,8 @@ import {
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { preApprovedRowClass } from "@/lib/procurement/pre-approved-payment";
 
 type VendorBillItem = {
   id: string;
@@ -81,6 +83,7 @@ type VendorBillItem = {
   approved_amount_note: string | null;
   approved_amount_reason: string | null;
   approved_by: string | null;
+  auto_approved?: boolean | null;
   approved_at: string | null;
   approval_code: string | null;
   approver: { id: string; full_name: string } | null;
@@ -1168,6 +1171,7 @@ export default function AccountingPage() {
                               key={bill.id}
                               className={cn(
                                 "border-b last:border-0 hover:bg-muted/40 cursor-pointer",
+                                preApprovedRowClass(bill),
                                 isSelected && "bg-emerald-50/60"
                               )}
                               onClick={() => {
@@ -1215,6 +1219,7 @@ export default function AccountingPage() {
                                     )}
                                   </p>
                                 )}
+                                <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                 {bill.approved_at && (
                                   <p
                                     className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1222,7 +1227,7 @@ export default function AccountingPage() {
                                   >
                                     <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                     <span className="truncate">
-                                      {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                      {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                     </span>
                                   </p>
                                 )}
@@ -1449,6 +1454,7 @@ export default function AccountingPage() {
                                       )}
                                     </p>
                                   )}
+                                  <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                   {bill.approved_at && (
                                     <p
                                       className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1456,7 +1462,7 @@ export default function AccountingPage() {
                                     >
                                       <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                       <span className="truncate">
-                                        {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                        {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                       </span>
                                     </p>
                                   )}
