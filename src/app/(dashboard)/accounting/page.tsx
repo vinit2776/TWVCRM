@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PettyCashIssuance } from "@/components/accounting/petty-cash-issuance";
 import { PettyCashRequestsPanel } from "@/components/accounting/petty-cash-requests-panel";
+import { StaffClaimsPanel } from "@/components/accounting/staff-claims-panel";
 import TdsPayablePage from "./tds/page";
 import {
   Calculator,
@@ -679,6 +680,7 @@ export default function AccountingPage() {
         {/* ── Vendor Payments ──────────────────────────────────────────── */}
         <TabsContent value="vendor-payments" className="mt-4">
           <PettyCashRequestsPanel role={currentUserRole} />
+          <StaffClaimsPanel role={currentUserRole} />
           <ExitSettlementsPanel />
           <DepositRefundsPanel role={currentUserRole} />
           {billsLoading ? (

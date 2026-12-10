@@ -95,15 +95,3 @@ export function capabilityPayload(
   }
   return out;
 }
-
-/**
- * What to send a door when creating a person on it.
- *   pin                   push and store a PIN (only if the door has a keypad)
- *   selfEnrollmentEnable  self-enrollment starts at the keypad, so keypad doors only
- *   byPassFinger          lets the person in with another credential before the fingerprint
- *                         is enrolled; meaningless on a door with neither card nor keypad
- */
-export function provisionFlags(d: DeviceCapabilityFlags): { pin: boolean; selfEnrollmentEnable: boolean; byPassFinger: boolean } {
-  const c = deviceCaps(d);
-  return { pin: c.pin, selfEnrollmentEnable: c.pin, byPassFinger: c.card || c.pin };
-}

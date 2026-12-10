@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deviceCaps, matchPreset, readerLabel, hasNoCredentials, pinPlan, capabilityPayload, provisionFlags, READER_PRESETS } from "../device-capabilities";
+import { deviceCaps, matchPreset, readerLabel, hasNoCredentials, pinPlan, capabilityPayload, READER_PRESETS } from "../device-capabilities";
 
 describe("deviceCaps", () => {
   it("treats missing and null flags as true, so older device rows behave as before", () => {
@@ -85,21 +85,5 @@ describe("capabilityPayload", () => {
   it("includes them when a switch is turned off, even if the row does not have them yet", () => {
     expect(capabilityPayload({ supports_biometric: true, supports_card: false, supports_pin: false }, { supports_biometric: true }))
       .toEqual({ supports_biometric: true, supports_card: false, supports_pin: false });
-  });
-});
-
-describe("provisionFlags", () => {
-  it("keeps today's behaviour for the two existing door types", () => {
-    expect(provisionFlags({})).toEqual({ pin: true, selfEnrollmentEnable: true, byPassFinger: true });
-    expect(provisionFlags({ supports_biometric: false })).toEqual({ pin: true, selfEnrollmentEnable: true, byPassFinger: true });
-  });
-
-  it("sends no PIN, no self-enrollment and no finger bypass to a biometric-only door", () => {
-    expect(provisionFlags(READER_PRESETS.biometric_only)).toEqual({ pin: false, selfEnrollmentEnable: false, byPassFinger: false });
-  });
-
-  it("lets a card bypass the finger on a door with a card but no keypad", () => {
-    expect(provisionFlags({ supports_biometric: true, supports_card: true, supports_pin: false }))
-      .toEqual({ pin: false, selfEnrollmentEnable: false, byPassFinger: true });
   });
 });

@@ -6,6 +6,8 @@ import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { summarizeAuditEvent } from "@/lib/audit-labels";
 import { queryEntityDef } from "@/lib/queries/registry";
 import { loadEntitySummaries, entityKey, entityLabel } from "@/lib/queries/server";
+import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 export const maxDuration = 60;
 
@@ -86,7 +88,7 @@ export async function GET(request: Request) {
   const yesterdayIST = yesterdayDate.toISOString().slice(0, 10);
 
   // Today-only: location breakdown, attention items, portfolio snapshot, extended data
-  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries] = await Promise.all([
+  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting] = await Promise.all([
     fetchLocationBreakdown(supabase, todayIST),
     fetchAttentionItems(supabase, todayIST),
     fetchPortfolio(supabase),
@@ -98,7 +100,10 @@ export async function GET(request: Request) {
     fetchRevenueBreakdown(supabase, todayIST),
     fetchRevenueBreakdown(supabase, yesterdayIST),
     fetchOpenQueries(supabase, todayIST),
+    // Everything an admin could decide (no one person's own-request exclusions apply to a shared email).
+    loadWaitingForMe(supabase, { id: "00000000-0000-0000-0000-000000000000", role: "admin" }).catch(() => ({ items: [] as WaitingItem[] })),
   ]);
+  const approvals = approvalsWaiting.items;
 
   // Build and send email
   const dateLabel = new Date(todayIST + "T00:00:00").toLocaleDateString("en-IN", {
@@ -109,7 +114,7 @@ export async function GET(request: Request) {
     year: "numeric",
   });
 
-  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries);
+  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals);
 
   // ?preview=1 renders the HTML without sending — used for local/staging QA so
   // testing against real (prod) data never fans out real emails to recipients.
@@ -1385,6 +1390,10 @@ function tableHeader(): string {
     </tr>`;
 }
 
+function escHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+}
+
 function sectionHeader(title: string): string {
   return `<h2 style="color:#015E65;font-size:15px;margin:0 0 12px;border-bottom:2px solid #015E65;padding-bottom:6px;">${title}</h2>`;
 }
@@ -1568,7 +1577,8 @@ function buildDigestHtml(
   storyboard: StoryboardEvent[],
   revenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   yesterdayRevenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
-  openQueries: DigestQueries
+  openQueries: DigestQueries,
+  approvals: WaitingItem[]
 ): string {
   const revenueToday = today.collections + today.bookingRevenue;
   const revenueYesterday = yesterday.collections + yesterday.bookingRevenue;
@@ -1760,6 +1770,20 @@ function buildDigestHtml(
       <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/queries" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Queries →</a></p>
     </div>` : "";
 
+  // ── Waiting for approval ─────────────────────────────────────────────────
+  const lateApprovals = approvals.filter((i) => isLate(i)).length;
+  const approvalsHtml = approvals.length > 0 ? `
+    ${sectionHeader(`Waiting for Approval (${approvals.length}${lateApprovals > 0 ? `, ${lateApprovals} late` : ""})`)}
+    <div style="background:${lateApprovals > 0 ? "#fef2f2" : "#fffbeb"};border:1px solid ${lateApprovals > 0 ? "#fecaca" : "#fde68a"};border-radius:8px;padding:12px 16px;margin-bottom:24px;">
+      ${approvals.slice(0, 12).map(i => `
+        <p style="margin:3px 0;color:#333;font-size:13px;">
+          • <span style="font-weight:600;">${escHtml(i.label)}</span> — ${escHtml(i.title)}
+          <span style="color:${isLate(i) ? "#b91c1c" : "#888"};">· ${Math.max(0, Math.floor((Date.now() - new Date(i.created_at).getTime()) / 86400000))}d${isLate(i) ? " late" : ""}</span>
+        </p>`).join("")}
+      ${approvals.length > 12 ? `<p style="margin:6px 0 0;color:#888;font-size:12px;">and ${approvals.length - 12} more</p>` : ""}
+      <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/approvals" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Approvals →</a></p>
+    </div>` : "";
+
   // ── Team Activity ──────────────────────────────────────────────────────
   const teamHtml = extended.teamActivity.length > 0 ? `
     <div style="background:#f7f8fa;border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px;margin-bottom:24px;">
@@ -1933,6 +1957,9 @@ function buildDigestHtml(
 
     <!-- Work Orders by Location -->
     ${workOrderBreakdownHtml}
+
+    <!-- Waiting for approval -->
+    ${approvalsHtml}
 
     <!-- Open Queries -->
     ${queriesHtml}
