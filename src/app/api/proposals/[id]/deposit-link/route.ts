@@ -183,7 +183,7 @@ export async function POST(
     depositLinkUrl = linkData.short_url;
     depositLinkId = linkData.id;
 
-    await supabase
+    await createAdminClient(user.id)
       .from("proposals")
       .update({
         deposit_razorpay_link_id: depositLinkId,
@@ -303,7 +303,7 @@ export async function POST(
     .toISOString()
     .slice(0, 10);
 
-  await supabase
+  await createAdminClient(user.id)
     .from("proposals")
     .update({
       deposit_email_sent_at: emailSentAt,

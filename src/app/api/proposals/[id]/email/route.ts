@@ -285,7 +285,7 @@ export async function POST(
     // Update proposal status to "sent" and store the PDF path for tracking redirect
     const sentUpdate: Record<string, unknown> = { status: "sent", sent_at: new Date().toISOString() };
     if (pdfStoragePath) sentUpdate.pdf_storage_path = pdfStoragePath;
-    await supabase.from("proposals").update(sentUpdate).eq("id", id);
+    await createAdminClient(user.id).from("proposals").update(sentUpdate).eq("id", id);
     // A "send a proposal" job handed over for this proposal finishes now that it has gone out.
     await completeHandoverTasksForProposal(createAdminClient(), id, sender?.id ?? null, proposal.proposal_number).catch((e) => console.error("[handover] finish failed:", e));
 

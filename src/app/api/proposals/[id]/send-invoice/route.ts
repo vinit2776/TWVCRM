@@ -361,7 +361,7 @@ export async function POST(
     return NextResponse.json({ error: dispatchResult.error || "Failed to dispatch invoice" }, { status: 500 });
   }
 
-  await supabase.from("proposals").update({ occupation_start_date }).eq("id", id);
+  await createAdminClient(user.id).from("proposals").update({ occupation_start_date }).eq("id", id);
 
   // WhatsApp — fire to phone if available (fire-and-forget), unchanged from before.
   const customerPhone = lead?.phone || lead?.mobile;

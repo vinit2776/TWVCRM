@@ -123,7 +123,7 @@ export async function POST(
     const razorpayLinkUrl = linkData.short_url;
 
     // Store on proposal
-    await supabase
+    await createAdminClient(user.id)
       .from("proposals")
       .update({
         razorpay_payment_link_id: razorpayLinkId,

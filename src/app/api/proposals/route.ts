@@ -154,7 +154,7 @@ export async function POST(request: NextRequest) {
 
   const { service_quotas, ...proposalFields } = result.data;
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .insert({
       ...proposalFields,
