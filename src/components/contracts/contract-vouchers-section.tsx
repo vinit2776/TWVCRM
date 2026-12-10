@@ -145,6 +145,8 @@ export function ContractVouchersSection({
   const [issueAllError, setIssueAllError] = useState<string | null>(null);
   const [sendingIssuance, setSendingIssuance] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const { user: viewer } = useCurrentUser();
+  const mayManage = canManageContractAccess(viewer?.role);
   const [inventoryCheck, setInventoryCheck] = useState<{
     loading: boolean;
     compatible: boolean;
@@ -362,7 +364,7 @@ export function ContractVouchersSection({
 
   const isContractActive = contractStatus === "active";
   const hasSignedDoc = !!signedDocumentId;
-  const canIssue = isContractActive && hasSignedDoc;
+  const canIssue = mayManage && isContractActive && hasSignedDoc;
   const expectedValidity = tenureMonths ? tenureMonths * 30 : null;
   const historyIssuances = issuances.filter((i) => !i.is_active);
 
@@ -581,37 +583,41 @@ export function ContractVouchersSection({
                               >
                                 {VOUCHER_STATUS_LABELS[voucherStatus] || voucherStatus}
                               </Badge>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 w-7 p-0"
-                                onClick={() => {
-                                  if (!member.email) {
-                                    toast.error(`${member.name} has no email address — update their profile to send`);
-                                    return;
-                                  }
-                                  handleSendEmail(issuance.id, member.email);
-                                }}
-                                disabled={isSending}
-                                title={member.email ? `Send to ${member.email}` : "No email on member profile"}
-                              >
-                                {isSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 w-7 p-0 text-orange-600 hover:text-orange-700"
-                                onClick={() => setReplaceDialog({
-                                  open: true,
-                                  issuanceId: issuance.id,
-                                  seatNumber: issuance.seat_number,
-                                  voucherCode: resolveCode(issuance),
-                                  seatEmail: member.email ?? undefined,
-                                })}
-                                title="Replace voucher"
-                              >
-                                <RefreshCw className="h-3.5 w-3.5" />
-                              </Button>
+                              {mayManage && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 w-7 p-0"
+                                    onClick={() => {
+                                      if (!member.email) {
+                                        toast.error(`${member.name} has no email address — update their profile to send`);
+                                        return;
+                                      }
+                                      handleSendEmail(issuance.id, member.email);
+                                    }}
+                                    disabled={isSending}
+                                    title={member.email ? `Send to ${member.email}` : "No email on member profile"}
+                                  >
+                                    {isSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 w-7 p-0 text-orange-600 hover:text-orange-700"
+                                    onClick={() => setReplaceDialog({
+                                      open: true,
+                                      issuanceId: issuance.id,
+                                      seatNumber: issuance.seat_number,
+                                      voucherCode: resolveCode(issuance),
+                                      seatEmail: member.email ?? undefined,
+                                    })}
+                                    title="Replace voucher"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                  </Button>
+                                </>
+                              )}
                             </>
                           )}
                         </div>
@@ -656,29 +662,33 @@ export function ContractVouchersSection({
                             <Badge variant="secondary" className={`text-xs ${VOUCHER_STATUS_COLORS[voucherStatus] || ""}`}>
                               {VOUCHER_STATUS_LABELS[voucherStatus] || voucherStatus}
                             </Badge>
-                            {iss.seat_occupant_email && (
-                              <Button
-                                size="sm" variant="ghost" className="h-7 w-7 p-0"
-                                onClick={() => handleSendEmail(iss.id, iss.seat_occupant_email!)}
-                                disabled={isSending}
-                                title={`Send to ${iss.seat_occupant_email}`}
-                              >
-                                {isSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                              </Button>
+                            {mayManage && (
+                              <>
+                                {iss.seat_occupant_email && (
+                                  <Button
+                                    size="sm" variant="ghost" className="h-7 w-7 p-0"
+                                    onClick={() => handleSendEmail(iss.id, iss.seat_occupant_email!)}
+                                    disabled={isSending}
+                                    title={`Send to ${iss.seat_occupant_email}`}
+                                  >
+                                    {isSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm" variant="ghost" className="h-7 w-7 p-0 text-orange-600 hover:text-orange-700"
+                                  onClick={() => setReplaceDialog({
+                                    open: true,
+                                    issuanceId: iss.id,
+                                    seatNumber: iss.seat_number,
+                                    voucherCode: resolveCode(iss),
+                                    seatEmail: iss.seat_occupant_email,
+                                  })}
+                                  title="Replace voucher"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
                             )}
-                            <Button
-                              size="sm" variant="ghost" className="h-7 w-7 p-0 text-orange-600 hover:text-orange-700"
-                              onClick={() => setReplaceDialog({
-                                open: true,
-                                issuanceId: iss.id,
-                                seatNumber: iss.seat_number,
-                                voucherCode: resolveCode(iss),
-                                seatEmail: iss.seat_occupant_email,
-                              })}
-                              title="Replace voucher"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                            </Button>
                           </div>
                         </td>
                       </tr>
@@ -846,6 +856,7 @@ import { Input } from "@/components/ui/input";
 import { Pencil } from "lucide-react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { canEditContractDepartmentId } from "@/lib/contract-proposal-roles";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 
 function DepartmentIdCard({ contractId, departmentId, onUpdate }: { contractId: string; departmentId?: string; onUpdate?: () => void }) {
   const [editing, setEditing] = useState(false);

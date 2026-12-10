@@ -6,8 +6,8 @@ describe("wizardChoices", () => {
     expect(wizardChoices("active", "admin")).toEqual(["rent", "usage", "electricity", "deposit", "addon", "other"]);
   });
 
-  it("hides Something else from accounts, who can't create invoices", () => {
-    expect(wizardChoices("active", "accounts")).toEqual(["rent", "usage", "electricity", "deposit", "addon"]);
+  it("hides Something else and add-ons from accounts, who can't create either", () => {
+    expect(wizardChoices("active", "accounts")).toEqual(["rent", "usage", "electricity", "deposit"]);
   });
 
   it("offers only add-ons and one-offs before activation (no rent, usage, electricity or deposit)", () => {
@@ -43,7 +43,9 @@ describe("wizardChoices", () => {
 describe("canUseInvoiceWizard", () => {
   it("shows for billing roles on contracts with something to do", () => {
     expect(canUseInvoiceWizard("active", "admin")).toBe(true);
-    expect(canUseInvoiceWizard("draft", "accounts")).toBe(true);
+    expect(canUseInvoiceWizard("draft", "manager")).toBe(true);
+    // Before activation the only cards are add-ons and one-offs, neither open to accounts.
+    expect(canUseInvoiceWizard("draft", "accounts")).toBe(false);
     expect(canUseInvoiceWizard("expired", "manager")).toBe(true);
   });
 

@@ -36,6 +36,8 @@ import {
 import { formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
@@ -591,6 +593,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
   const [saving, setSaving] = useState(false);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractAccess(user?.role);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -719,7 +723,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   }
 
   const activeCount = members.length;
-  const canAdd = allowAdd && (contractStatus === "active" || contractStatus === "draft");
+  const canAdd = mayManage && allowAdd && (contractStatus === "active" || contractStatus === "draft");
 
   // Step legend — shown once at top when there are members with access
   const hasWizardData = wizardGroupMap.size > 0;

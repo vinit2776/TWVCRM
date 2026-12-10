@@ -8,6 +8,8 @@ import { isContractOperational } from "@/lib/constants";
 import { giveAccess } from "@/lib/contract-people";
 import { provisionMemberDoor } from "@/lib/contract-member-door";
 import { revokeUnifiIssuances } from "@/lib/contract-lifecycle";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -41,6 +43,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to change a person's access");
+  if (denied) return denied;
 
   const parsed = actionSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
@@ -250,6 +254,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to edit people");
+  if (denied) return denied;
 
   const parsed = patchSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
