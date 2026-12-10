@@ -1,6 +1,7 @@
 "use client";
 
 import { use, useState, useEffect, useCallback, useRef } from "react";
+import { canEditContractBillingFields, canManageContracts } from "@/lib/contract-proposal-roles";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
@@ -211,6 +212,7 @@ export default function ContractDetailPage({
 
   const { user } = useCurrentUser();
   const userRole = user?.role ?? null;
+  const canManage = canManageContracts(userRole);
   // Bumped when the People & Access panel changes something so the voucher and
   // door-access detail sections below it reload their own data.
   const [accessVersion, setAccessVersion] = useState(0);
@@ -1277,7 +1279,7 @@ export default function ContractDetailPage({
             </Button>
           )}
 
-          {contract.status === "draft" && !contract.signed_document && (
+          {canManage && contract.status === "draft" && !contract.signed_document && (
             <Button variant="outline" onClick={handleOpenEmailDialog} disabled={statusUpdating || clauseGate.blocked} title={clauseGate.reason ?? undefined}>
               <Send className="mr-2 h-4 w-4" />
               Send Agreement
@@ -1294,7 +1296,7 @@ export default function ContractDetailPage({
               Mark Accepted (Signed)
             </Button>
           )}
-          {contract.status === "sent" && (
+          {canManage && contract.status === "sent" && (
             <>
               <Button variant="outline" onClick={() => handleStatusUpdate("viewed")} disabled={statusUpdating}>
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Eye className="mr-2 h-4 w-4" />}
@@ -1310,7 +1312,7 @@ export default function ContractDetailPage({
               </Button>
             </>
           )}
-          {contract.status === "viewed" && (
+          {canManage && contract.status === "viewed" && (
             <>
               <Button variant="outline" onClick={() => handleStatusUpdate("accepted")} disabled={statusUpdating}>
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
@@ -1382,7 +1384,7 @@ export default function ContractDetailPage({
                 );
             const canLinkInvoice = ["admin", "accounts"].includes(userRole ?? "");
 
-            return canActivate ? (
+            return canActivate ? (canManage && (
               <Button
                 variant="outline"
                 onClick={() => hasDeferred ? setDeferredActivateOpen(true) : attemptActivation()}
@@ -1392,7 +1394,7 @@ export default function ContractDetailPage({
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
                 Activate{hasDeferred ? " (KYC Pending)" : ""}
               </Button>
-            ) : (
+            )) : (
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
                   <Button variant="outline" disabled className="opacity-50">
@@ -1573,7 +1575,7 @@ export default function ContractDetailPage({
               since the email dialog always sends a freshly generated (unstamped)
               PDF and re-sending that as if it were still under review would be
               misleading once a signed copy exists. */}
-          {["sent", "viewed", "accepted", "rejected"].includes(contract.status) && !contract.signed_document && (
+          {canManage && ["sent", "viewed", "accepted", "rejected"].includes(contract.status) && !contract.signed_document && (
             <Button variant="outline" onClick={() => setEmailDialogOpen(true)} disabled={clauseGate.blocked} title={clauseGate.reason ?? undefined}>
               <Mail className="mr-2 h-4 w-4" />
               Email
@@ -2679,14 +2681,16 @@ export default function ContractDetailPage({
                     ) : (
                       <span className="text-xs text-muted-foreground italic">Not set</span>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 text-xs px-1.5"
-                      onClick={() => { setPoNumberValue(contract.po_number || ""); setEditingPoNumber(true); }}
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </Button>
+                    {canEditContractBillingFields(userRole) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 text-xs px-1.5"
+                        onClick={() => { setPoNumberValue(contract.po_number || ""); setEditingPoNumber(true); }}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                    )}
                   </span>
                 )}
               </div>
@@ -2732,17 +2736,21 @@ export default function ContractDetailPage({
                       <Eye className="mr-1.5 h-3.5 w-3.5" />
                       View
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => signedDocInputRef.current?.click()}
-                      disabled={uploadingSignedDoc}
-                    >
-                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      Replace
-                    </Button>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => signedDocInputRef.current?.click()}
+                        disabled={uploadingSignedDoc}
+                      >
+                        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                        Replace
+                      </Button>
+                    )}
                   </div>
                 </div>
+              ) : !canManage ? (
+                <p className="text-xs text-muted-foreground">No signed contract uploaded yet. An admin, manager or sales rep can upload it.</p>
               ) : (
                 <div
                   className="border-2 border-dashed rounded-lg p-4 text-center cursor-pointer hover:border-primary/50 hover:bg-muted/30 transition-colors"

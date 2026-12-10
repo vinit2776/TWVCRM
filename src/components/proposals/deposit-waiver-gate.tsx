@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageProposals } from "@/lib/contract-proposal-roles";
 
 interface Props {
   proposalId: string;
@@ -22,6 +24,8 @@ export function DepositWaiverGate({ proposalId, proposalNumber, isVerified, requ
   const [requesting, setRequesting] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const hasRequested = !!requestedAt;
+  const { user } = useCurrentUser();
+  const canManage = canManageProposals(user?.role);
 
   if (isVerified) {
     return (
@@ -116,7 +120,9 @@ export function DepositWaiverGate({ proposalId, proposalNumber, isVerified, requ
           </div>
         </div>
 
-        {!hasRequested ? (
+        {!canManage ? (
+          <p className="text-xs text-amber-800">Ask an admin, manager, sales rep or coordinator to request this approval.</p>
+        ) : !hasRequested ? (
           <Button
             className="w-full bg-amber-600 hover:bg-amber-700 text-white"
             onClick={() => handleRequest("request")}
