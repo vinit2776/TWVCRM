@@ -1,3 +1,4 @@
+import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -106,6 +107,17 @@ export async function POST(
         }, { status: 400 });
       }
       closedUnpaid = true;
+    }
+  }
+
+  if (input.outcome === "used" && booking.booking_aggregator_id && !input.close_unpaid) {
+    const due = await unpaidExtrasAtCheckout(admin, id);
+    if (due > 0) {
+      return NextResponse.json({
+        error: `₹${due} of extras is unpaid. Collect it with the Collect button on the booking, then close out.`,
+        payment_required: true,
+        balance_due: due,
+      }, { status: 400 });
     }
   }
 

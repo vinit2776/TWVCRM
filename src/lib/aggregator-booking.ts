@@ -6,7 +6,7 @@
  * Nothing about the extras is ever shown to the aggregator.
  */
 
-import { bookingPaymentTolerance } from "@/lib/booking-payment-rules";
+import { bookingPaymentTolerance, roundToRupee } from "@/lib/booking-payment-rules";
 
 export const AGGREGATOR_PI_CREATED_VIA = "booking_aggregator_pi";
 
@@ -56,12 +56,15 @@ const round2 = (v: number) => Math.round(v * 100) / 100;
 export interface SplittableBooking {
   total_amount: number | string;
   total_amount_with_gst?: number | string | null;
+  /** GST on the room alone; extras carry their own on their lines. */
+  gst_amount?: number | string | null;
 }
 
 /**
- * The attendee owes the extras; the aggregator owes the rest of the stored
- * total, so the rupee rounding stays with the aggregator and the two shares
- * always add up to the booking.
+ * The attendee owes the extras; the aggregator owes the room. With extras on
+ * the booking the room is taken from its own figures, not as "total less
+ * extras": the stored total is rounded to a rupee across both, which would put
+ * the extras' paise on the aggregator's bill.
  */
 export function payerShares(
   booking: SplittableBooking,
@@ -69,7 +72,11 @@ export function payerShares(
 ): { aggregator: number; customer: number } {
   const total = n(booking.total_amount_with_gst) || n(booking.total_amount);
   const customer = round2(addons.reduce((s, a) => s + n(a.total_with_gst), 0));
-  return { aggregator: round2(Math.max(0, total - customer)), customer };
+  if (customer <= 0) return { aggregator: round2(total), customer };
+  const room = booking.gst_amount != null
+    ? n(booking.total_amount) + n(booking.gst_amount)
+    : total - customer;
+  return { aggregator: roundToRupee(Math.max(0, room)), customer };
 }
 
 export function paidByPayer(
@@ -93,18 +100,59 @@ export function shareSettled(share: number, paid: number, payer: Payer): boolean
   return paid >= share - allowance;
 }
 
-/** What the attendee still owes for extras, counting UPI waiting on accounts. */
+/** What the attendee still owes for extras, counting UPI waiting on accounts and any waive off. */
 export function attendeeExtrasDue(
   booking: SplittableBooking,
   addons: { total_with_gst?: number | string | null }[],
   payments: { amount: number | string; status: string; payment_mode?: string; payer?: string | null }[],
+  waived = 0,
 ): number {
   const { customer } = payerShares(booking, addons);
   const claimed = payments
     .filter((p) => (p.payer ?? "customer") === "customer")
     .filter((p) => p.status === "verified" || (p.status === "pending" && p.payment_mode === "upi"))
     .reduce((s, p) => s + n(p.amount), 0);
-  return Math.max(0, round2(customer - claimed));
+  return Math.max(0, round2(customer - claimed - waived));
+}
+
+/** Extras count as settled within this much: only paise are forgiven. */
+export const EXTRAS_SETTLED_ALLOWANCE = 0.5;
+
+/** Why someone checked out an attendee who still owed for extras. */
+export const UNPAID_EXTRAS_REASONS = [
+  { value: "left", label: "Attendee left before paying" },
+  { value: "pay_later", label: "Attendee promised to pay later" },
+  { value: "disputed", label: "Attendee disputes the charge" },
+  { value: "payment_failed", label: "Payment would not go through" },
+  { value: "other", label: "Another reason" },
+] as const;
+export const UNPAID_NOTE_MIN = 10;
+export const WAIVE_REASON_MIN = 10;
+
+/** What is recorded about a booking whose extras were not paid at checkout. */
+export interface ExtraDues {
+  unpaid_reason: string | null;
+  unpaid_at: string | null;
+  waive_requested_reason: string | null;
+  waived_amount: number | string;
+  waived_reason: string | null;
+  waived_at: string | null;
+}
+
+export interface UnpaidExtras { reason: string; note: string }
+
+/** The reason sent with a checkout that leaves extras unpaid, or null if it is not good enough. */
+export function parseUnpaidExtras(input: unknown): UnpaidExtras | null {
+  const { reason, note } = (input ?? {}) as { reason?: unknown; note?: unknown };
+  const known = UNPAID_EXTRAS_REASONS.find((r) => r.value === reason);
+  const text = typeof note === "string" ? note.trim() : "";
+  return known && text.length >= UNPAID_NOTE_MIN ? { reason: known.label, note: text } : null;
+}
+
+/** Minutes past the booked end, on the IST clock. Negative while still inside the slot. */
+export function minutesPastEnd(bookingDate: string, endTime: string, now: Date = new Date()): number {
+  const end = Date.parse(`${bookingDate}T${endTime.slice(0, 5)}:00+05:30`);
+  return Number.isNaN(end) ? 0 : Math.floor((now.getTime() - end) / 60000);
 }
 
 const digits = (phone: string) => phone.replace(/\D/g, "").slice(-10);

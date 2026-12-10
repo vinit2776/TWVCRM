@@ -9,8 +9,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  AGGREGATOR_PI_CREATED_VIA, aggregatorPiDueDate, attendeeExtrasDue, paidByPayer, payerShares, shareSettled,
-  type BookingAggregator,
+  AGGREGATOR_PI_CREATED_VIA, EXTRAS_SETTLED_ALLOWANCE, aggregatorPiDueDate, attendeeExtrasDue, paidByPayer, payerShares, shareSettled,
+  type BookingAggregator, type ExtraDues,
 } from "@/lib/aggregator-booking";
 import { buildBookingPi, bookingPiNumber, type BookingPiTotals } from "@/lib/booking-pi";
 import { generateBookingPiPdf, type BookingPiPdfInput } from "@/lib/booking-pi-pdf";
@@ -201,7 +201,40 @@ export async function attendeeBalance(admin: SupabaseClient, bookingId: string):
     .from("booking_payments")
     .select("amount, status, payment_mode, payer")
     .eq("booking_id", bookingId);
-  return attendeeExtrasDue(booking, booking.addons ?? [], data ?? []);
+  const extra = await loadExtraDues(admin, bookingId);
+  return attendeeExtrasDue(booking, booking.addons ?? [], data ?? [], Number(extra?.waived_amount) || 0);
+}
+
+/** Null when there is nothing recorded, or the table is not there yet. */
+export async function loadExtraDues(client: SupabaseClient, bookingId: string): Promise<ExtraDues | null> {
+  const { data } = await client.from("booking_extra_dues").select("*").eq("booking_id", bookingId).maybeSingle();
+  return (data as ExtraDues | null) ?? null;
+}
+
+/** Mark the booking paid once everything not waived off has come in. */
+export async function markPaidIfSettled(admin: SupabaseClient, bookingId: string, mode?: string): Promise<void> {
+  const [{ data: booking }, { data: verified }, extra] = await Promise.all([
+    admin.from("bookings").select("total_amount, total_amount_with_gst, payment_status").eq("id", bookingId).single(),
+    admin.from("booking_payments").select("amount").eq("booking_id", bookingId).eq("status", "verified"),
+    loadExtraDues(admin, bookingId),
+  ]);
+  if (!booking || booking.payment_status === "waived") return;
+  const total = (Number(booking.total_amount_with_gst || booking.total_amount) || 0) - (Number(extra?.waived_amount) || 0);
+  const received = (verified ?? []).reduce((s, p) => s + Number(p.amount), 0);
+  if (total > 0 && received >= total - bookingPaymentTolerance(total)) {
+    await admin.from("bookings").update({ payment_status: "paid", ...(mode ? { payment_mode: mode } : {}) }).eq("id", bookingId);
+  }
+}
+
+/**
+ * Extras still to be collected before an aggregator booking is checked out.
+ * Zero for every other booking, and for a complimentary one.
+ */
+export async function unpaidExtrasAtCheckout(admin: SupabaseClient, bookingId: string): Promise<number> {
+  const booking = await loadAggregatorBooking(admin, bookingId);
+  if (!booking || booking.payment_status === "waived") return 0;
+  const due = (await attendeeBalance(admin, bookingId)) ?? 0;
+  return due > EXTRAS_SETTLED_ALLOWANCE ? due : 0;
 }
 
 /** Statements of one aggregator as a financial-year ledger. */
@@ -414,15 +447,7 @@ export async function recordAggregatorPayment(
   if (result.error || !result.payment) return { ok: false, error: result.error ?? "The payment could not be recorded" };
 
   // The booking reads as paid only once the attendee's extras are in too.
-  const [{ data: booking }, { data: verified }] = await Promise.all([
-    admin.from("bookings").select("total_amount, total_amount_with_gst").eq("id", a.bookingId).single(),
-    admin.from("booking_payments").select("amount").eq("booking_id", a.bookingId).eq("status", "verified"),
-  ]);
-  const total = Number(booking?.total_amount_with_gst || booking?.total_amount) || 0;
-  const received = (verified ?? []).reduce((s, p) => s + Number(p.amount), 0);
-  if (total > 0 && received >= total - bookingPaymentTolerance(total)) {
-    await admin.from("bookings").update({ payment_status: "paid", payment_mode: mode }).eq("id", a.bookingId);
-  }
+  await markPaidIfSettled(admin, a.bookingId, mode);
   await syncAggregatorStatement(admin, a.bookingId);
   await maybeCreateBookingGstTask(admin, a.bookingId);
   void logAudit(admin, {

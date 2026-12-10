@@ -212,7 +212,8 @@ export function CollectPaymentDialog({
   const pendingUpiTotal = payments
     .filter((p) => p.status === "pending" && p.payment_mode === "upi")
     .reduce((sum, p) => sum + Number(p.amount), 0);
-  const tolerance = bookingPaymentTolerance(totalAmount);
+  // An attendee's extras are small, so only paise are forgiven.
+  const tolerance = payerOnly ? 0.5 : bookingPaymentTolerance(totalAmount);
   const balanceDue = Math.max(0, totalAmount - verifiedTotal);
   // What staff can still take now. Several collections are fine until this
   // is within tolerance of nothing.
