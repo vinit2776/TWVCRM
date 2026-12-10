@@ -3,6 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM } from "@/lib/mailer";
 import { getUnifiVoucher, siteConfigForStoredVoucher } from "@/lib/unifi";
 import { buildPerSeatEmailHTML, greetingName, wifiNetworkName } from "@/lib/voucher-email";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 export async function POST(
   request: NextRequest,
@@ -15,6 +17,8 @@ export async function POST(
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to email vouchers");
+  if (denied) return denied;
 
   const body = await request.json();
 

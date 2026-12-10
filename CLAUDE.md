@@ -223,6 +223,9 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 | Record petty cash (submit an entry) | **Any authenticated user** — no role gate; entries start at `pending_manager` |
 | Approve petty cash | **Expenses:** `admin`/`manager` decide first; entries **≥ ₹5,000** (`app_settings.petty_cash_second_approval_amount`) then need `admin`/`accounts`, unless an `admin` decided at stage 1 (covers both). **Fund requests:** `admin` only approves; the approved request then appears in **Finance > Acc Payables → Vendor Payments → "Petty cash fund requests"**, where `accounts`/`admin` pay it, enter the (required) payment reference and confirm — that credits the person's book and shows the reference on their request. **Nobody decides their own** expense or request (403). Rules: `src/lib/petty-cash-approval.ts` |
 | Manage contracts | `admin`, `manager`, `sales_rep` |
+| Contract add-ons (add, change) and billing moratorium **requests** | `admin`, `manager`, `sales_rep` (approving a moratorium stays `admin`/`manager`) |
+| Contract contacts, KYC document upload, assigning a space | `admin`, `manager`, `sales_rep`, `accounts` |
+| People, members, seat occupants and WiFi vouchers on a contract (issue, replace, link, email) | `admin`, `manager`, `sales_rep`, `floor_manager`, `office_admin`, `coordinator`, `it_manager`, `it_technician`. Lists: `src/lib/contract-proposal-roles.ts` |
 | Terminate an **active** contract | `admin`, `manager` |
 | **Withdraw** a never-activated contract (draft/sent/viewed/accepted → stored as `terminated`) | `admin`, `manager`, `sales_rep` — not renewal drafts (use Cancel Renewal) |
 | Facility tickets | `fms`, `admin` |

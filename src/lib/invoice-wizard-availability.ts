@@ -7,6 +7,8 @@
  * contract that never activated is "withdrawn".
  */
 
+import { CONTRACT_MANAGE_ROLES } from "./contract-proposal-roles";
+
 export type WizardChoiceKey = "rent" | "usage" | "electricity" | "deposit" | "addon" | "other";
 
 // Who sees the wizard at all (admin, manager, accounts run billing).
@@ -33,7 +35,7 @@ const RULES: Record<WizardChoiceKey, Rule> = {
   // Deposits are collected up front on the proposal; top-ups only apply while the contract lives.
   deposit: { statuses: ["active", "renewal_in_progress"], roles: BILLING_ROLES },
   // Add-ons can be set up before activation and changed during the term.
-  addon: { statuses: [...NOT_YET_ACTIVE, "active", "renewal_in_progress"], roles: BILLING_ROLES },
+  addon: { statuses: [...NOT_YET_ACTIVE, "active", "renewal_in_progress"], roles: CONTRACT_MANAGE_ROLES },
   // First invoice before activation; late fees and damages after. Never for a rejected or withdrawn contract.
   other: { statuses: [...NOT_YET_ACTIVE, ...LIVE, "expired", "terminated"], roles: CREATE_INVOICE_ROLES },
 };

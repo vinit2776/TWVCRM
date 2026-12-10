@@ -16,9 +16,18 @@ export const PROPOSAL_MANAGE_ROLES: readonly string[] = ["admin", "manager", "sa
 /** Email, payment links, first invoice: accounts chases money too. */
 export const PROPOSAL_SEND_ROLES: readonly string[] = [...PROPOSAL_MANAGE_ROLES, "accounts"];
 
+/** Contacts, KYC documents, space allocation: contract paperwork, which accounts also keeps. */
+export const CONTRACT_PAPERWORK_ROLES: readonly string[] = [...CONTRACT_MANAGE_ROLES, "accounts"];
+/** People, members, seat occupants and WiFi vouchers: whoever sets up and looks after people on site. */
+export const CONTRACT_ACCESS_ROLES: readonly string[] = [
+  ...CONTRACT_MANAGE_ROLES, "floor_manager", "office_admin", "coordinator", "it_manager", "it_technician",
+];
+
 export const canManageContracts = (role: string | null | undefined) => has(CONTRACT_MANAGE_ROLES, role);
 export const canEditContractBillingFields = (role: string | null | undefined) => has(CONTRACT_BILLING_FIELD_ROLES, role);
 export const canEditContractDepartmentId = (role: string | null | undefined) => has(CONTRACT_DEPARTMENT_ID_ROLES, role);
+export const canManageContractPaperwork = (role: string | null | undefined) => has(CONTRACT_PAPERWORK_ROLES, role);
+export const canManageContractAccess = (role: string | null | undefined) => has(CONTRACT_ACCESS_ROLES, role);
 export const canManageProposals = (role: string | null | undefined) => has(PROPOSAL_MANAGE_ROLES, role);
 export const canSendProposals = (role: string | null | undefined) => has(PROPOSAL_SEND_ROLES, role);
 
