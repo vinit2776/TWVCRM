@@ -192,23 +192,53 @@ interface Candidate {
   vendor_accounts: AttachTarget[];
 }
 
+interface Dismissed {
+  id: string;
+  vendor_name: string;
+  account_label: string | null;
+}
+
 /** Bills that repeat but have no pre-approval, so the admin can set each one up without hunting through invoices. */
 function LooksRecurring() {
   const [rows, setRows] = useState<Candidate[] | null>(null);
+  const [dismissed, setDismissed] = useState<Dismissed[]>([]);
+  const [showHidden, setShowHidden] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const load = useCallback(() => {
     fetch("/api/procurement/pre-approvals/candidates")
       .then((r) => (r.ok ? r.json() : { data: [] }))
-      .then((j) => setRows(j.data ?? []))
+      .then((j) => {
+        setRows(j.data ?? []);
+        setDismissed(j.dismissed ?? []);
+      })
       .catch(() => setRows([]));
   }, []);
   useEffect(() => { load(); }, [load]);
-  if (!rows || rows.length === 0) return null;
+
+  const change = async (busyKey: string, method: "POST" | "DELETE", body: object, done: string) => {
+    setBusy(busyKey);
+    const res = await fetch("/api/procurement/pre-approvals/dismiss", {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    setBusy(null);
+    if (!res.ok) {
+      toast.error(typeof json.error === "string" ? json.error : "Could not save");
+      return;
+    }
+    toast.success(done);
+    load();
+  };
+
+  if (!rows || (rows.length === 0 && dismissed.length === 0)) return null;
   return (
     <div className="space-y-2">
       <div>
         <h2 className="text-lg font-semibold">Looks recurring</h2>
         <p className="text-sm text-muted-foreground">
-          The same vendor billed a similar amount in several months and has no pre-approval. Open one to confirm and set it up. If a vendor here is not recurring, leave it: nothing is approved automatically unless you set it up.
+          The same vendor billed a similar amount in several months and has no pre-approval. Open one to confirm and set it up. If one is not recurring, choose Not recurring and it will not be suggested again. Nothing is approved automatically unless you set it up.
         </p>
       </div>
       {rows.map((c) => (
@@ -223,6 +253,22 @@ function LooksRecurring() {
             </div>
             <Button asChild size="sm" variant="outline">
               <Link href={`/procurement/bills/${c.latest_bill_id}?recurring=1`}>Review and set up</Link>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy !== null}
+              onClick={() =>
+                change(
+                  `${c.vendor_id}-${c.account_id ?? "none"}`,
+                  "POST",
+                  { vendor_id: c.vendor_id, account_id: c.account_id },
+                  "Hidden. You can show it again below.",
+                )
+              }
+            >
+              {busy === `${c.vendor_id}-${c.account_id ?? "none"}` && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
+              Not recurring
             </Button>
             {c.vendor_accounts.length > 0 && (
               <div className="w-full space-y-1">
@@ -240,6 +286,33 @@ function LooksRecurring() {
           </CardContent>
         </Card>
       ))}
+      {rows.length === 0 && <p className="text-sm text-muted-foreground">Nothing else looks recurring.</p>}
+      {dismissed.length > 0 && (
+        <div className="space-y-2">
+          <Button size="sm" variant="link" className="px-0" aria-expanded={showHidden} onClick={() => setShowHidden((v) => !v)}>
+            {showHidden ? "Hide" : "Show"} marked as not recurring ({dismissed.length})
+          </Button>
+          {showHidden && (
+            <Card>
+              <CardContent className="py-1 divide-y">
+                {dismissed.map((d) => (
+                  <div key={d.id} className="flex flex-wrap items-center gap-3 py-2">
+                    <p className="min-w-0 flex-1 text-sm">{d.vendor_name}{d.account_label ? ` · ${d.account_label}` : ""}</p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() => change(d.id, "DELETE", { id: d.id }, "It can be suggested again.")}
+                    >
+                      Show again
+                    </Button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
     </div>
   );
 }
