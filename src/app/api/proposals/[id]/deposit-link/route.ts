@@ -8,6 +8,7 @@ import { DEPOSIT_DUE_DAYS } from "@/lib/receivables";
 import { escapeHtml } from "@/lib/html";
 import { logCommunication } from "@/lib/communications-log";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { maskPhone } from "@/lib/utils";
 
 const CUSTOMER_MESSAGE_MAX_LENGTH = 500;
 const MAX_CC = 10;
@@ -400,7 +401,7 @@ export async function POST(
           logWhatsAppActivity(supabase, {
             leadId: proposal.lead_id,
             subject: `Security deposit payment link sent`,
-            description: `Security deposit of ₹${amountFormatted} for ${proposal.proposal_number} sent via WhatsApp to ${customerPhone}. Payment link: ${depositLinkUrl}`,
+            description: `Security deposit of ₹${amountFormatted} for ${proposal.proposal_number} sent via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${depositLinkUrl}`,
             createdBy: dbUser.id,
           });
         }
