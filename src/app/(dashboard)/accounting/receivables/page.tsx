@@ -159,6 +159,13 @@ function leadFromAggregator(a: AggregatorRef): Lead {
   return { id: a.id, company: a.name, email: a.primary_email ?? undefined, phone: a.primary_phone ?? undefined };
 }
 
+interface BookingAggregatorRef {
+  id: string;
+  name: string;
+  billing_email: string;
+  contact_mobile: string;
+}
+
 /** Normalizes a row's owner (contract, proposal PI, ad-hoc lead invoice, VO
  *  case, or postpaid aggregator consolidated invoice) into one shape so the
  *  UI doesn't need a branch per site. */
@@ -171,7 +178,7 @@ interface Party {
   kind: "contract" | "proposal" | "invoice" | "booking" | "case" | "aggregator" | "unknown";
 }
 
-function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null; invoice?: InvoiceRef | null; booking?: BookingRef | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): Party {
+function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null; invoice?: InvoiceRef | null; booking?: BookingRef | null; booking_aggregator?: BookingAggregatorRef | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): Party {
   if (row.contract) {
     return { id: row.contract.id, number: row.contract.contract_number, lead: row.contract.lead, href: `/contracts/${row.contract.id}`, isProposal: false, kind: "contract" };
   }
@@ -180,6 +187,11 @@ function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null
   }
   if (row.invoice) {
     return { id: row.invoice.id, number: row.invoice.invoice_number, lead: row.invoice.lead, href: `/leads/${row.invoice.lead?.id ?? ""}`, isProposal: false, kind: "invoice" };
+  }
+  if (row.booking && row.booking_aggregator) {
+    // The aggregator owes it; the booking is just which event.
+    const a = row.booking_aggregator;
+    return { id: a.id, number: row.booking.booking_number ?? "Booking", lead: { id: a.id, company: a.name, email: a.billing_email, phone: a.contact_mobile }, href: `/bookings/${row.booking.id}`, isProposal: false, kind: "booking" };
   }
   if (row.booking) {
     return { id: row.booking.id, number: row.booking.booking_number ?? "Booking", lead: leadFromBooking(row.booking), href: `/bookings/${row.booking.id}`, isProposal: false, kind: "booking" };
@@ -238,6 +250,7 @@ interface ReceivableRow {
   proposal?: ProposalRef | null;
   invoice?: InvoiceRef | null;
   booking?: BookingRef | null;
+  booking_aggregator?: BookingAggregatorRef | null;
   case?: CaseRef | null;
   aggregator?: AggregatorRef | null;
   /** Type stamped when the invoice was raised (00760); null on older invoices. */
@@ -695,6 +708,15 @@ export default function AccountsReceivablePage() {
   const sendReminder = async (row: ReceivableRow) => {
     setRemindingId(row.id);
     try {
+      // One email covers everything this booking aggregator has not paid.
+      if (row.booking_aggregator) {
+        const res = await fetch(`/api/booking-aggregators/${row.booking_aggregator.id}/reminder`, { method: "POST" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || "Failed");
+        toast.success(`Reminder sent to ${row.booking_aggregator.name} for ${json.data.count} booking(s)`);
+        await load();
+        return;
+      }
       // A booking's PI is reminded through the receivable route, which knows how to
       // find its customer; the statement route would refuse it.
       const url = row.booking
