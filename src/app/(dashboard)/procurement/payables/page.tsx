@@ -32,6 +32,7 @@ import type { GapAlertItem } from "@/app/api/finance-intelligence/gap-alerts/rou
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { preApprovedRowClass } from "@/lib/procurement/pre-approved-payment";
 
 const today = new Date().toISOString().split("T")[0];
 
@@ -480,6 +481,7 @@ export default function PayablesPage() {
                         key={bill.id}
                         className={cn(
                           "border-b hover:bg-muted/30 transition-colors cursor-pointer",
+                          preApprovedRowClass(bill),
                           isOverdue(bill) && "bg-amber-50/60",
                         )}
                         onClick={() => {

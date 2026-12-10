@@ -58,6 +58,7 @@ import { computeAmcLifecycle } from "@/lib/amc-lifecycle";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import { isPreApproved, PRE_APPROVED_LABEL } from "@/components/procurement/pre-approved-badge";
+import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
 
 const ACCEPTED_FILE_TYPES = ["application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"];
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -371,6 +372,7 @@ export default function PurchaseOrderDetailPage() {
   const [invDate, setInvDate] = useState("");
   const [invDueDate, setInvDueDate] = useState("");
   const [invAmount, setInvAmount] = useState("");
+  const [preApprovedOpen, setPreApprovedOpen] = useState(false);
   const [invFile, setInvFile] = useState<File | null>(null);
   // Account numbers read off the chosen invoice; the sequence drops a slow read of a replaced file.
   const [invRead, setInvRead] = useState<{ reading: boolean; numbers: string[] }>({ reading: false, numbers: [] });
@@ -760,7 +762,7 @@ export default function PurchaseOrderDetailPage() {
   });
 
   // ── Add Invoice (inline) ───────────────────────────────────────────────────
-  const submitInvoice = async () => {
+  const submitInvoice = async (confirmed = false) => {
     if (invUploading) return;
     if (!invDate) { toast.error("Invoice date is required"); return; }
     const amount = parseFloat(invAmount);
@@ -804,6 +806,8 @@ export default function PurchaseOrderDetailPage() {
       toast.error(`Invoice amount cannot exceed ${po?.po_type === "service" ? "cycle cost" : "PO value"} (${formatCurrency(ceiling)})`);
       return;
     }
+
+    if (!confirmed && billAccount.verdict.kind === "auto") { setPreApprovedOpen(true); return; }
 
     setInvUploading(true);
     try {
@@ -2705,7 +2709,15 @@ export default function PurchaseOrderDetailPage() {
             >
               Cancel
             </Button>
-            <Button disabled={invUploading} onClick={submitInvoice}>
+            <PreApprovedConfirm
+              open={preApprovedOpen}
+              onOpenChange={setPreApprovedOpen}
+              onConfirm={() => { setPreApprovedOpen(false); void submitInvoice(true); }}
+              amount={parseFloat(invAmount) || 0}
+              gst={0}
+              batchType={billAccount.rule?.default_batch_type}
+            />
+            <Button disabled={invUploading} onClick={() => submitInvoice()}>
               {invUploading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
               Save Invoice
             </Button>

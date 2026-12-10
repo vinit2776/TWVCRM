@@ -59,7 +59,8 @@ import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
-import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
+import { PaymentTracker } from "@/components/procurement/payment-tracker";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -656,6 +657,12 @@ export default function VendorBillDetailPage() {
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
       <AutoApprovalBanner bill={bill} />
+      {isPreApproved(bill) && (
+        <PaymentTracker
+          bill={bill}
+          holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
+        />
+      )}
       {currentUserRole === "admin" && bill.approval_status === "approved" && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
           <p>

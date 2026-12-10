@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
-  accountAppearsOnInvoice, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber, previewVerdict, type Verdict,
+  accountAppearsOnInvoice, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber, pickRule, previewVerdict, type Verdict,
 } from "@/lib/procurement/billing-accounts";
 import type { RecurringBillRule, VendorBillingAccount } from "@/types";
 
@@ -96,7 +96,9 @@ export function useBillAccount({
     invoice_account_numbers: invoiceNumbers,
   };
 
-  return { accounts, value: shown, setValue, locked, verdict, problem, payload };
+  const rule = pickRule(rules, accountId);
+
+  return { accounts, value: shown, setValue, locked, verdict, problem, payload, rule };
 }
 
 export function BillAccountFields({

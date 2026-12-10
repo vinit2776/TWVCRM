@@ -61,6 +61,7 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { preApprovedRowClass } from "@/lib/procurement/pre-approved-payment";
 
 type VendorBillItem = {
   id: string;
@@ -1170,6 +1171,7 @@ export default function AccountingPage() {
                               key={bill.id}
                               className={cn(
                                 "border-b last:border-0 hover:bg-muted/40 cursor-pointer",
+                                preApprovedRowClass(bill),
                                 isSelected && "bg-emerald-50/60"
                               )}
                               onClick={() => {

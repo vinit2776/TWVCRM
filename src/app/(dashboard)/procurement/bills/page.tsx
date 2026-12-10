@@ -26,6 +26,7 @@ import { UnmappedPreapprovalsNotice } from "@/components/procurement/unmapped-pr
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
 import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { preApprovedRowClass } from "@/lib/procurement/pre-approved-payment";
 
 type MonthlyPayload = BillsMonthlySummary & { openQueriesByBill: Record<string, number> };
 
@@ -292,6 +293,7 @@ function VendorBillsPageInner() {
                 <tr
                   className={cn(
                     "border-b hover:bg-muted/30 transition-colors cursor-pointer",
+                    preApprovedRowClass(bill),
                     isOverdue(bill) && "bg-amber-50/60"
                   )}
                   onClick={() => {
