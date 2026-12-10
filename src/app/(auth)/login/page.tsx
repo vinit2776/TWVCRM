@@ -1,8 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { INACTIVE_MESSAGE, INACTIVE_REASON } from "@/lib/account-access";
 import { safeNextPath } from "@/lib/safe-next-path";
@@ -12,32 +11,18 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function LoginPage() {
-  return (
-    <Suspense>
-      <LoginForm />
-    </Suspense>
-  );
-}
-
-function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
 
-  // The middleware sends turned-away accounts here with ?reason=inactive. Sign-in
-  // redirects to this same page, so it stays mounted: follow the URL rather than
-  // reading it once, and take the button out of its "Signing in…" state.
-  // Keyed on the params object (new on every navigation), so a second attempt that
-  // lands on the identical URL shows the message again.
-  const params = useSearchParams();
+  // The middleware sends turned-away accounts here with ?reason=inactive.
+  // Read after mount (client-only) so the server render stays identical.
   useEffect(() => {
-    if (params.get("reason") === INACTIVE_REASON) {
+    if (new URLSearchParams(window.location.search).get("reason") === INACTIVE_REASON) {
       setError(INACTIVE_MESSAGE);
-      setLoading(false);
     }
-  }, [params]);
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -57,9 +42,11 @@ function LoginForm() {
     }
 
     // Log the login event (fire-and-forget — don't block navigation)
-    fetch("/api/auth/login-audit", { method: "POST" }).catch(() => {});
+    fetch("/api/auth/login-audit", { method: "POST", keepalive: true }).catch(() => {});
 
-    router.push(safeNextPath(new URLSearchParams(window.location.search).get("next")));
+    // A full page load, not a client push: if the middleware turns this account
+    // away it redirects back here, and only a fresh page shows that reliably.
+    window.location.assign(safeNextPath(new URLSearchParams(window.location.search).get("next")));
   }
 
   return (
