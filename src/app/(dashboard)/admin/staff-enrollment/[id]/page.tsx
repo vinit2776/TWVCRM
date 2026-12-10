@@ -8,6 +8,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
 import { CheckCircle2, CreditCard, Fingerprint, KeyRound, Loader2, RefreshCw, Send, XCircle } from "lucide-react";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { StaffCardPanel } from "@/components/staff-enrollment/staff-card-panel";
+import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
 import { formatDate } from "@/lib/utils";
 import type { EnrollmentStage } from "@/lib/staff-enrollment";
 
@@ -16,11 +18,12 @@ interface Target {
   last_attempt_at: string | null; done_at: string | null; device_label: string; location_name: string | null;
   reader: string | null; access_status: string | null; card_enrolled_at: string | null;
   biometric_enrolled_at: string | null; blocked_reason: string | null;
+  access_user_id: string | null; caps: { fingerprint: boolean; card: boolean; pin: boolean } | null;
 }
 interface EventRow { id: string; kind: string; detail: string | null; created_at: string }
 interface Detail {
   id: string; stage: EnrollmentStage; stage_label: string; pushed_at: string | null; cancelled_at: string | null;
-  created_at: string; valid_until: string | null; profile_name: string | null; created_by_name: string | null;
+  created_at: string; valid_until: string | null; verified_at: string | null; profile_name: string | null; created_by_name: string | null;
   employee: {
     id: string; full_name: string; phone: string | null; email: string | null; department: string | null;
     designation: string | null; cosec_ref_id: number | null; crm_user_id: string | null; location: { name: string } | null;
@@ -29,9 +32,29 @@ interface Detail {
 }
 interface PushResult { done: number; failed: { label: string; error: string }[] }
 
-const TRACKER = ["Details", "Access", "On devices", "Card", "Fingerprint"];
-function trackerIndex(stage: EnrollmentStage): number {
-  return { not_pushed: 2, partial: 2, on_devices: 3, card_saved: 4, fingerprint: 5, cancelled: 0 }[stage];
+type StepKey = "details" | "access" | "devices" | "card" | "fingerprint" | "verified";
+const STEP_LABEL: Record<StepKey, string> = {
+  details: "Details", access: "Access", devices: "On devices", card: "Card", fingerprint: "Fingerprint", verified: "Verified",
+};
+
+/** The steps that apply: Card only where some door uses cards, Fingerprint only where some door has a reader. */
+function stepsFor(targets: Target[]): StepKey[] {
+  const steps: StepKey[] = ["details", "access", "devices"];
+  if (targets.some(t => t.caps?.card)) steps.push("card");
+  if (targets.some(t => t.caps?.fingerprint)) steps.push("fingerprint");
+  steps.push("verified");
+  return steps;
+}
+
+/** Index of the step the person is on now; the length means all done. */
+function currentStep(steps: StepKey[], stage: EnrollmentStage): number {
+  const key: StepKey | null = {
+    not_pushed: "devices", partial: "devices",
+    on_devices: steps.includes("card") ? "card" : steps.includes("fingerprint") ? "fingerprint" : "verified",
+    card_saved: steps.includes("fingerprint") ? "fingerprint" : "verified",
+    fingerprint: "verified", verified: null, cancelled: "details",
+  }[stage] as StepKey | null;
+  return key ? steps.indexOf(key) : steps.length;
 }
 
 export default function StaffEnrollmentDetailPage() {
@@ -125,7 +148,8 @@ export default function StaffEnrollmentDetailPage() {
   const failing = data.targets.filter(t => t.state === "failed");
   const pending = data.targets.filter(t => t.state !== "done");
   const cancelled = data.stage === "cancelled";
-  const idx = trackerIndex(data.stage);
+  const steps = stepsFor(data.targets);
+  const idx = currentStep(steps, data.stage);
 
   return (
     <div className="space-y-4 max-w-3xl">
@@ -153,9 +177,9 @@ export default function StaffEnrollmentDetailPage() {
 
       {!cancelled && (
         <div className="flex gap-1.5">
-          {TRACKER.map((s, i) => (
+          {steps.map((s, i) => (
             <div key={s} className={`flex-1 border-t-4 pt-1 text-xs ${i < idx ? "border-primary" : i === idx ? "border-amber-500 font-medium" : "border-gray-200 text-muted-foreground"}`}>
-              {i + 1}. {s}
+              {i + 1}. {STEP_LABEL[s]}
             </div>
           ))}
         </div>
@@ -222,6 +246,55 @@ export default function StaffEnrollmentDetailPage() {
           </div>
         </CardContent>
       </Card>
+
+      {data.stage === "verified" && (
+        <Card className="border-green-300 bg-green-50/50">
+          <CardContent className="p-4 text-sm">
+            <div className="font-medium text-green-800 flex items-center gap-1.5"><CheckCircle2 className="h-4 w-4" /> Verified: {emp.full_name} has been let through a door</div>
+            {data.verified_at && <div className="text-xs text-muted-foreground mt-0.5">First entry {new Date(data.verified_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</div>}
+          </CardContent>
+        </Card>
+      )}
+
+      {data.pushed_at && !cancelled && data.stage !== "partial" && (() => {
+        const live = data.targets.filter(t => t.state === "done" && !t.blocked_reason);
+        const suspended = data.targets.filter(t => t.blocked_reason);
+        const cardDoors = live.filter(t => t.caps?.card);
+        const fingerDoors = live.filter(t => t.caps?.fingerprint && t.access_user_id);
+        if (cardDoors.length === 0 && fingerDoors.length === 0 && suspended.length === 0) return null;
+        return (
+          <Card>
+            <CardContent className="p-4 space-y-4">
+              <div className="text-sm font-medium">Credentials</div>
+              {suspended.length > 0 && (
+                <div className="text-xs text-amber-700">
+                  Suspended at {suspended.map(t => t.device_label).join(", ")} because the linked CRM login is inactive. Credentials cannot be added there until it is active.
+                </div>
+              )}
+              {cardDoors.length > 0 && (
+                <StaffCardPanel
+                  enrollmentId={data.id} personName={emp.full_name}
+                  devices={cardDoors.map(t => ({ device_id: t.device_id, label: t.device_label }))}
+                  onDone={() => load(true)}
+                />
+              )}
+              {fingerDoors.map(t => (
+                <div key={t.id} className="space-y-1 border-t pt-3">
+                  <div className="text-sm font-medium flex items-center gap-1.5"><Fingerprint className="h-4 w-4" /> Fingerprint at {t.device_label}</div>
+                  {t.biometric_enrolled_at ? (
+                    <div className="text-sm text-green-700 flex items-center gap-1.5"><CheckCircle2 className="h-4 w-4" /> Enrolled {formatDate(t.biometric_enrolled_at)}</div>
+                  ) : (
+                    <RemoteFingerprintPanel
+                      accessUserId={t.access_user_id!} personName={emp.full_name} deviceLabel={t.device_label}
+                      onDone={() => load(true)}
+                    />
+                  )}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {data.pushed_at && !cancelled && (
         <Card>

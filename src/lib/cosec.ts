@@ -423,6 +423,22 @@ export async function readCardFromDevice(
   );
 }
 
+/**
+ * One read of the card reader: the card tapped since the last read, or null. Never waits,
+ * so a request can return at once and the caller polls. Reading also clears the reader,
+ * so a stale tap is discarded by reading once before a window starts.
+ */
+export async function readCardOnce(device: CosecDevice, timeoutMs = 3000): Promise<ReadCardResult | null> {
+  const url = deviceUrl(device, "card-read-write", { action: "read", format: "xml" });
+  const res = await cosecFetch(device, url, timeoutMs);
+  if (!res.ok) throw new Error(`COSEC HTTP ${res.status} for card-read-write`);
+  const xml = await res.text();
+  const code = xmlValue(xml, "response-code");
+  if (code && code !== "0") return null;
+  const cardNo = xmlValue(xml, "card-no");
+  return cardNo && cardNo !== "0" ? { cardNumber: cardNo, cardType: xmlValue(xml, "Card-type") } : null;
+}
+
 // ─── Commands ─────────────────────────────────────────────────────────────────
 
 export async function openDoor(device: CosecDevice): Promise<void> {

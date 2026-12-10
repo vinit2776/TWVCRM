@@ -34,6 +34,7 @@ const STAGE_STYLE: Record<EnrollmentStage, string> = {
   on_devices: "bg-blue-50 text-blue-700 border-blue-200",
   card_saved: "bg-purple-50 text-purple-700 border-purple-200",
   fingerprint: "bg-green-50 text-green-700 border-green-200",
+  verified: "bg-green-100 text-green-800 border-green-300",
   cancelled: "bg-gray-100 text-gray-400 border-gray-200",
 };
 
@@ -76,8 +77,9 @@ export default function StaffEnrollmentBoardPage() {
   const stats = [
     { label: "Needs action now", value: live.filter(r => NEEDS_ACTION.has(r.stage)).length, icon: AlertTriangle },
     { label: "Devices failing", value: live.filter(r => r.targets_failed > 0).length, icon: Clock },
-    { label: "Fingerprint enrolled", value: live.filter(r => r.stage === "fingerprint").length, icon: Fingerprint },
-    { label: "All live enrollments", value: live.length, icon: CheckCircle2 },
+    { label: "Credential saved, no entry yet", value: live.filter(r => r.stage === "card_saved" || r.stage === "fingerprint").length, icon: Fingerprint },
+    { label: "Verified (entered)", value: live.filter(r => r.stage === "verified").length, icon: CheckCircle2 },
+    { label: "All live enrollments", value: live.length, icon: UserPlus },
   ];
 
   return (
@@ -100,7 +102,7 @@ export default function StaffEnrollmentBoardPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {stats.map(s => (
           <Card key={s.label} className="p-0">
             <CardContent className="p-4 flex items-center gap-3">

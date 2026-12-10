@@ -25,6 +25,7 @@ export type EnrollmentStage =
   | "on_devices"   // on every device, no credential recorded yet
   | "card_saved"   // a card is recorded on at least one device
   | "fingerprint"  // a fingerprint is recorded on at least one device
+  | "verified"     // the person has been let through a door
   | "cancelled";
 
 export const STAGE_LABELS: Record<EnrollmentStage, string> = {
@@ -33,6 +34,7 @@ export const STAGE_LABELS: Record<EnrollmentStage, string> = {
   on_devices: "On devices",
   card_saved: "Card saved",
   fingerprint: "Fingerprint enrolled",
+  verified: "Verified",
   cancelled: "Cancelled",
 };
 
@@ -41,10 +43,13 @@ export function deriveStage(input: {
   cancelled_at: string | null;
   targets: { state: string }[];
   accessStatuses: string[];
+  /** True once a successful entry was logged for this person after the push. */
+  verified?: boolean;
 }): EnrollmentStage {
   if (input.cancelled_at) return "cancelled";
   if (!input.pushed_at) return "not_pushed";
   if (input.targets.length === 0 || input.targets.some((t) => t.state !== "done")) return "partial";
+  if (input.verified) return "verified";
   const s = input.accessStatuses;
   if (s.some((x) => x === "biometric_enrolled" || x === "fully_enrolled")) return "fingerprint";
   if (s.some((x) => x === "card_enrolled")) return "card_saved";

@@ -7,59 +7,8 @@ vi.mock("@/lib/cosec", () => ({
   generatePin: () => "123456",
 }));
 
+import { fakeDb, type Tables } from "./helpers/fake-db";
 import { deriveStage, pushEnrollment, retryStaffEnrollments, MAX_AUTO_ATTEMPTS } from "../staff-enrollment";
-
-type Row = Record<string, unknown>;
-type Tables = Record<string, Row[]>;
-
-/** In-memory stand-in for the supabase client: select/eq/neq/in/is/not/update/insert/upsert/delete/maybeSingle. */
-function fakeDb(tables: Tables) {
-  const from = (table: string) => {
-    tables[table] ??= [];
-    const filters: ((r: Row) => boolean)[] = [];
-    let mode: "select" | "update" | "insert" | "upsert" | "delete" = "select";
-    let patch: Row = {};
-    let payload: Row | Row[] = {};
-    let conflict = "";
-    const raw = () => tables[table].filter((r) => filters.every((f) => f(r)));
-    // What a read returns: copies (like the real client), with the device embed attached to targets.
-    const read = () =>
-      raw().map((r) => {
-        const c = { ...r };
-        if (table === "staff_enrollment_targets" && !c.device) c.device = (tables.cosec_devices ?? []).find((d) => d.id === c.device_id) ?? null;
-        return c;
-      });
-    const b: Record<string, unknown> = {};
-    b.select = () => b;
-    b.update = (p: Row) => { mode = "update"; patch = p; return b; };
-    b.insert = (p: Row | Row[]) => { mode = "insert"; payload = p; return b; };
-    b.upsert = (p: Row, o?: { onConflict?: string }) => { mode = "upsert"; payload = p; conflict = o?.onConflict ?? ""; return b; };
-    b.delete = () => { mode = "delete"; return b; };
-    b.eq = (c: string, v: unknown) => { filters.push((r) => r[c] === v); return b; };
-    b.neq = (c: string, v: unknown) => { filters.push((r) => r[c] !== v); return b; };
-    b.in = (c: string, vs: unknown[]) => { filters.push((r) => vs.includes(r[c])); return b; };
-    b.is = (c: string, v: unknown) => { filters.push((r) => (r[c] ?? null) === v); return b; };
-    b.not = (c: string, op: string, v: unknown) => { filters.push((r) => (op === "is" ? (r[c] ?? null) !== v : r[c] !== v)); return b; };
-    b.maybeSingle = async () => ({ data: read()[0] ?? null, error: null });
-    b.single = b.maybeSingle;
-    const run = () => {
-      if (mode === "update") { for (const r of raw()) Object.assign(r, patch); return { data: null, error: null }; }
-      if (mode === "insert") { for (const p of Array.isArray(payload) ? payload : [payload]) tables[table].push({ id: `gen-${tables[table].length + 1}`, ...(table === "staff_enrollment_targets" ? { attempts: 0, last_error: null } : {}), ...p }); return { data: null, error: null }; }
-      if (mode === "upsert") {
-        const keys = conflict.split(",");
-        const p = payload as Row;
-        const hit = tables[table].find((r) => keys.every((k) => r[k] === p[k]));
-        if (hit) Object.assign(hit, p); else tables[table].push({ ...p });
-        return { data: null, error: null };
-      }
-      if (mode === "delete") { tables[table] = tables[table].filter((r) => !filters.every((f) => f(r))); return { data: null, error: null }; }
-      return { data: read(), error: null };
-    };
-    b.then = (res: (v: unknown) => unknown) => Promise.resolve(run()).then(res);
-    return b;
-  };
-  return { from } as never;
-}
 
 const D006 = { id: "d6", label: "TWV-D-006", device_ip: "6.6.6.6", device_port: 10600, device_password: "x", is_enabled: true, supports_biometric: true, supports_card: false, supports_pin: false };
 const D001 = { id: "d1", label: "TWV-D-001", device_ip: "1.1.1.1", device_port: 80, device_password: "x", is_enabled: true, supports_biometric: false, supports_card: true, supports_pin: true };
@@ -91,6 +40,8 @@ describe("deriveStage", () => {
     expect(deriveStage(base)).toBe("on_devices");
     expect(deriveStage({ ...base, accessStatuses: ["provisioned", "card_enrolled"] })).toBe("card_saved");
     expect(deriveStage({ ...base, accessStatuses: ["fully_enrolled"] })).toBe("fingerprint");
+    expect(deriveStage({ ...base, accessStatuses: ["provisioned"], verified: true })).toBe("verified");
+    expect(deriveStage({ ...base, targets: [{ state: "failed" }], verified: true })).toBe("partial");
     expect(deriveStage({ ...base, cancelled_at: "2026-12-09" })).toBe("cancelled");
   });
   it("treats no targets as partial", () => {
