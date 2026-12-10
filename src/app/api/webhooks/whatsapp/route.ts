@@ -40,6 +40,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { ingestInboundWhatsAppEnquiry, isInboundEvent } from "@/lib/whatsapp-intake";
 import { pickProfileName } from "@/lib/whatsapp-names";
+import { syncReminderDelivery } from "@/lib/reminder-delivery";
 
 const WEBHOOK_TOKEN = process.env.MSG91_WEBHOOK_TOKEN?.trim() || undefined;
 
@@ -254,11 +255,17 @@ export async function POST(request: NextRequest) {
         .from("whatsapp_messages")
         .update({ status: mappedStatus, updated_at: new Date().toISOString() })
         .eq("wa_message_id", requestId)
-        .select("id, channel, template_name, to_number, entity_type, entity_id")
+        .select("id, channel, template_name, to_number, entity_type, entity_id, created_at")
         .single();
 
       // Log delivery confirmation to audit trail + lead activity
       if (msg) {
+        try {
+          await syncReminderDelivery(supabase, msg, mappedStatus as "delivered" | "read" | "failed");
+        } catch (err) {
+          console.error("[webhook] reminder history update failed:", err instanceof Error ? err.message : "unknown");
+        }
+
         const statusLabel = mappedStatus === "delivered" ? "Delivered" : mappedStatus === "read" ? "Read" : "Failed";
         const channelLabel = msg.channel === "sms" ? "SMS" : "WhatsApp";
 
@@ -297,6 +304,13 @@ export async function POST(request: NextRequest) {
         } else if (msg.entity_type === "invoice" && msg.entity_id) {
           const { data: inv } = await supabase.from("proforma_invoices").select("lead_id").eq("id", msg.entity_id).single();
           leadId = inv?.lead_id || null;
+        } else if (msg.entity_type === "deposit_topup" && msg.entity_id) {
+          const { data: topup } = await supabase
+            .from("deposit_topups")
+            .select("contract:contracts!deposit_topups_contract_id_fkey(lead_id)")
+            .eq("id", msg.entity_id)
+            .single();
+          leadId = (topup as { contract?: { lead_id?: string } } | null)?.contract?.lead_id || null;
         } else if (msg.entity_type === "contract_payment" && msg.entity_id) {
           // contract_payments has no lead_id of its own — it hangs off a contract.
           const { data: cp } = await supabase

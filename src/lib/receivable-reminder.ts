@@ -26,6 +26,14 @@ import { ladderMaxStageFor, type ReceivableKind } from "@/lib/receivables";
 import { fetchReceivableAttachment } from "@/lib/reminder-receivable-attachment";
 import { ensureReceivableLink, insertReminderHistory, LINK_UNAVAILABLE_NOTE } from "@/lib/payment-link-guard";
 
+/** The WhatsApp log's name for the record each kind's id points at. */
+const MESSAGE_ENTITY = {
+  deposit: "proposal",
+  topup: "deposit_topup",
+  adhoc_invoice: "invoice",
+  booking_pi: "billing_statement",
+} as const;
+
 /** Where each kind keeps its due date and reminder bookkeeping. */
 const TABLE_MAP: Record<Exclude<ReceivableKind, "statement">, {
   table: string;
@@ -335,7 +343,7 @@ export async function sendReceivableReminder(
   let whatsAppSent = false;
   if (stage.whatsApp && phone) {
     try {
-      const r = await messaging.paymentReminder(phone, partyName, reference, amountStr, dueStr, id);
+      const r = await messaging.paymentReminder(phone, partyName, reference, amountStr, dueStr, id, MESSAGE_ENTITY[kind]);
       whatsAppSent = !!r?.success;
       if (!whatsAppSent) errors.push(`whatsapp: ${r?.error || "unknown"}`);
     } catch (err) {
