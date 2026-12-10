@@ -5,7 +5,7 @@ import { candidateKey, findRecurringCandidates } from "@/lib/procurement/recurri
 
 const LOOKBACK_MONTHS = 9;
 
-// The code can deploy before migration 00813 is applied; until then nothing is hidden.
+// The code can deploy before migration 00814 is applied; until then nothing is hidden.
 const MISSING_TABLE = ["PGRST205", "42P01"];
 
 /** Approved bills that look like one recurring charge but have no pre-approval yet. */
