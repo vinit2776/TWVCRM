@@ -78,15 +78,6 @@ const createBillSchema = z.object({
     path: ["gst_amount"],
   },
 ).refine(
-  (d) => {
-    const today = new Date().toISOString().split("T")[0];
-    return d.invoice_date >= today;
-  },
-  {
-    message: "Invoice date cannot be in the past. Only today or a future date is allowed.",
-    path: ["invoice_date"],
-  },
-).refine(
   (d) => !!d.po_id || !!d.company_id,
   { message: "Select which company this bill is for", path: ["company_id"] }
 );

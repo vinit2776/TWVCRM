@@ -762,7 +762,6 @@ export default function PurchaseOrderDetailPage() {
   const submitInvoice = async () => {
     if (invUploading) return;
     if (!invDate) { toast.error("Invoice date is required"); return; }
-    if (invDate < today) { toast.error("Invoice date cannot be in the past. Please select today or a future date."); return; }
     const amount = parseFloat(invAmount);
     if (!invAmount || isNaN(amount) || amount <= 0) {
       toast.error("Invoice amount must be greater than 0");
@@ -2640,13 +2639,9 @@ export default function PurchaseOrderDetailPage() {
                 <Label>Invoice Date <span className="text-red-500">*</span></Label>
                 <Input
                   type="date"
-                  min={today}
                   value={invDate}
                   onChange={(e) => setInvDate(e.target.value)}
                 />
-                {invDate && invDate < today && (
-                  <p className="text-xs text-red-600">Date cannot be in the past.</p>
-                )}
               </div>
               <div className="space-y-1.5">
                 <Label>Due Date</Label>
