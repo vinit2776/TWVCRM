@@ -7,6 +7,8 @@ import { summarizeAuditEvent } from "@/lib/audit-labels";
 import { queryEntityDef } from "@/lib/queries/registry";
 import { loadEntitySummaries, entityKey, entityLabel } from "@/lib/queries/server";
 import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { loadTaskSpendSummary, type TaskSpendSummary } from "@/lib/task-spend-summary";
+import { taskSpendDigestHtml } from "@/lib/task-spend-digest";
 import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 export const maxDuration = 60;
@@ -99,7 +101,7 @@ export async function GET(request: Request) {
   const yesterdayIST = yesterdayDate.toISOString().slice(0, 10);
 
   // Today-only: location breakdown, attention items, portfolio snapshot, extended data
-  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting] = await Promise.all([
+  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting, taskSpend] = await Promise.all([
     fetchLocationBreakdown(supabase, todayIST),
     fetchAttentionItems(supabase, todayIST),
     fetchPortfolio(supabase),
@@ -113,6 +115,8 @@ export async function GET(request: Request) {
     fetchOpenQueries(supabase, todayIST),
     // Everything an admin could decide (no one person's own-request exclusions apply to a shared email).
     loadWaitingForMe(supabase, { id: "00000000-0000-0000-0000-000000000000", role: "admin" }).catch(() => ({ items: [] as WaitingItem[] })),
+    // Left out, not fatal, if it cannot be read.
+    loadTaskSpendSummary(supabase, todayIST.slice(0, 7)).then((r) => r.summary).catch(() => null),
   ]);
   const approvals = approvalsWaiting.items;
 
@@ -125,7 +129,7 @@ export async function GET(request: Request) {
     year: "numeric",
   });
 
-  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals);
+  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals, taskSpend);
 
   // ?preview=1 renders the HTML without sending — used for local/staging QA so
   // testing against real (prod) data never fans out real emails to recipients.
@@ -1597,7 +1601,8 @@ function buildDigestHtml(
   revenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   yesterdayRevenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   openQueries: DigestQueries,
-  approvals: WaitingItem[]
+  approvals: WaitingItem[],
+  taskSpend: TaskSpendSummary | null
 ): string {
   const revenueToday = today.collections + today.bookingRevenue;
   const revenueYesterday = yesterday.collections + yesterday.bookingRevenue;
@@ -1979,6 +1984,8 @@ function buildDigestHtml(
 
     <!-- Waiting for approval -->
     ${approvalsHtml}
+
+    ${taskSpendDigestHtml(taskSpend)}
 
     <!-- Open Queries -->
     ${queriesHtml}
