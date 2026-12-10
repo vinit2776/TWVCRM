@@ -31,7 +31,10 @@ export function PreApprovedConfirm({
           <DialogTitle className="flex items-center gap-2 text-violet-900">
             <ShieldCheck className="h-5 w-5" /> This bill is pre-approved
           </DialogTitle>
-          <DialogDescription>No one is asked to approve it. It goes straight to payment.</DialogDescription>
+          <DialogDescription>
+            It should go straight to payment with no approval. If it looks like a bill already entered, it is sent for approval
+            instead, and you are told after saving.
+          </DialogDescription>
         </DialogHeader>
         <dl className="space-y-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-3 text-sm">
           <div>
