@@ -365,6 +365,9 @@ function NewVendorBillForm() {
     });
   };
 
+  // The account number comes from this read; saving before it ends would send the bill for approval.
+  const readingInvoice = invoiceCheck.status === "loading";
+
   const applyInvoiceSuggestion = useCallback((field: SuggestionField, value: string) => {
     if (field === "amount") setTotalAmount(value);
     else if (field === "gstAmount") setGstAmount(value);
@@ -1158,7 +1161,12 @@ function NewVendorBillForm() {
         </CardContent>
       </Card>
 
-      <ApprovalVerdict verdict={verdict} />
+      {/* A verdict before the read finishes would wrongly say the account number is missing. */}
+      {readingInvoice ? (
+        <p className="text-sm text-muted-foreground">Reading the invoice…</p>
+      ) : (
+        <ApprovalVerdict verdict={verdict} />
+      )}
 
       <div className="flex flex-col items-end gap-2">
         {invoiceFindings.length > 0 && (
@@ -1172,12 +1180,14 @@ function NewVendorBillForm() {
         )}
         <Button
           onClick={handleSave}
-          disabled={submitting || !!amountError || hasExactDuplicate}
+          disabled={submitting || readingInvoice || !!amountError || hasExactDuplicate}
           size="lg"
           className={invoiceFindings.length > 0 ? "bg-amber-600 hover:bg-amber-700 text-white" : undefined}
         >
           {submitting ? (
             <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Saving…</>
+          ) : readingInvoice ? (
+            <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Reading invoice…</>
           ) : (
             "Save Vendor Invoice"
           )}
