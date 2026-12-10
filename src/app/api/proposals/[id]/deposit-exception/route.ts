@@ -114,7 +114,7 @@ export async function POST(
     deposit_exception_applied_at: appliedAt,
   };
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .update(update)
     .eq("id", id)
@@ -190,7 +190,7 @@ export async function DELETE(
     deposit_exception_applied_by: null,
     deposit_exception_applied_at: null,
   };
-  const { data, error } = await supabase.from("proposals").update(update).eq("id", id).select("*").single();
+  const { data, error } = await createAdminClient(user.id).from("proposals").update(update).eq("id", id).select("*").single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   logAudit(supabase, {

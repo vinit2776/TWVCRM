@@ -1,6 +1,6 @@
 # Spend on tasks and work orders
 
-Status: **stage 1 built** (migration `00787_task_spend.sql`); stages 2 to 4 not built.
+Status: **stage 1 built** (migration `00787_task_spend.sql`); stages 2, 3 and 4 built.
 Example case: FA-2026-00023 (painting, resolved, no vendor, amount, approval or payment recorded).
 
 ## 1. Requirement
@@ -109,5 +109,38 @@ Rollback: revert the code; the columns can stay, or drop them with the SQL in th
 - A spend's bills are found through its PO, or through that column. The Spend card lists them and says: bill to add (office admin) → bill awaiting approval (admin) → approved, to be paid (accounts) → paid. Rejected or withdrawn bills are ignored.
 - A no-PO task spend no longer counts as "approved, not ordered" on the procurement dashboard and no longer shows the order checklist on its material request.
 - Not done: petty cash entries are not linked yet (pay from petty cash and quote the request number); the daily digest still omits task spends.
+
+Rollback: revert the code; drop the column with the SQL in the migration header.
+
+## 11. Stage 3 as built (staff claims)
+
+- `00801_task_spend_staff_claim.sql`: `purchase_requests.spend_claim_amount`. A claim reuses the "already paid" payment columns (paid on / mode / reference / by staff / who).
+- Who: anyone working on the ticket, on an approved spend with no PO and no vendor bill (**I paid this from my own pocket**). Amount up to the approved amount (above it: ask the approver to approve the extra first), date, mode, optional reference, and a bill or receipt (required; uploaded first).
+- Where accounts see it: **Finance → Acc Payables → Staff claims to repay** (admin and accounts), also on the task and in the task list's "To be repaid" filter, plus an in-app notification to accounts. Accounts open the bill, tick that it matches, enter date / mode / reference and **Verify & repay**, or **Send back** with a reason. Nobody repays or returns their own claim.
+- The claimant can withdraw a claim until it is repaid, and is notified when it is repaid or sent back. Repayment is recorded here only; it does not move money.
+- A claim and a vendor bill cannot both exist for one spend: each refuses once the other is there.
+- Not done: reminders for old unrepaid claims and totals by centre and month (stage 4); the top-bar approvals icon does not list claims.
+
+Rollback: revert the code; drop the column with the SQL in the migration header.
+
+## 12. Stage 4 as built (reminders and totals)
+
+- **Totals:** Facility → Task Spend (`/facility/spend`; admin, manager, accounts, office admin). Month picker; by centre: awaiting approval, approved not paid, staff to be repaid, paid, total, count (rejected counted but not summed). A spend counts in the month it was asked for (a past payment in the month paid), the same date the budgets use. API `GET /api/facility/spend/totals?month=YYYY-MM`.
+- **Stuck right now:** the same page lists every spend waiting on someone, with days, who it waits on, the next step and who to contact; "overdue" once past its quiet period. It clears itself when the step is done.
+- **Reminders:** daily job `/api/cron/task-spend-reminders` (10:45 IST), rules in `src/lib/task-spend-reminders.ts`: approval 1 day (admins at 2), past payment to confirm 1, rejected 1, PO to issue 1, bill to add 3 days after the task is resolved, bill to approve 1, bill to pay 1 after its batch date, staff claim 2. One reminder per stage (a climb to the admins is a new one), in-app + push to staff only, nothing older than 30 days or before the effective date.
+- **Ships dark:** `app_settings.task_spend_reminder_mode` is `off` / `dry_run` (default) / `live`; live also needs `task_spend_reminder_effective_from` (an ISO date; nothing earlier is chased). `?dry=1` previews. To switch on: insert both settings rows after reading a dry run.
+- No migration. Reminder timings are the suggested ones in section 5; change `STAGE_AFTER_DAYS` to adjust.
+
+Rollback: revert the code (no schema change).
+
+## 13. Petty cash link as built
+
+- `00807_petty_cash_entry_task_spend.sql`: `petty_cash_entries.task_spend_pr_id`, set only when an expense pays an approved task spend with no PO.
+- On the task: **Pay from petty cash** (anyone working on it, on an approved no-PO spend) logs the expense in the person's own petty cash book with the bill; the expense is tagged with the spend. Several expenses are allowed but together may not pass the approved amount (the server refuses more, the form says how much is left).
+- The expense keeps its **normal petty cash approval** (manager, then Accounts/admin from the second-approval amount). The approver sees "Pays a task spend that was already approved ... fits / exceeds" beside the expense. Petty cash balances and rules are untouched.
+- The task shows where it is: petty cash expense awaiting approval (manager, or second approval) → paid from petty cash; a rejected expense shows its reason with a link to fix and resubmit. A resubmit cannot raise the amount past the approval.
+- A spend is paid one way only: a vendor bill, a staff claim and a petty cash expense each refuse once another is live (rejected or withdrawn expenses do not count).
+- The daily reminder job also nudges the petty cash approver after 1 day.
+- Not done: paying more than one way for the same spend (e.g. part bill, part petty cash).
 
 Rollback: revert the code; drop the column with the SQL in the migration header.

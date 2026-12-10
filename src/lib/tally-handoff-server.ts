@@ -14,6 +14,7 @@ import type { HandoffState } from "@/lib/tally-handoff";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
 import { syncNocOnPaid } from "@/lib/noc/payment-sync";
+import { createAdminClient } from "@/lib/supabase/server";
 
 /** Where per-event intimations land. EMAIL_REPLY_TO is the canonical accounts inbox. */
 const ACCOUNTS_INBOX_EMAIL = EMAIL_REPLY_TO;
@@ -354,7 +355,12 @@ export async function handleStatementPaid(
       .eq("id", proposalId)
       .maybeSingle();
     if (proposalRow && proposalRow.payment_status !== "paid") {
-      await supabase
+      // Service role: signed-in users have no write access to proposals, and
+      // callers may pass their session client.
+      const { data: performer } = performedBy
+        ? await supabase.from("users").select("auth_id").eq("id", performedBy).maybeSingle()
+        : { data: null };
+      const { error: mirrorErr } = await createAdminClient(performer?.auth_id ?? undefined)
         .from("proposals")
         .update({
           payment_status: "paid",
@@ -364,6 +370,7 @@ export async function handleStatementPaid(
           payment_reference: `statement:${statementId}`,
         })
         .eq("id", proposalId);
+      if (mirrorErr) console.error("[handoff] proposal payment mirror failed:", mirrorErr.message);
     }
   }
 

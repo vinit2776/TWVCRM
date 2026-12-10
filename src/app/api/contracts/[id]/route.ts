@@ -682,7 +682,7 @@ export async function PATCH(
     }
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("contracts")
     .update(allowedFields)
     .eq("id", id)
@@ -1206,7 +1206,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Only draft contracts can be deleted" }, { status: 400 });
   }
 
-  const { error } = await supabase.from("contracts").delete().eq("id", id);
+  const { error } = await createAdminClient(user.id).from("contracts").delete().eq("id", id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   // If this was a renewal draft, restore the parent contract to "active"

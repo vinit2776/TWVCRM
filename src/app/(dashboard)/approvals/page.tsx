@@ -20,6 +20,9 @@ import { computeBatchDate, formatBatchDate, type PaymentBatchType } from "@/lib/
 import { PAYMENT_BATCH_TYPES, PAYMENT_BATCH_TYPE_LABELS } from "@/lib/constants";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Receipt } from "lucide-react";
+import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
+import { WaitingRow } from "@/components/approvals/waiting-row";
+import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -611,6 +614,56 @@ function VendorBillRow({
 // Page
 // ---------------------------------------------------------------------------
 
+/** Everything waiting for this person, oldest first, with late ones set apart. */
+function WaitingList({ onDecideHere }: { onDecideHere: () => void }) {
+  const { items, loaded, failedKinds } = useWaitingForMe(true);
+  if (!loaded) {
+    return (
+      <div className="flex items-center justify-center py-12 text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin mr-2" />
+        <span className="text-sm">Loading…</span>
+      </div>
+    );
+  }
+  const late = items.filter((i) => isLate(i));
+  const today = items.filter((i) => !isLate(i));
+
+  const row = (i: WaitingItem) => <WaitingRow key={i.id} item={i} onDecideHere={onDecideHere} />;
+
+  if (items.length === 0) {
+    return (
+      <Card>
+        <CardContent className="py-12 text-center">
+          <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
+          <p className="text-sm font-medium">All clear</p>
+          <p className="text-xs text-muted-foreground mt-1">Nothing is waiting for you.</p>
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <div className="space-y-6">
+      {failedKinds.length > 0 && (
+        <p className="text-xs rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+          Some approvals could not be loaded just now, so this list may be short. Try refreshing.
+        </p>
+      )}
+      {late.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold text-red-700">Late — waiting more than a day ({late.length})</h2>
+          {late.map(row)}
+        </section>
+      )}
+      {today.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">Today ({today.length})</h2>
+          {today.map(row)}
+        </section>
+      )}
+    </div>
+  );
+}
+
 export default function ApprovalsPage() {
   const { user, loading: userLoading } = useCurrentUser();
   const userRole = user?.role ?? null;
@@ -626,6 +679,8 @@ export default function ApprovalsPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   const isApprover = userRole === "admin" || userRole === "manager";
+  const [tab, setTab] = useState<string | null>(null);
+  const activeTab = tab ?? (isApprover ? "waiting" : "pending");
   const canActOnBills = userRole === "admin";
 
   const fetchData = useCallback(async () => {
@@ -764,10 +819,13 @@ export default function ApprovalsPage() {
           <span className="text-sm">Loading…</span>
         </div>
       ) : (
-        <Tabs defaultValue="pending">
+        <Tabs value={activeTab} onValueChange={setTab}>
           <TabsList className="w-full">
+            {isApprover && (
+              <TabsTrigger value="waiting" className="flex-1">Waiting for me</TabsTrigger>
+            )}
             <TabsTrigger value="pending" className="flex-1">
-              Pending
+              {isApprover ? "Decide here" : "Pending"}
               {(requests.length + pendingBills.length + escalationRequests.length) > 0 && (
                 <Badge className="ml-2 text-[10px] bg-amber-100 text-amber-700 hover:bg-amber-100 border border-amber-200">
                   {requests.length + pendingBills.length + escalationRequests.length}
@@ -781,6 +839,12 @@ export default function ApprovalsPage() {
               )}
             </TabsTrigger>
           </TabsList>
+
+          {isApprover && (
+            <TabsContent value="waiting" className="mt-4">
+              <WaitingList onDecideHere={() => setTab("pending")} />
+            </TabsContent>
+          )}
 
           {/* Pending tab */}
           <TabsContent value="pending" className="mt-4 space-y-6">

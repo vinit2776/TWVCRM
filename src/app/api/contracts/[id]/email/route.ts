@@ -1,6 +1,6 @@
 import { specialClauseGate } from "@/lib/special-clause/gate";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logEmailActivity } from "@/lib/audit";
 import { buildAddendumPdfBuffer } from "@/lib/addendum-generator";
@@ -165,7 +165,7 @@ export async function POST(
     // Re-emailing a contract that's already sent, viewed, accepted or further
     // along must not drag its status backwards.
     if (SENDABLE_STATUSES.includes(contract.status)) {
-      await supabase
+      await createAdminClient(user.id)
         .from("contracts")
         .update({ status: "sent", sent_at: new Date().toISOString() })
         .eq("id", id)

@@ -48,6 +48,7 @@ import { VendorBillDocuments } from "@/components/procurement/vendor-bill-docume
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
 import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import { BillAttachToAccount } from "@/components/procurement/bill-attach-to-account";
 import { RecurringSetupDialog } from "@/components/procurement/recurring-setup-dialog";
 import {
   AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
@@ -665,6 +666,9 @@ export default function VendorBillDetailPage() {
             {bill.account_rule ? "Edit recurring setup" : "Make this a recurring bill"}
           </Button>
         </div>
+      )}
+      {currentUserRole === "admin" && bill.approval_status !== "rejected" && !bill.billing_account_id && (
+        <BillAttachToAccount vendorId={bill.vendor_id} billId={bill.id} onDone={fetchAll} />
       )}
       {recurringOpen && (
         <RecurringSetupDialog bill={bill} open={recurringOpen} onOpenChange={setRecurringOpen} onSaved={fetchAll} />

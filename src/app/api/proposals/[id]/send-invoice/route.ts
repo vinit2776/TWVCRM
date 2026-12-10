@@ -9,6 +9,7 @@ import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
 import { addonsMonthlyTotal, cleanAddons, prorateMonthly } from "@/lib/recurring-addons";
 import type { ProposalAddon } from "@/types";
+import { maskPhone } from "@/lib/utils";
 
 /**
  * POST /api/proposals/[id]/send-invoice
@@ -361,7 +362,7 @@ export async function POST(
     return NextResponse.json({ error: dispatchResult.error || "Failed to dispatch invoice" }, { status: 500 });
   }
 
-  await supabase.from("proposals").update({ occupation_start_date }).eq("id", id);
+  await createAdminClient(user.id).from("proposals").update({ occupation_start_date }).eq("id", id);
 
   // WhatsApp — fire to phone if available (fire-and-forget), unchanged from before.
   const customerPhone = lead?.phone || lead?.mobile;
@@ -392,7 +393,7 @@ export async function POST(
           logWhatsAppActivity(supabase, {
             leadId: proposal.lead_id,
             subject: `Invoice ${dispatchResult.proformaRef} sent`,
-            description: `Prorated proforma invoice ${dispatchResult.proformaRef} for ₹${amountFormatted} sent via WhatsApp to ${customerPhone}. Payment link: ${dispatchResult.razorpayLinkUrl}`,
+            description: `Prorated proforma invoice ${dispatchResult.proformaRef} for ₹${amountFormatted} sent via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${dispatchResult.razorpayLinkUrl}`,
             createdBy: dbUser.id,
           });
         }
