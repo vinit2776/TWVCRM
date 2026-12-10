@@ -7,6 +7,8 @@ import { zodErrorResponse } from "@/lib/validations";
 import { isContractOperational } from "@/lib/constants";
 import { sendDoorPinEmail } from "@/lib/door-pin-email";
 import { deviceCaps, pinPlan, provisionFlags } from "@/lib/device-capabilities";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const addSchema = z.object({
   name:  z.string().min(1).max(80),
@@ -62,6 +64,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to add members");
+  if (denied) return denied;
 
   const body = await request.json();
   const parsed = addSchema.safeParse(body);
@@ -209,6 +213,8 @@ export async function DELETE(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to remove members");
+  if (denied) return denied;
 
   const { member_id } = await request.json();
   if (!member_id) return NextResponse.json({ error: "member_id required" }, { status: 400 });

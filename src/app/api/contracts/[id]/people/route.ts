@@ -11,6 +11,8 @@ import {
   PERSON_ROLES,
   type PersonAccessRow,
 } from "@/lib/contract-people";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const addSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -210,6 +212,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to add people");
+  if (denied) return denied;
 
   const parsed = addSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });

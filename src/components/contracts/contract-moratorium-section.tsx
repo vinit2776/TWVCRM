@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate } from "@/lib/utils";
 import type { ContractBillingMoratorium, Contract } from "@/types";
+import { canManageContracts } from "@/lib/contract-proposal-roles";
 
 interface Props {
   contract: Contract;
@@ -158,7 +159,7 @@ export function ContractMoratoriumSection({ contract, currentUserRole }: Props) 
             </Badge>
           )}
         </div>
-        {!maxReached && available.length > 0 && (
+        {canManageContracts(currentUserRole) && !maxReached && available.length > 0 && (
           <Button
             size="sm"
             variant="outline"
