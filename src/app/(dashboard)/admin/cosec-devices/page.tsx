@@ -1,5 +1,7 @@
 "use client";
 
+import { DoorOfflineNotice } from "@/components/admin/door-offline-notice";
+import { doorState } from "@/lib/door-health";
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -56,6 +58,9 @@ interface CosecDevice {
   last_ping_at: string | null;
   last_ping_success: boolean | null;
   last_polled_at: string | null;
+  offline_since?: string | null;
+  consecutive_failures?: number | null;
+  last_error?: string | null;
   last_seq_number: number;
   location: { name: string };
 }
@@ -299,7 +304,7 @@ export default function CosecDevicesPage() {
                     {locDevices.map((device) => {
                       const result = pingResults[device.id];
                       const isPinging = pinging[device.id];
-                      const lastSuccess = result ? result.ok : device.last_ping_success;
+                      const lastSuccess = result ? result.ok : doorState(device) === "offline" ? false : device.last_ping_success;
 
                       return (
                         <Card key={device.id} className={`${!device.is_enabled ? "opacity-60" : ""} cursor-pointer hover:shadow-md transition-shadow`} onClick={() => {
@@ -375,6 +380,7 @@ export default function CosecDevicesPage() {
                               {device.last_ping_at && !result && (
                                 <span>Last ping: {formatDate(device.last_ping_at)}</span>
                               )}
+                              <DoorOfflineNotice device={device} compact />
                               {device.last_polled_at && (
                                 <span>Last event poll: {formatDate(device.last_polled_at)}</span>
                               )}
