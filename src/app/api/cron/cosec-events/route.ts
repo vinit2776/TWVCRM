@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
 import { retryPendingSuspensions } from "@/lib/staff-access";
+import { retryStaffEnrollments } from "@/lib/staff-enrollment";
 
 /**
  * GET /api/cron/cosec-events
@@ -15,6 +16,7 @@ import { retryPendingSuspensions } from "@/lib/staff-access";
  *   5. IN/OUT events → upsert cosec_presence (live presence state)
  *   6. Updates device polling cursors
  *   7. Retries staff suspensions a device missed
+ *   8. Retries staff enrollments on devices that were offline; adds new devices
  */
 async function handler(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -232,7 +234,15 @@ async function handler(request: NextRequest) {
     console.error("[cosec-events] retry suspensions error:", err instanceof Error ? err.message : err);
   }
 
-  return NextResponse.json({ ok: true, summary, suspensions });
+  // Staff enrollments: retry devices that were offline, and pick up newly added devices.
+  let enrollments = { backfilled: 0, retried: 0, stillFailing: 0 };
+  try {
+    enrollments = await retryStaffEnrollments(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry staff enrollments error:", err instanceof Error ? err.message : err);
+  }
+
+  return NextResponse.json({ ok: true, summary, suspensions, enrollments });
 }
 
 // ── Entity name resolution ────────────────────────────────────────────────────
