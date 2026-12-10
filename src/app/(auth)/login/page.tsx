@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { INACTIVE_MESSAGE, INACTIVE_REASON } from "@/lib/account-access";
 import { safeNextPath } from "@/lib/safe-next-path";
@@ -12,19 +12,32 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
-  // The middleware sends turned-away accounts here with ?reason=inactive.
-  // Read after mount (client-only) so the server render stays identical.
+  // The middleware sends turned-away accounts here with ?reason=inactive. Sign-in
+  // redirects to this same page, so it stays mounted: follow the URL rather than
+  // reading it once, and take the button out of its "Signing in…" state.
+  // Keyed on the params object (new on every navigation), so a second attempt that
+  // lands on the identical URL shows the message again.
+  const params = useSearchParams();
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("reason") === INACTIVE_REASON) {
+    if (params.get("reason") === INACTIVE_REASON) {
       setError(INACTIVE_MESSAGE);
+      setLoading(false);
     }
-  }, []);
+  }, [params]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
