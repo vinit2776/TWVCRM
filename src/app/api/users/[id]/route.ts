@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { applyUserActiveChange } from "@/lib/staff-access";
+import { setLoginForActive } from "@/lib/login-access";
 
 const VALID_ROLES = [
   "admin", "manager", "sales_rep", "floor_manager", "accounts",
@@ -94,11 +95,17 @@ export async function PATCH(
     changes,
   });
 
+  // Suspending blocks the login itself, and activating lifts the block.
+  const warning =
+    typeof allowedFields.is_active === "boolean"
+      ? await setLoginForActive(admin, data.auth_id, allowedFields.is_active)
+      : null;
+
   // A linked staff member's door access follows the user's active flag.
   const access =
     typeof allowedFields.is_active === "boolean" && before?.is_active !== allowedFields.is_active
       ? await applyUserActiveChange(admin, id, allowedFields.is_active, currentUser.id)
       : null;
 
-  return NextResponse.json({ data, access });
+  return NextResponse.json({ data, access, warning });
 }
