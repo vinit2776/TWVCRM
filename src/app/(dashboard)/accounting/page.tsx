@@ -81,6 +81,7 @@ type VendorBillItem = {
   approved_amount_note: string | null;
   approved_amount_reason: string | null;
   approved_by: string | null;
+  auto_approved?: boolean | null;
   approved_at: string | null;
   approval_code: string | null;
   approver: { id: string; full_name: string } | null;
@@ -1222,7 +1223,7 @@ export default function AccountingPage() {
                                   >
                                     <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                     <span className="truncate">
-                                      {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                      {bill.auto_approved ? "Auto-approved" : bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
                                     </span>
                                   </p>
                                 )}
@@ -1456,7 +1457,7 @@ export default function AccountingPage() {
                                     >
                                       <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                       <span className="truncate">
-                                        {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                        {bill.auto_approved ? "Auto-approved" : bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
                                       </span>
                                     </p>
                                   )}

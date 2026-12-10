@@ -586,6 +586,24 @@ export async function POST(request: NextRequest) {
     billingAccountId = linked.accountId;
     if (linked.warning) accountWarnings.push(linked.warning);
   }
+  // A bill with no PO has no request to take a department from, so a recurring bill takes it
+  // from its setup. Without this it reaches Accounts as "Unclassified".
+  if (!parsed.data.po_id && billingAccountId) {
+    const { data: setup } = await billWriter
+      .from("procurement_recurring_bill_rules")
+      .select("department")
+      .eq("account_id", billingAccountId)
+      .eq("status", "active")
+      .maybeSingle();
+    if (setup?.department) {
+      const { error: tagError } = await billWriter
+        .from("vendor_bills")
+        .update({ manual_department: setup.department, manual_expenditure_type: "operational" })
+        .eq("id", bill.id)
+        .is("manual_department", null);
+      if (tagError) console.error("[bills] saving the recurring department failed:", tagError.message);
+    }
+  }
   // A failed account save must not let a vendor-wide rule wave the bill through.
   const accountFailed = accountWarnings.length > 0;
 
