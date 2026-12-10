@@ -1,6 +1,7 @@
 "use client";
 
 import { cleanAddons } from "@/lib/recurring-addons";
+import { canManageContracts, canManageProposals, canSendProposals } from "@/lib/contract-proposal-roles";
 import { termStepRows } from "@/lib/escalation-cycle";
 import { use, useState, useEffect, useCallback, useRef } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
@@ -431,6 +432,8 @@ export default function ProposalDetailPage({
     setDepositExceptionOpen(true);
   };
 
+  const canManage = canManageProposals(currentUser?.role);
+  const canSend = canSendProposals(currentUser?.role);
   const canReduceDeposit = ["admin", "manager"].includes(currentUser?.role || "");
 
   const submitRemoveException = async () => {
@@ -906,7 +909,7 @@ export default function ProposalDetailPage({
         </div>
         <div className="flex flex-wrap gap-2">
           {/* Status transition buttons */}
-          {proposal.status === "draft" && (
+          {canManage && proposal.status === "draft" && (
             <Button
               variant="outline"
               size="sm"
@@ -924,7 +927,7 @@ export default function ProposalDetailPage({
                 : <span>Waiting for customer to open email link</span>}
             </div>
           )}
-          {(proposal.status === "sent" || proposal.status === "viewed") && (
+          {canManage && (proposal.status === "sent" || proposal.status === "viewed") && (
             <>
               <Button
                 size="sm"
@@ -960,7 +963,7 @@ export default function ProposalDetailPage({
             </>
           )}
           {/* Smart Email dropdown ----------------------------------------- */}
-          {proposal.status !== "superseded" && (() => {
+          {canSend && proposal.status !== "superseded" && (() => {
             const isActive = !["draft", "rejected"].includes(proposal.status);
             const hasDeposit = Number(proposal.security_deposit_months || 0) > 0;
             const depositPaid = proposal.deposit_payment_status === "paid";
@@ -1062,7 +1065,7 @@ export default function ProposalDetailPage({
               </DropdownMenu>
             );
           })()}
-          {(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) && (
+          {canManage && (PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) && (
             <Button
               variant="outline"
               size="sm"
@@ -1089,7 +1092,7 @@ export default function ProposalDetailPage({
             Download PDF
           </Button>
           {/* Create Contract — visible only when deposit is paid (or no deposit required) */}
-          {proposal.status === "accepted" &&
+          {canManageContracts(currentUser?.role) && proposal.status === "accepted" &&
             (proposal.deposit_payment_status === "paid" || Number(proposal.security_deposit_months || 0) === 0) && (
             <Button
               size="sm"
@@ -1592,7 +1595,7 @@ export default function ProposalDetailPage({
                   </p>
                 )}
 
-                {proposal.deposit_payment_status === "pending" && !depositPartsActive && ["sent", "viewed", "accepted"].includes(proposal.status) && (
+                {canSend && proposal.deposit_payment_status === "pending" && !depositPartsActive && ["sent", "viewed", "accepted"].includes(proposal.status) && (
                   <Button
                     size="sm"
                     className="w-full mt-2"
@@ -1672,7 +1675,7 @@ export default function ProposalDetailPage({
                           Cancel deposit link
                         </Button>
                       )}
-                      {isExpired && (
+                      {canManage && isExpired && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1804,15 +1807,17 @@ export default function ProposalDetailPage({
                           </Button>
                         </div>
                       )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
-                        onClick={() => openGstDialog(true)}
-                      >
-                        <Mail className="mr-2 h-3.5 w-3.5" />
-                        Revise Start Date & Resend Invoice
-                      </Button>
+                      {canSend && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
+                          onClick={() => openGstDialog(true)}
+                        >
+                          <Mail className="mr-2 h-3.5 w-3.5" />
+                          Revise Start Date & Resend Invoice
+                        </Button>
+                      )}
                     </>
                   )}
 
@@ -1835,7 +1840,7 @@ export default function ProposalDetailPage({
                   )}
 
                   {/* Send GST Invoice button */}
-                  {!invoiceSent && proposal.payment_status !== "paid" && (
+                  {canSend && !invoiceSent && proposal.payment_status !== "paid" && (
                     <>
                       {!canSendInvoice && (
                         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">

@@ -180,6 +180,7 @@ const navSections: NavSection[] = [
       // IT roles manage each contract's vouchers and door access from the detail page.
       { href: "/contracts", label: "Contracts", icon: ScrollText,    roles: [...OPERATIONS_ROLES, "accounts", "it_manager", "it_technician"] },
       { href: "/bookings",  label: "Bookings",  icon: CalendarClock, roles: OPERATIONS_ROLES },
+      { href: "/booking-aggregators", label: "Booking Aggregators", icon: Handshake, roles: [...OPERATIONS_ROLES, "accounts"] },
       { href: "/spaces",    label: "Spaces",    icon: DoorOpen,      roles: OPERATIONS_ROLES },
       { href: "/headcount", label: "Headcount", icon: UsersRound,    roles: OPERATIONS_ROLES },
       { href: "/packages",  label: "Packages",  icon: TicketCheck,   roles: OPERATIONS_ROLES },

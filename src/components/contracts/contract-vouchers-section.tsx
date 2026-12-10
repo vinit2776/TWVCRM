@@ -844,11 +844,14 @@ function VoucherEmailPreviewDialog({
 
 import { Input } from "@/components/ui/input";
 import { Pencil } from "lucide-react";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canEditContractDepartmentId } from "@/lib/contract-proposal-roles";
 
 function DepartmentIdCard({ contractId, departmentId, onUpdate }: { contractId: string; departmentId?: string; onUpdate?: () => void }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(departmentId || "");
   const [saving, setSaving] = useState(false);
+  const { user } = useCurrentUser();
 
   const handleSave = async () => {
     setSaving(true);
@@ -896,9 +899,11 @@ function DepartmentIdCard({ contractId, departmentId, onUpdate }: { contractId: 
             ? <Badge variant="secondary" className="font-mono">{departmentId}</Badge>
             : <span className="text-xs text-muted-foreground">Not assigned</span>
           }
-          <Button size="sm" variant="ghost" className="h-6 text-xs px-2" onClick={() => setEditing(true)}>
-            <Pencil className="h-3 w-3 mr-1" />{departmentId ? "Edit" : "Assign"}
-          </Button>
+          {canEditContractDepartmentId(user?.role) && (
+            <Button size="sm" variant="ghost" className="h-6 text-xs px-2" onClick={() => setEditing(true)}>
+              <Pencil className="h-3 w-3 mr-1" />{departmentId ? "Edit" : "Assign"}
+            </Button>
+          )}
         </div>
       )}
     </div>

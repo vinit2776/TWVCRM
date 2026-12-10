@@ -319,6 +319,9 @@ function BookingTable({
                       <Badge variant="outline" className={`text-[10px] ${BOOKING_CUSTOMER_TYPE_COLORS[b.customer_type]}`}>
                         {BOOKING_CUSTOMER_TYPE_LABELS[b.customer_type]}
                       </Badge>
+                      {b.booking_aggregator_id && (
+                        <Badge variant="outline" className="text-[10px] bg-orange-100 text-orange-800">Aggregator</Badge>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right font-medium text-xs hidden sm:table-cell">{formatCurrency(b.total_amount_with_gst || b.total_amount + (b.gst_amount || 0))}</td>
                     <td className="px-4 py-2.5 hidden lg:table-cell">
@@ -829,6 +832,9 @@ export default function BookingsPage() {
                               <Badge variant="outline" className={`text-[10px] ${BOOKING_CUSTOMER_TYPE_COLORS[b.customer_type]}`}>
                                 {BOOKING_CUSTOMER_TYPE_LABELS[b.customer_type]}
                               </Badge>
+                              {b.booking_aggregator_id && (
+                                <Badge variant="outline" className="text-[10px] bg-orange-100 text-orange-800">Aggregator</Badge>
+                              )}
                             </td>
                             <td className="px-4 py-3 text-right font-medium hidden sm:table-cell text-xs">{formatCurrency(b.total_amount_with_gst || b.total_amount + (b.gst_amount || 0))}</td>
                             <td className="px-4 py-3">

@@ -1,3 +1,4 @@
+import { attendeeBalance } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -96,6 +97,14 @@ export async function POST(request: NextRequest) {
         { status: 409 },
       );
     }
+  }
+
+  const extrasDue = await attendeeBalance(createAdminClient(), booking_id);
+  if (extrasDue !== null && amount > extrasDue + 0.5) {
+    return NextResponse.json(
+      { error: `The room is billed to the booking aggregator. Only extras of ₹${extrasDue} are collected from the attendee.` },
+      { status: 400 },
+    );
   }
 
   // Atomic RPC: locks the booking row, verifies balance, and inserts the

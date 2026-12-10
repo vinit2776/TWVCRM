@@ -9,6 +9,7 @@
  * the state transitions this module implements.
  */
 
+import { isBookingProforma } from "@/lib/aggregator-booking";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { HandoffState } from "@/lib/tally-handoff";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
@@ -294,7 +295,7 @@ export async function handleStatementPaid(
   // A booking's PI statement is chased in Receivables only. The booking's own
   // GST task is the one Tally handoff, so this must never queue a second one.
   const owner = statement as unknown as { booking_id: string | null; created_via: string | null };
-  if (owner.booking_id && owner.created_via === "booking_pi") return;
+  if (owner.booking_id && isBookingProforma(owner.created_via)) return;
 
   // Supabase types nested FKs as arrays even when the FK is single-row.
   const contract = (statement as unknown as {

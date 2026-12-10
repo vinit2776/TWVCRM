@@ -3,6 +3,8 @@ import { applyDoorChange } from "@/lib/door-sync";
 import { loadDepositCollection } from "@/lib/deposit-instalment-server";
 import { partialDepositWarning } from "@/lib/deposit-activation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { CONTRACT_MANAGE_ROLES, canEditContractFields } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { syncAddonsToContractTerm } from "@/lib/contract-addon-sync";
 import { autoUpdateLeadStatus } from "@/lib/auto-status";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
@@ -169,6 +171,12 @@ export async function PATCH(
     return NextResponse.json({ error: "No valid fields" }, { status: 400 });
   }
 
+  // Resolve the CRM user ID early — needed for _by actor columns and audit log
+  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
+  if (!canEditContractFields(dbUser?.role, Object.keys(allowedFields))) {
+    return NextResponse.json({ error: "Your role cannot make this change to a contract" }, { status: 403 });
+  }
+
   const { data: oldContract } = await supabase.from("contracts").select("*").eq("id", id).single();
   if (!oldContract) {
     return NextResponse.json({ error: "Contract not found" }, { status: 404 });
@@ -258,8 +266,6 @@ export async function PATCH(
       }, { status: 409 });
     }
   }
-  // Resolve the CRM user ID early — needed for _by actor columns and audit log
-  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
 
   // Term / lock-in agreed on the proposal stay locked after creation too —
   // same gate as POST /api/contracts. Contracts from proposals that predate
@@ -1199,6 +1205,8 @@ export async function DELETE(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "Only admins, managers and sales reps can delete a draft contract");
+  if (denied) return denied;
 
   // Only allow deletion of draft contracts
   const { data: contract } = await supabase.from("contracts").select("*").eq("id", id).single();
