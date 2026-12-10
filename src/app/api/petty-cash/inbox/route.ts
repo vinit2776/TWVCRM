@@ -1,3 +1,4 @@
+import { loadEntryTaskSpend } from "@/lib/task-spend-server";
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { getPettyCashPolicy } from "@/lib/petty-cash-policy-server";
@@ -28,6 +29,8 @@ export interface InboxItem {
   attachment_count: number;
   flags: EntryFlag[];
   clean: boolean;
+  /** Set when the expense pays an approved task spend: lets the approver see it fits what was approved. */
+  task_spend: { pr_number: string; issue_id: string; issue_number: string | null; approved_amount: number; covered: number; fits: boolean } | null;
 }
 
 /**
@@ -76,6 +79,8 @@ export async function GET() {
         .gte("date", since)
     : { data: [] as { id: string; submitted_by: string; category_id: string | null; amount: number; date: string; status: string }[] };
 
+  const taskSpend = await loadEntryTaskSpend(createAdminClient(), (pending ?? []).map((e) => e.id as string));
+
   const items: InboxItem[] = (pending ?? []).map((e) => {
     const amount = Number(e.amount);
     const mine = (history ?? []).filter((h) => h.submitted_by === e.submitted_by && h.id !== e.id);
@@ -104,6 +109,7 @@ export async function GET() {
       attachment_count: attachmentCount,
       flags,
       clean: isCleanForBulk({ amount, attachmentCount, flags, own, stage }),
+      task_spend: taskSpend[e.id as string] ?? null,
     };
   });
 

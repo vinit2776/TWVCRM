@@ -1,5 +1,6 @@
 "use client";
 
+import { LateApprovalsStrip } from "@/components/dashboard/late-approvals-strip";
 import { Header } from "@/components/dashboard/header";
 import { EnquiryAlertBanner } from "@/components/dashboard/enquiry-alert-banner";
 import { PushNotificationPrompt } from "@/components/dashboard/push-notification-prompt";
@@ -25,6 +26,7 @@ export function DashboardMain({ children }: { children: React.ReactNode }) {
     <EnquiryNotificationsProvider>
       <div className="flex flex-1 flex-col overflow-hidden">
         <Header />
+        <LateApprovalsStrip />
         {/* One-time prompt to enable OS push notifications */}
         <PushNotificationPrompt />
         {/* One-time prompt to install PWA */}

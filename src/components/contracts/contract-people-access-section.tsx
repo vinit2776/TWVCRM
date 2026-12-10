@@ -682,12 +682,12 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
           <DialogHeader>
             <DialogTitle>Issue door access for {doorConfirm?.name}?</DialogTitle>
             <DialogDescription>
-              This adds them to the door devices at this location and emails an enrolment PIN to <b>{doorConfirm?.email || "(no email on record)"}</b>.
+              This adds them to the door devices at this location. On a door with a keypad, an enrolment PIN is emailed to <b>{doorConfirm?.email || "(no email on record)"}</b>. A door with no keypad gets no PIN; their fingerprint is started from the Access section while they stand at the reader.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDoorConfirm(null)}>Cancel</Button>
-            <Button onClick={issueDoor} disabled={!!doorConfirm && busy[`issue_door_${doorConfirm.contactId}`]}>Issue and email PIN</Button>
+            <Button onClick={issueDoor} disabled={!!doorConfirm && busy[`issue_door_${doorConfirm.contactId}`]}>Issue door access</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

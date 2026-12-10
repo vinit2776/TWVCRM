@@ -15,6 +15,14 @@
       "schedule": "0 15 * * *"
     },
     {
+      "path": "/api/cron/approval-alerts",
+      "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/approval-reminder",
+      "schedule": "0 4 * * *"
+    },
+    {
       "path": "/api/cron/team-activity-digest",
       "schedule": "5 15 * * *"
     },
@@ -73,6 +81,10 @@
     {
       "path": "/api/cron/space-review",
       "schedule": "45 3 * * *"
+    },
+    {
+      "path": "/api/cron/task-spend-reminders",
+      "schedule": "15 5 * * *"
     },
     {
       "path": "/api/cron/rent-gap-alert",

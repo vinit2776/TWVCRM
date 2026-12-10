@@ -484,6 +484,8 @@ export default function ProcurementDashboard() {
         ) : null}
       </div>
 
+      <RecurringDueCard showManage={user?.role === "admin"} />
+
       {/* ── Department Budget Gauges (admin/manager only) ─────────────────── */}
       {canSeePrices && (
         <Card>
@@ -716,8 +718,6 @@ export default function ProcurementDashboard() {
           </CardContent>
         </Card>
       )}
-
-      <RecurringDueCard />
 
       {/* ── Intelligence Panels ──────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

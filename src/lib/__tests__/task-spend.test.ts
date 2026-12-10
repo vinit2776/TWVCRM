@@ -8,7 +8,9 @@ import {
   verbalApproverBlockReason,
   whatsappLink,
   type SpendBill,
+  pettyRemaining,
   type SpendPerson,
+  type SpendPettyEntry,
   type SpendRequest,
 } from "@/lib/task-spend";
 import { safeNextPath } from "@/lib/safe-next-path";
@@ -74,6 +76,62 @@ describe("spendState", () => {
     const noPo = spendState(request({ status: "approved", spend_po_required: false }), ctx);
     expect(noPo.waitingOn).toBe("Office admin");
     expect(noPo.label).toMatch(/bill to add/);
+  });
+});
+
+describe("petty cash expenses", () => {
+  const ctx = { people: [...people, { id: "ac", full_name: "Accounts One", role: "accounts" }], threshold: 20000 };
+  const spend = (petty: SpendPettyEntry[]) => spendState(request({ status: "approved", spend_po_required: false, total_estimated_amount: 5000, petty }), ctx);
+  const entry = (over: Partial<SpendPettyEntry> = {}): SpendPettyEntry => ({ id: "e", entry_number: "PCE-1", status: "pending_manager", amount: 3000, ...over });
+
+  it("waits on a manager, then on accounts or an admin for the second approval", () => {
+    const first = spend([entry()]);
+    expect(first.waitingOn).toBe("A manager or admin");
+    expect(first.nextStep).toMatch(/PCE-1/);
+    const second = spend([entry({ status: "pending_admin" })]);
+    expect(second.waitingOn).toBe("Accounts or an admin");
+    expect(second.contacts.map((c) => c.id).sort()).toEqual(["a", "ac"]);
+  });
+
+  it("is paid once approved, and an unfinished spend returns when the expense is rejected", () => {
+    expect(spend([entry({ status: "approved" })]).bucket).toBe("paid");
+    expect(spend([entry({ status: "rejected" })]).label).toMatch(/bill to add/);
+    expect(spend([entry({ withdrawn_at: "2026-12-01" })]).label).toMatch(/bill to add/);
+  });
+
+  it("works out how much petty cash may still cover", () => {
+    expect(pettyRemaining(5000, [entry(), entry({ id: "f", amount: 1500, status: "approved" })])).toBe(500);
+    expect(pettyRemaining(5000, [entry({ status: "rejected" })])).toBe(5000);
+    expect(pettyRemaining(5000, [entry({ amount: 6000 })])).toBe(0);
+  });
+});
+
+describe("staff claims", () => {
+  const ctx = { people: [...people, { id: "ac", full_name: "Accounts One", role: "accounts" }, { id: "s", full_name: "Staff One", role: "fms" }], threshold: 20000 };
+  const claimed = (over: Partial<SpendRequest> = {}) =>
+    spendState(request({
+      status: "approved", spend_po_required: false, total_estimated_amount: 8500,
+      spend_paid_on: "2026-12-05", spend_paid_by: "staff", spend_paid_staff_id: "s", spend_claim_amount: 7000, ...over,
+    }), ctx);
+
+  it("waits on accounts for the amount claimed, not the amount approved", () => {
+    const s = claimed();
+    expect(s.bucket).toBe("to_repay");
+    expect(s.waitingOn).toBe("Accounts");
+    expect(s.label).toMatch(/7,000.*claim to be repaid/);
+    expect(s.nextStep).toMatch(/Acc Payables/);
+    expect(s.contacts.map((c) => c.id)).toEqual(["ac"]);
+  });
+
+  it("is finished once repaid", () => {
+    const s = claimed({ spend_repaid_on: "2026-12-08" });
+    expect(s.bucket).toBe("paid");
+    expect(s.label).toMatch(/7,000.*repaid/);
+  });
+
+  it("tells an approved no-PO spend how a staff member can claim it", () => {
+    const s = spendState(request({ status: "approved", spend_po_required: false }), ctx);
+    expect(s.nextStep).toMatch(/claim it back/);
   });
 });
 
