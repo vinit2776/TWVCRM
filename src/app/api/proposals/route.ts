@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { linkProposalToHandoverJob } from "@/lib/handover-proposal-server";
 import { createProposalSchema } from "@/lib/validations";
 import { autoUpdateLeadStatus } from "@/lib/auto-status";
@@ -127,6 +129,8 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can create a proposal");
+  if (denied) return denied;
 
   const body = await request.json();
   const result = createProposalSchema.safeParse(body);

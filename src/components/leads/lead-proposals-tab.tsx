@@ -1,6 +1,7 @@
 "use client";
 
 import { canCancelInvoice as canCancelInvoiceRole } from "@/lib/invoice-cancel";
+import { canManageProposals, canSendProposals } from "@/lib/contract-proposal-roles";
 import { useState, useEffect, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, FileText, Receipt, MoreHorizontal, Download, Mail, Send, CheckCircle2, XCircle, Eye, CreditCard, Copy, Ban, Loader2, Pencil, RefreshCw } from "lucide-react";
@@ -161,6 +162,8 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
     fetch("/api/me").then((r) => r.json()).then((j) => setUserRole(j.role ?? null)).catch(() => {});
   }, []);
   const canCancelInvoice = canCancelInvoiceRole(userRole);
+  const canManage = canManageProposals(userRole);
+  const canSend = canSendProposals(userRole);
 
   // Newest non-terminal proposal — where the deposit link lives. Proposals
   // come back newest-first, so this is just the first one that isn't
@@ -357,10 +360,12 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle className="text-base">Proposals</CardTitle>
-          <Button size="sm" onClick={() => setProposalFormOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            New Proposal
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={() => setProposalFormOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              New Proposal
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
           {proposals.length === 0 ? (
@@ -368,7 +373,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
               icon={FileText}
               title="No proposals yet"
               description="Create a proposal for this lead."
-              actionLabel="Create Proposal"
+              actionLabel={canManage ? "Create Proposal" : undefined}
               onAction={() => setProposalFormOpen(true)}
             />
           ) : (
@@ -437,7 +442,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                               <Eye className="mr-2 h-4 w-4" />
                               View
                             </DropdownMenuItem>
-                            {(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(p.status) && (
+                            {canManage && (PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(p.status) && (
                               <DropdownMenuItem onClick={() => setEditingProposal(p)}>
                                 <Pencil className="mr-2 h-4 w-4" />
                                 Edit
@@ -448,13 +453,15 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                               <Download className="mr-2 h-4 w-4" />
                               Download PDF
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleEmailProposal(p)}>
-                              <Mail className="mr-2 h-4 w-4" />
-                              Email to Lead
-                            </DropdownMenuItem>
+                            {canSend && (
+                              <DropdownMenuItem onClick={() => handleEmailProposal(p)}>
+                                <Mail className="mr-2 h-4 w-4" />
+                                Email to Lead
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             {/* Status transition actions */}
-                            {p.status === "draft" && (
+                            {canManage && p.status === "draft" && (
                               <DropdownMenuItem onClick={() => handleUpdateProposalStatus(p.id, "sent", "Sent")}>
                                 <Send className="mr-2 h-4 w-4" />
                                 Mark as Sent
@@ -466,7 +473,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                                 {p.viewed_at ? `Opened ${formatDate(p.viewed_at)}` : "Opens when customer clicks email link"}
                               </DropdownMenuItem>
                             )}
-                            {(p.status === "sent" || p.status === "viewed") && (
+                            {canManage && (p.status === "sent" || p.status === "viewed") && (
                               <>
                                 <DropdownMenuItem
                                   onClick={() => handleUpdateProposalStatus(p.id, "accepted", "Accepted")}
