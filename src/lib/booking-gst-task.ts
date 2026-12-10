@@ -111,7 +111,7 @@ async function createAggregatorGstTasks(
   booking: { id: string; total_amount: number; total_amount_with_gst: number | null; payment_status: string },
 ): Promise<void> {
   if (booking.payment_status === "waived") return;
-  const [{ data: addons }, { data: payments }, { data: tasks }] = await Promise.all([
+  const [{ data: addons }, { data: payments }, { data: tasks }, { data: extra }] = await Promise.all([
     adminClient.from("booking_addons").select("total_with_gst").eq("booking_id", booking.id),
     adminClient.from("booking_payments").select("amount, status, payer").eq("booking_id", booking.id),
     adminClient
@@ -119,8 +119,11 @@ async function createAggregatorGstTasks(
       .select("id, kind, sequence, payer, amount_with_gst, handoff_state, gst_invoice_number, tally_invoice_number, voided_at")
       .eq("booking_id", booking.id)
       .order("sequence", { ascending: true }),
+    adminClient.from("booking_extra_dues").select("waived_amount").eq("booking_id", booking.id).maybeSingle(),
   ]);
   const shares = payerShares(booking, addons ?? []);
+  // Money that was waived off is never invoiced.
+  shares.customer = Math.max(0, Math.round((shares.customer - (Number(extra?.waived_amount) || 0)) * 100) / 100);
   const all = (tasks ?? []) as (TaskLike & { id: string; payer: Payer })[];
   let nextSequence = all.reduce((max, t) => Math.max(max, t.sequence), 0) + 1;
 

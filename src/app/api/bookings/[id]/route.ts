@@ -1,4 +1,6 @@
-import { canOverrideAggregator, AGGREGATOR_PRICE_MESSAGE } from "@/lib/aggregator-booking";
+import { canOverrideAggregator, parseUnpaidExtras, AGGREGATOR_PRICE_MESSAGE, type UnpaidExtras } from "@/lib/aggregator-booking";
+import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
+import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
@@ -685,6 +687,8 @@ export async function PATCH(
 
   // Set when a walk-in checks in on a UPI payment accounts haven't verified yet.
   let provisionalCheckIn = false;
+  // Set when an attendee is checked out still owing for extras.
+  let leftUnpaid: (UnpaidExtras & { due: number }) | null = null;
 
   // Status transitions
   if (body.status) {
@@ -798,6 +802,20 @@ export async function PATCH(
       case "checked_out": {
         if (booking.status !== "checked_in") {
           return NextResponse.json({ error: "Can only check out checked-in bookings" }, { status: 400 });
+        }
+        // Extras are collected before the attendee leaves. Leaving them unpaid is
+        // allowed, but only with a reason that goes on record.
+        const due = await unpaidExtrasAtCheckout(createAdminClient(), id);
+        if (due > 0) {
+          const reason = parseUnpaidExtras(body.unpaid_extras);
+          if (!reason) {
+            return NextResponse.json({
+              error: `₹${due} for extras is still to be collected. Collect it, or check out as unpaid and say why.`,
+              unpaid_extras: true,
+              balance_due: due,
+            }, { status: 409 });
+          }
+          leftUnpaid = { ...reason, due };
         }
         const now = new Date();
         updates.status = "checked_out";
@@ -1062,6 +1080,41 @@ export async function PATCH(
   // re-reads booking.status from the DB, so firing it any earlier would see
   // the pre-checkout status and silently no-op every time. The helper is
   // idempotent (UNIQUE ON booking_id) and fire-and-forget.
+  if (body.status === "checked_out" && booking.booking_aggregator_id && body.late_charge_waived === true) {
+    logAudit(supabase, {
+      entityType: "booking", entityId: id, action: "update", performedBy: dbUser.id,
+      changes: { late_charge_waived: { old: null, new: true } },
+    });
+  }
+  if (leftUnpaid) {
+    const why = `${leftUnpaid.reason}: ${leftUnpaid.note}`;
+    const text = `₹${leftUnpaid.due} unpaid for extras. ${why}`;
+    const adminClient = createAdminClient();
+    const { error: dueError } = await adminClient.from("booking_extra_dues").upsert(
+      { booking_id: id, unpaid_reason: why, unpaid_at: new Date().toISOString(), unpaid_by: dbUser.id },
+      { onConflict: "booking_id" },
+    );
+    if (dueError) console.error(`[booking] unpaid extras not recorded for ${id}:`, dueError.message);
+    logAudit(supabase, {
+      entityType: "booking", entityId: id, action: "update", performedBy: dbUser.id,
+      changes: { checkout_unpaid_extras: { old: null, new: text } },
+    });
+    // The person who let them go follows it up; admins and managers see it too.
+    const { data: bosses } = await adminClient
+      .from("users").select("id").in("role", ["admin", "manager"]).eq("is_active", true);
+    await createNotificationsForUsers(
+      [...new Set([dbUser.id, ...(bosses ?? []).map((u: { id: string }) => u.id)])],
+      {
+        type: "booking_extras_unpaid",
+        title: `Extras unpaid on ${booking.booking_number}`,
+        body: `${text} (checked out by ${dbUser.full_name ?? "staff"})`,
+        url: `/bookings/${id}`,
+        entityType: "booking",
+        entityId: id,
+      },
+    );
+  }
+
   if (body.status === "checked_out") {
     void (async () => {
       try {
