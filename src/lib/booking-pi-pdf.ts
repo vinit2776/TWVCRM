@@ -18,6 +18,15 @@ export interface BookingPiPdfInput {
   paid_so_far: number;
   /** Absent on a preview made before the link exists. */
   payment_link_url: string | null;
+  /** Set for a booking aggregator's proforma: billed to them, paid by bank transfer. */
+  aggregator?: {
+    address: string;
+    gstin: string | null;
+    due_date: string;
+    attendee_name: string;
+    attendee_phone: string;
+    booking_ref: string;
+  };
 }
 
 // jsPDF's built-in Helvetica is Latin-1 only; see deposit-request-pdf.ts.
@@ -53,14 +62,25 @@ export async function generateBookingPiPdf(input: BookingPiPdfInput): Promise<js
     ["Space", `${input.space_name}, ${input.location_name}`],
     ["When", `${formatDate(input.booking_date + "T00:00:00")}, ${input.start_time.slice(0, 5)} - ${input.end_time.slice(0, 5)}`],
   ];
+  const agg = input.aggregator;
+  if (agg) {
+    meta.splice(3, 0,
+      ["Address", agg.address],
+      ...(agg.gstin ? [["GSTIN", agg.gstin] as [string, string]] : []),
+      ["Attendee", `${agg.attendee_name}, ${agg.attendee_phone}`],
+      ["Your booking ID", agg.booking_ref],
+    );
+    meta.push(["Due by", formatDate(agg.due_date + "T00:00:00")]);
+  }
   meta.forEach(([label, value]) => {
     doc.setFont("helvetica", "normal");
     doc.setTextColor(102, 102, 102);
     doc.text(label, left, y);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(...BRAND_DARK);
-    doc.text(clean(value), left + 32, y);
-    y += 6;
+    const wrapped = doc.splitTextToSize(clean(value), right - left - 32) as string[];
+    doc.text(wrapped, left + 32, y);
+    y += 6 * wrapped.length;
   });
   y += 3;
 
@@ -120,13 +140,16 @@ export async function generateBookingPiPdf(input: BookingPiPdfInput): Promise<js
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
   doc.setTextColor(...BRAND_DARK);
-  for (const note of BOOKING_PI_NOTES) {
+  const notes: readonly string[] = agg ? [BOOKING_PI_NOTES[1]] : BOOKING_PI_NOTES;
+  for (const note of notes) {
     doc.text(clean(`- ${note}`), left, y);
     y += 5;
   }
   y += 5;
 
-  if (input.payment_link_url) {
+  if (agg) {
+    // Paid by bank transfer: no link, no counter.
+  } else if (input.payment_link_url) {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
     doc.setTextColor(...BRAND_TEAL);
@@ -152,7 +175,7 @@ export async function generateBookingPiPdf(input: BookingPiPdfInput): Promise<js
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(...BRAND_TEAL);
-  doc.text("Or pay at the counter when you arrive, or by bank transfer", left, y);
+  doc.text(agg ? "Pay by bank transfer" : "Or pay at the counter when you arrive, or by bank transfer", left, y);
   y += 6;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
