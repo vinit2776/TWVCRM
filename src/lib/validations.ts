@@ -491,6 +491,8 @@ export const createBookingSchema = z.object({
   hourly_rate: z.number().min(0).optional(),
   settle_charge_ids: z.array(z.string().uuid()).optional(),
   aggregator_booking_id: z.string().optional(),
+  // Billed to a booking aggregator after the event; the person attending is the guest.
+  booking_aggregator_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
   purpose: z.string().optional(),
   loi_number: z.string().optional(),
   access_provided_by: z.string().optional(),
@@ -519,7 +521,27 @@ export const createBookingSchema = z.object({
 .refine(data => {
   if (data.contract_facility_id_override && !data.facility_override_reason) return false;
   return true;
-}, { message: "A reason is required when overriding the facility quota", path: ["facility_override_reason"] });
+}, { message: "A reason is required when overriding the facility quota", path: ["facility_override_reason"] })
+.refine(data => !data.booking_aggregator_id || data.customer_type === "walk_in",
+  { message: "A booking aggregator booking cannot be for a contract", path: ["booking_aggregator_id"] })
+.refine(data => !data.booking_aggregator_id || !!data.guest_name?.trim(),
+  { message: "Attendee name is required", path: ["guest_name"] })
+.refine(data => !data.booking_aggregator_id || (data.guest_phone ?? "").replace(/\D/g, "").length >= 10,
+  { message: "Attendee mobile number is required", path: ["guest_phone"] })
+.refine(data => !data.booking_aggregator_id || !!data.aggregator_booking_id?.trim(),
+  { message: "The aggregator's booking ID is required", path: ["aggregator_booking_id"] });
+
+export const bookingAggregatorSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120),
+  company_name: z.string().trim().min(1, "Company name is required").max(200),
+  billing_email: z.string().trim().email("Enter a valid billing email"),
+  contact_mobile: z.string().trim().refine(v => v.replace(/\D/g, "").length >= 10, "Enter a 10-digit mobile number"),
+  gst_number: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/, "Invalid GST number format").optional().or(z.literal("")).transform(v => v || null),
+  billing_address: z.string().trim().min(1, "Billing address is required").max(500),
+  billing_state: z.string().trim().min(1, "State is required").max(80),
+  payment_due_days: z.coerce.number().int().min(0).max(90),
+  is_active: z.boolean(),
+});
 
 export type CreateBookingInput = z.input<typeof createBookingSchema>;
 

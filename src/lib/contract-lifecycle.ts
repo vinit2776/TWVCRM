@@ -1,6 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { revokeUnifiVoucher, siteConfigForStoredVoucher } from "@/lib/unifi";
-import { setUserActive } from "@/lib/cosec";
 
 type AdminClient = ReturnType<typeof createAdminClient>;
 
@@ -115,18 +115,18 @@ export async function revokeContractAccess(
 
         await Promise.allSettled(accessUsers.map(async (au) => {
           const dev = devMap.get(au.device_id);
-          if (dev) {
-            try {
-              await setUserActive(
-                { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-                au.cosec_user_id,
-                false
-              );
-            } catch { /* device may be offline — DB update still proceeds */ }
-          }
           await admin.from("cosec_access_users")
             .update({ enrollment_status: "blocked", blocked_at: nowStr, updated_at: nowStr })
             .eq("id", au.id);
+          if (dev) {
+            await applyDoorChange(admin, {
+              rowId: au.id,
+              device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
+              cosecUserId: au.cosec_user_id,
+              active: false,
+              queueRejected: true,
+            });
+          }
         }));
       }
     }

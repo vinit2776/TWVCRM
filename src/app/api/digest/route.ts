@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { pingCronHealth } from "@/lib/cron-ping";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
@@ -7,6 +7,8 @@ import { summarizeAuditEvent } from "@/lib/audit-labels";
 import { queryEntityDef } from "@/lib/queries/registry";
 import { loadEntitySummaries, entityKey, entityLabel } from "@/lib/queries/server";
 import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { loadTaskSpendSummary, type TaskSpendSummary } from "@/lib/task-spend-summary";
+import { taskSpendDigestHtml } from "@/lib/task-spend-digest";
 import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 export const maxDuration = 60;
@@ -15,9 +17,20 @@ export const maxDuration = 60;
  * GET /api/digest
  * Daily business digest email — triggered by Vercel cron at 8:30 PM IST.
  * Also supports ?date=YYYY-MM-DD for on-demand generation.
+ *
+ * Requires `Authorization: Bearer $CRON_SECRET`. A signed-in admin may open
+ * ?preview=1 in a browser without it; preview never sends.
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
+  const isPreview = searchParams.get("preview") === "1";
+
+  // The proxy skips auth for all /api paths, so this is the only gate.
+  const secret = process.env.CRON_SECRET;
+  const isCron = !!secret && request.headers.get("authorization") === `Bearer ${secret}`;
+  if (!isCron && !(isPreview && (await isSignedInAdmin()))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   // Default to today in IST (UTC+5:30)
   const now = new Date();
@@ -88,7 +101,7 @@ export async function GET(request: Request) {
   const yesterdayIST = yesterdayDate.toISOString().slice(0, 10);
 
   // Today-only: location breakdown, attention items, portfolio snapshot, extended data
-  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting] = await Promise.all([
+  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting, taskSpend] = await Promise.all([
     fetchLocationBreakdown(supabase, todayIST),
     fetchAttentionItems(supabase, todayIST),
     fetchPortfolio(supabase),
@@ -102,6 +115,8 @@ export async function GET(request: Request) {
     fetchOpenQueries(supabase, todayIST),
     // Everything an admin could decide (no one person's own-request exclusions apply to a shared email).
     loadWaitingForMe(supabase, { id: "00000000-0000-0000-0000-000000000000", role: "admin" }).catch(() => ({ items: [] as WaitingItem[] })),
+    // Left out, not fatal, if it cannot be read.
+    loadTaskSpendSummary(supabase, todayIST.slice(0, 7)).then((r) => r.summary).catch(() => null),
   ]);
   const approvals = approvalsWaiting.items;
 
@@ -114,11 +129,11 @@ export async function GET(request: Request) {
     year: "numeric",
   });
 
-  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals);
+  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals, taskSpend);
 
   // ?preview=1 renders the HTML without sending — used for local/staging QA so
   // testing against real (prod) data never fans out real emails to recipients.
-  if (searchParams.get("preview") === "1") {
+  if (isPreview) {
     return new NextResponse(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
@@ -151,6 +166,14 @@ export async function GET(request: Request) {
     extended,
     receivables,
   });
+}
+
+async function isSignedInAdmin(): Promise<boolean> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return false;
+  const { data: me } = await supabase.from("users").select("role, is_active").eq("auth_id", user.id).single();
+  return me?.role === "admin" && me.is_active === true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1578,7 +1601,8 @@ function buildDigestHtml(
   revenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   yesterdayRevenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   openQueries: DigestQueries,
-  approvals: WaitingItem[]
+  approvals: WaitingItem[],
+  taskSpend: TaskSpendSummary | null
 ): string {
   const revenueToday = today.collections + today.bookingRevenue;
   const revenueYesterday = yesterday.collections + yesterday.bookingRevenue;
@@ -1960,6 +1984,8 @@ function buildDigestHtml(
 
     <!-- Waiting for approval -->
     ${approvalsHtml}
+
+    ${taskSpendDigestHtml(taskSpend)}
 
     <!-- Open Queries -->
     ${queriesHtml}

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { loadDepositCollection } from "@/lib/deposit-instalment-server";
 import { partialDepositWarning } from "@/lib/deposit-activation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -19,7 +20,6 @@ import {
   canAcceptProrataShortfall,
   prorataShortfallWarning,
 } from "@/lib/prorata-shortfall";
-import { setUserActive } from "@/lib/cosec";
 import { createUnifiVoucher, revokeUnifiVoucher, calcVoucherMinutes, siteConfigFromLocation, siteConfigForStoredVoucher, buildVoucherNote, isUnifiLocation } from "@/lib/unifi";
 import { buildContractDepositSnapshot } from "@/lib/proposal-deposit-claim";
 import { resolveContractCommitment } from "@/lib/contract-commitment";
@@ -1050,16 +1050,17 @@ export async function PATCH(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const dev = au.device as any;
           if (!dev) return;
-          try {
-            await setUserActive(
-              { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-              au.cosec_user_id,
-              false
-            );
-          } catch { /* non-fatal — device may be offline */ }
           await admin.from("cosec_access_users")
             .update({ enrollment_status: "blocked", blocked_at: now, updated_at: now })
             .eq("id", au.id);
+          // If the door is offline this stays queued and the events cron applies it later.
+          await applyDoorChange(admin, {
+            rowId: au.id,
+            device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
+            cosecUserId: au.cosec_user_id,
+            active: false,
+            queueRejected: true,
+          });
         }));
       } catch (err) {
         console.error("[contract-terminate] COSEC member block failed:", err);

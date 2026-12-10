@@ -494,6 +494,7 @@ export default function EmployeesPage() {
     setActionLoading(prev => ({ ...prev, [emp.id + "_block"]: "loading" }));
     try {
       let blocked = 0;
+      let waiting = 0;
       for (const enrollment of emp.enrollments) {
         if (enrollment.enrollment_status === "blocked") continue;
         const { data: au } = await supabase
@@ -508,10 +509,11 @@ export default function EmployeesPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ access_user_id: au.id }),
         });
-        if (res.ok) blocked++;
+        if (res.ok) { blocked++; if ((await res.json()).queued) waiting++; }
       }
       await supabase.from("employees").update({ is_active: false }).eq("id", emp.id);
       toast.success(`${emp.full_name} blocked on ${blocked} device(s) and deactivated`);
+      if (waiting) toast.warning(`${waiting} door(s) are offline. The block will reach them when they are back.`);
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Error");
@@ -524,6 +526,7 @@ export default function EmployeesPage() {
     setActionLoading(prev => ({ ...prev, [emp.id + "_restore"]: "loading" }));
     try {
       let restored = 0;
+      let waiting = 0;
       for (const enrollment of emp.enrollments) {
         if (enrollment.enrollment_status !== "blocked") continue;
         const { data: au } = await supabase
@@ -538,10 +541,11 @@ export default function EmployeesPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ access_user_id: au.id }),
         });
-        if (res.ok) restored++;
+        if (res.ok) { restored++; if ((await res.json()).queued) waiting++; }
       }
       await supabase.from("employees").update({ is_active: true }).eq("id", emp.id);
       toast.success(`${emp.full_name} restored on ${restored} device(s)`);
+      if (waiting) toast.warning(`${waiting} door(s) are offline. Access returns when they are back.`);
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Error");

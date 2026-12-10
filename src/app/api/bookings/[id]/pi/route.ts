@@ -48,6 +48,10 @@ async function loadPi(id: string): Promise<Loaded> {
     .single();
   if (!booking) return { ok: false, response: NextResponse.json({ error: "Booking not found" }, { status: 404 }) };
 
+  if (booking.booking_aggregator_id) {
+    return { ok: false, response: NextResponse.json({ error: "This booking is billed to a booking aggregator. Send its proforma from the booking page." }, { status: 400 }) };
+  }
+
   if (PI_BLOCKED_STATUSES.includes(booking.status) || PI_BLOCKED_PAYMENT_STATUSES.includes(booking.payment_status)) {
     return { ok: false, response: NextResponse.json({ error: "This booking has nothing left to pay, so there is no PI to send." }, { status: 400 }) };
   }

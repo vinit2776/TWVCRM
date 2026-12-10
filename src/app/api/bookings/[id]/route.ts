@@ -1,3 +1,4 @@
+import { canOverrideAggregator, AGGREGATOR_PRICE_MESSAGE } from "@/lib/aggregator-booking";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
@@ -15,7 +16,7 @@ import { getCachedSettings } from "@/lib/app-settings-cache";
 
 export const maxDuration = 30;
 
-const BOOKING_SELECT = "*, space:spaces!bookings_space_id_fkey(id, name, capacity, hourly_rate, location_id, workspace_type, cosec_device_id), location:locations!bookings_location_id_fkey(id, name, code, address, city, state, wifi_voucher_mode), contract:contracts!bookings_contract_id_fkey(id, contract_number, lead_id), lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, id_proof_path), facilities:booking_facilities(*), pi_sender:users!bookings_pi_sent_by_fkey(full_name)";
+const BOOKING_SELECT = "*, space:spaces!bookings_space_id_fkey(id, name, capacity, hourly_rate, location_id, workspace_type, cosec_device_id), location:locations!bookings_location_id_fkey(id, name, code, address, city, state, wifi_voucher_mode), contract:contracts!bookings_contract_id_fkey(id, contract_number, lead_id), lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, id_proof_path), facilities:booking_facilities(*), pi_sender:users!bookings_pi_sent_by_fkey(full_name), booking_aggregator:booking_aggregators!bookings_booking_aggregator_id_fkey(id, name, billing_email)";
 
 /** Actual duration in hours between two real timestamps, to the minute
  *  (two decimals — the quantity column is DECIMAL(10,2)). Billed exactly:
@@ -498,6 +499,10 @@ export async function PATCH(
     // add-on charges already attached. The previous version dropped
     // add-ons from total_amount_with_gst on a rate edit; this preserves
     // them so the Collect Payment dialog and receipts stay correct.
+    if (booking.booking_aggregator_id && newTotal < Number(booking.total_amount) && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
+
     const totals = await computeBookingTotalsWithAddons(
       supabase, id, newTotal, Number(booking.gst_rate ?? 0)
     );
@@ -546,6 +551,9 @@ export async function PATCH(
     const [reh, rem] = new_end_time.split(":").map(Number);
     const newDuration = (reh * 60 + rem - rsh * 60 - rsm) / 60;
     const newTotal = Number(booking.hourly_rate) * newDuration;
+    if (booking.booking_aggregator_id && newTotal < Number(booking.total_amount) && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
 
     // Keep GST in sync with the recalculated subtotal AND include any
     // existing add-ons in the grand total (same addon-aware helper as
@@ -588,6 +596,13 @@ export async function PATCH(
   if (body.action === "extend") {
     if (booking.status !== "checked_in") {
       return NextResponse.json({ error: "Can only extend checked-in bookings" }, { status: 400 });
+    }
+    // Extending would raise the room charge, which the aggregator pays.
+    if (booking.booking_aggregator_id) {
+      return NextResponse.json(
+        { error: "Add extended time as an extra instead: the attendee pays for it, not the booking aggregator." },
+        { status: 400 },
+      );
     }
     const { new_end_time } = body;
     if (!new_end_time) {
@@ -727,7 +742,8 @@ export async function PATCH(
         // may not look at the bank for hours. That is a provisional check-in:
         // it is logged, and the GST invoice still waits for verification
         // because only a verified payment marks the booking paid.
-        if (booking.customer_type === "walk_in") {
+        // Aggregator bookings are billed after the event, so nothing is due here.
+        if (booking.customer_type === "walk_in" && !booking.booking_aggregator_id) {
           const { data: bookingPayments } = await supabase
             .from("booking_payments")
             .select("amount, status, payment_mode, payment_reference, screenshot_path")

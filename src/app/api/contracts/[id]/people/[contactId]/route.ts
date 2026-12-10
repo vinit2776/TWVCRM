@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -7,7 +8,6 @@ import { isContractOperational } from "@/lib/constants";
 import { giveAccess } from "@/lib/contract-people";
 import { provisionMemberDoor } from "@/lib/contract-member-door";
 import { revokeUnifiIssuances } from "@/lib/contract-lifecycle";
-import { setUserActive } from "@/lib/cosec";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -196,12 +196,10 @@ export async function POST(
         (accessUsers ?? []).map(async (au) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any -- joined relation typed as array by the client
           const dev = au.device as any;
-          if (dev) {
-            try {
-              await setUserActive({ ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, au.cosec_user_id, false);
-            } catch { /* device offline: the DB row is still blocked below */ }
-          }
           await admin.from("cosec_access_users").update({ enrollment_status: "blocked", blocked_at: now, updated_at: now }).eq("id", au.id);
+          if (dev) {
+            await applyDoorChange(admin, { rowId: au.id, device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, cosecUserId: au.cosec_user_id, active: false, queueRejected: true });
+          }
         })
       );
     } catch (err) {
