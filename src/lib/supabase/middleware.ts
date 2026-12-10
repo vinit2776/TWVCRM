@@ -1,5 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
-import { hasStaffAccess } from "@/lib/account-access";
+import { hasStaffAccess, INACTIVE_REASON } from "@/lib/account-access";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
@@ -95,6 +95,7 @@ export async function updateSession(request: NextRequest) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";
       url.search = "";
+      url.searchParams.set("reason", INACTIVE_REASON);
       const res = NextResponse.redirect(url);
       supabaseResponse.cookies.getAll().forEach((c) => res.cookies.set(c));
       return res;
