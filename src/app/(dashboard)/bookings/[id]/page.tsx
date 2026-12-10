@@ -917,9 +917,13 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               <Badge variant="secondary" className={BOOKING_STATUS_COLORS[booking.status]}>
                 {BOOKING_STATUS_LABELS[booking.status]}
               </Badge>
-              <Badge variant="outline" className={BOOKING_CUSTOMER_TYPE_COLORS[booking.customer_type]}>
-                {BOOKING_CUSTOMER_TYPE_LABELS[booking.customer_type]}
-              </Badge>
+              {aggregatorData ? (
+                <Badge variant="outline" className="bg-orange-100 text-orange-800">Aggregator · {aggregatorData.aggregatorName}</Badge>
+              ) : (
+                <Badge variant="outline" className={BOOKING_CUSTOMER_TYPE_COLORS[booking.customer_type]}>
+                  {BOOKING_CUSTOMER_TYPE_LABELS[booking.customer_type]}
+                </Badge>
+              )}
               {needsCloseOut && (
                 <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-200">
                   Needs closing · {closeOut.allowed ? closeOut.daysLate : 0}d past
@@ -1209,7 +1213,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           the conversation immediately ("regular customer · 12 visits ·
           ₹X lifetime · clean payment record" vs "first-timer"). Used to
           live further down the page where it was easy to miss. */}
-      {(booking.booker_phone || booking.lead?.phone || booking.guest_phone) && (
+      {/* The booker phone on an aggregator booking is the aggregator's, so this history would be everyone's. */}
+      {!aggregatorData && (booking.booker_phone || booking.lead?.phone || booking.guest_phone) && (
         <CustomerHistoryCard
           phone={booking.booker_phone || booking.lead?.phone || booking.guest_phone || ""}
           leadId={booking.lead?.id}

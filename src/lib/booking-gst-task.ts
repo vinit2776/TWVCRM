@@ -137,7 +137,8 @@ async function createAggregatorGstTasks(
     const sequence = nextSequence++;
     const { data: created, error } = await adminClient
       .from("booking_gst_tasks")
-      .insert({ booking_id: booking.id, kind: sequence === 1 ? "main" : "supplement", sequence, payer, amount_with_gst: plan.amount })
+      // The aggregator's first invoice is the main one; the attendee's are always extras.
+      .insert({ booking_id: booking.id, kind: payer === "aggregator" && own.length === 0 ? "main" : "supplement", sequence, payer, amount_with_gst: plan.amount })
       .select("id")
       .single();
     if (error && error.code !== "23505") {

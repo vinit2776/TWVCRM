@@ -1,3 +1,4 @@
+import { payerShares } from "@/lib/aggregator-booking";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
@@ -43,10 +44,19 @@ export async function GET(
     voucherCode = v.voucher_code;
   }
 
+  // On an aggregator booking the receipt is the attendee's: their extras and their payments.
+  let receiptBooking = booking;
+  let receiptPayments = payments || [];
+  if (booking.booking_aggregator_id) {
+    const { data: addons } = await supabase.from("booking_addons").select("total_with_gst").eq("booking_id", id);
+    receiptBooking = { ...booking, total_amount: payerShares(booking, addons || []).customer };
+    receiptPayments = receiptPayments.filter((p) => (p.payer ?? "customer") === "customer");
+  }
+
   return NextResponse.json({
     data: {
-      booking,
-      payments: payments || [],
+      booking: receiptBooking,
+      payments: receiptPayments,
       voucher_code: voucherCode,
       company: {
         name: "SREE DESIGN INFRASTRUCTURE PVT LTD",
