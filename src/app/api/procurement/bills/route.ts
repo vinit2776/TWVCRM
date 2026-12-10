@@ -243,6 +243,14 @@ export async function POST(request: NextRequest) {
     if (spendPr.status !== "approved" || spendPr.spend_po_required !== false || spendPr.spend_paid_on) {
       return NextResponse.json({ error: "Only an approved task spend with no purchase order can take a bill directly" }, { status: 400 });
     }
+    // Not both a bill and a petty cash expense for the same money (errors before migration 00807: none exist then).
+    const { data: pettyLinked } = await createAdminClient()
+      .from("petty_cash_entries")
+      .select("id, status, withdrawn_at")
+      .eq("task_spend_pr_id", parsed.data.task_spend_pr_id);
+    if ((pettyLinked ?? []).some((e) => e.status !== "rejected" && !e.withdrawn_at)) {
+      return NextResponse.json({ error: "This spend is already being paid from petty cash. Withdraw or reject that expense first" }, { status: 400 });
+    }
   }
 
   // ── PO validation ──────────────────────────────────────────────────────────

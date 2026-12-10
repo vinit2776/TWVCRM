@@ -10,6 +10,8 @@ import {
   decisionBlockReason,
   eligibleApprovers,
   isSpendSchemaMissing,
+  livePettyEntries,
+  pettyRemaining,
   spendState,
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
@@ -75,6 +77,20 @@ export async function GET(_request: NextRequest, { params }: Params) {
         can_confirm: row.status === "submitted" && !!row.spend_paid_on && row.spend_verbal_approver_id === dbUser.id,
         can_repay:
           row.status === "approved" && row.spend_paid_by === "staff" && !row.spend_repaid_on &&
+          ["admin", "accounts"].includes(dbUser.role) && row.spend_paid_staff_id !== dbUser.id,
+        can_claim:
+          canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
+          (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0 && livePettyEntries(row.petty).length === 0,
+        can_pay_petty:
+          canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
+          (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0 &&
+          pettyRemaining(Number(row.total_estimated_amount), row.petty) > 0,
+        petty_remaining: pettyRemaining(Number(row.total_estimated_amount), row.petty),
+        can_withdraw_claim:
+          row.spend_claim_amount != null && !row.spend_repaid_on &&
+          (row.spend_paid_staff_id === dbUser.id || dbUser.role === "admin"),
+        can_return_claim:
+          row.spend_claim_amount != null && !row.spend_repaid_on &&
           ["admin", "accounts"].includes(dbUser.role) && row.spend_paid_staff_id !== dbUser.id,
         state: spendState({ ...row, requester_name: nameOf(row.requested_by) }, { people, threshold, viewerId: dbUser.id }),
         decision_block: decisionBlockReason(dbUser, row, threshold),

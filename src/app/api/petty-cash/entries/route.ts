@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
+import { createAdminClient } from "@/lib/supabase/server";
+import { pettySpendBlockReason } from "@/lib/task-spend-server";
+import { spendContext } from "@/lib/task-spend-access";
 
 const createEntrySchema = z.object({
   date: z.string().min(1, "Date is required"),
@@ -10,6 +13,8 @@ const createEntrySchema = z.object({
   description: z.string().min(1, "Description is required"),
   receipt_url: z.string().optional(),
   po_id: z.string().uuid().optional(),
+  // Pays an approved task spend that has no PO.
+  task_spend_pr_id: z.string().uuid().optional(),
 });
 
 function generateEntryNumber(count: number): string {
@@ -131,6 +136,16 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // An expense for a task spend: it must fit what was approved, and the person must be working on the task.
+  if (parsed.data.task_spend_pr_id) {
+    const block = await pettySpendBlockReason(createAdminClient(), parsed.data.task_spend_pr_id, parsed.data.amount);
+    if (block.reason) return NextResponse.json({ error: block.reason }, { status: 422 });
+    const ctx = await spendContext(block.issueId!);
+    if ("error" in ctx || !ctx.canRaise) {
+      return NextResponse.json({ error: "Only people working on this task can pay for it from petty cash" }, { status: 403 });
+    }
+  }
+
   // Tag the expense with the submitter's location when they have exactly one primary
   // location (analytics by centre). Ambiguous people stay untagged rather than guessed.
   const { data: primaryLocs } = await supabase
@@ -154,6 +169,7 @@ export async function POST(request: NextRequest) {
       description: parsed.data.description,
       receipt_url: parsed.data.receipt_url || null,
       po_id: parsed.data.po_id || null,
+      ...(parsed.data.task_spend_pr_id ? { task_spend_pr_id: parsed.data.task_spend_pr_id } : {}),
       location_id: locationId,
       status: "pending_manager",
       submitted_by: dbUser.id,
