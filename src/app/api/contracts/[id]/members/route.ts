@@ -33,7 +33,7 @@ export async function GET(
 
   const { data: accessUsers } = await admin
     .from("cosec_access_users")
-    .select("entity_id, device_id, enrollment_status, access_pin, nfc_card_number, provisioned_at, biometric_enrolled_at, card_enrolled_at, blocked_at, cosec_user_id, device:cosec_devices(label, location_id)")
+    .select("id, entity_id, device_id, enrollment_status, access_pin, nfc_card_number, provisioned_at, biometric_enrolled_at, card_enrolled_at, blocked_at, cosec_user_id, device:cosec_devices(label, location_id)")
     .eq("user_type", "member")
     .in("entity_id", (members ?? []).map(m => m.id));
 

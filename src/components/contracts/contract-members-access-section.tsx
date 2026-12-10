@@ -36,10 +36,13 @@ import {
 import { formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
+import { blockableDoors, blockMemberDoors } from "@/lib/member-door-block";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
 interface DeviceAccess {
+  /** cosec_access_users row id — what the block route takes */
+  id: string;
   device_id: string;
   enrollment_status: string;
   access_pin: string | null;
@@ -684,15 +687,15 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   async function handleBlock(member: Member) {
     setActionLoading(a => ({ ...a, [`block_${member.id}`]: true }));
     try {
-      const firstAccess = member.access[0];
-      if (!firstAccess) { toast.error("No device access to block"); return; }
-      const res = await fetch("/api/cosec/block-user", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ access_user_id: firstAccess.device_id }),
-      });
-      if (res.ok) { toast.success("Access blocked"); await load(); }
-      else toast.error("Failed to block");
+      if (blockableDoors(member.access).length === 0) { toast.error("No device access to block"); return; }
+      const { blocked, queued, failed } = await blockMemberDoors(member.access);
+      if (failed.length > 0) {
+        const doors = failed.map(f => `${f.label} (${f.error})`).join(", ");
+        toast.error(`Could not block ${doors}. Press Block again to retry.`);
+      }
+      if (queued.length > 0) toast.warning(queued[0]);
+      else if (failed.length === 0) toast.success("Access blocked");
+      if (blocked > 0) await load();
     } finally {
       setActionLoading(a => ({ ...a, [`block_${member.id}`]: false }));
     }
@@ -784,6 +787,11 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
             const isBlockLoading  = actionLoading[`block_${member.id}`];
             const isRemoveLoading = actionLoading[`remove_${member.id}`];
             const isBlocked       = status === "blocked";
+            // A block that only reached some doors reads "blocked" overall, so
+            // the button stays while any door is still open.
+            const canBlock        = isBlocked
+              ? blockableDoors(member.access).length > 0
+              : !["provisioned", "pending", "not_issued"].includes(status);
             const wizardGroup     = wizardGroupMap.get(member.id);
 
             return (
@@ -891,7 +899,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                         Issue PIN
                       </Button>
                     )}
-                    {!isBlocked && status !== "provisioned" && status !== "pending" && status !== "not_issued" && (
+                    {canBlock && (
                       <Button
                         size="sm" variant="ghost" className="text-xs h-7 text-red-600 hover:text-red-700"
                         onClick={() => handleBlock(member)}
