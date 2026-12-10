@@ -5,6 +5,10 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  UNPAID_EXTRAS_REASONS, UNPAID_NOTE_MIN, WAIVE_REASON_MIN, type ExtraDues,
+} from "@/lib/aggregator-booking";
 import { formatCurrency } from "@/lib/utils";
 
 export interface AggregatorPanelData {
@@ -16,6 +20,10 @@ export interface AggregatorPanelData {
   roomShare: number;
   /** Extras still to collect from the attendee. */
   extrasDue: number;
+  /** Every extra on the booking, collected or not. */
+  extras: { description: string; total: number }[];
+  /** Why they were left unpaid, and any waive off. */
+  dues: ExtraDues | null;
 }
 
 export async function sendAggregatorProforma(bookingId: string): Promise<boolean> {
@@ -97,38 +105,97 @@ export function AggregatorBookingPanel({
           <Button size="sm" variant="outline" className="bg-white" onClick={onCollectExtras}>Collect</Button>
         </div>
       )}
+      {status === "checked_out" && data.extrasDue > 0 && (
+        <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+          <b>{formatCurrency(data.extrasDue)} pending since checkout.</b>
+          {data.dues?.unpaid_reason ? ` ${data.dues.unpaid_reason}` : ""}
+          <div className="text-xs">
+            Stays under Payment pending until collected or waived off.
+            {data.dues?.waive_requested_reason ? ` Waive off asked: ${data.dues.waive_requested_reason}` : ""}
+          </div>
+        </div>
+      )}
+      {Number(data.dues?.waived_amount) > 0 && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <b>{formatCurrency(Number(data.dues?.waived_amount))} waived off.</b> {data.dues?.waived_reason}
+        </div>
+      )}
     </div>
   );
 }
 
-/** Check Out on an aggregator booking: confirm who is billed, and send now or later. */
+export interface UnpaidChoice { reason: string; note: string }
+
+/**
+ * Check Out on an aggregator booking. Late time and extras are settled here:
+ * collecting is the main step, and leaving unpaid takes a reason.
+ */
 export function AggregatorCheckoutDialog({
   open,
   onOpenChange,
   data,
   complimentary,
+  lateMinutes,
+  onLateCharge,
+  onNoLateCharge,
   onCollectExtras,
+  onAddCharges,
   onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   data: AggregatorPanelData;
   complimentary: boolean;
+  /** Time past the booked end still to be decided on; 0 when there is nothing to decide. */
+  lateMinutes: number;
+  onLateCharge: () => void;
+  onNoLateCharge: () => void;
   onCollectExtras: () => void;
-  onConfirm: (send: boolean) => void;
+  /** Absent when charges can't be added to this booking now. */
+  onAddCharges?: () => void;
+  onConfirm: (send: boolean, unpaid?: UnpaidChoice) => void;
 }) {
   const [send, setSend] = useState(true);
-  useEffect(() => { if (open) setSend(true); }, [open]);
+  const [leaving, setLeaving] = useState(false);
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [asked, setAsked] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setSend(true); setLeaving(false); setReason(""); setNote(""); setAsked(false); setError("");
+  }, [open]);
+
+  const due = complimentary ? 0 : data.extrasDue;
+  const late = lateMinutes > 0;
+  const lateText = lateMinutes >= 60 ? `${Math.floor(lateMinutes / 60)}h ${lateMinutes % 60}m` : `${lateMinutes} min`;
+
+  const lateFirst = () => {
+    if (late) setError("Add the late-time charge or choose No late charge first.");
+    return late;
+  };
+  const finish = (unpaid?: UnpaidChoice) => {
+    onOpenChange(false);
+    onConfirm(send && !complimentary, unpaid);
+  };
+  const leaveUnpaid = () => {
+    if (lateFirst()) return;
+    if (!reason) return setError("Choose why it is not collected.");
+    if (note.trim().length < UNPAID_NOTE_MIN) return setError(`Say what happened, in at least ${UNPAID_NOTE_MIN} characters.`);
+    if (!asked) return setError("Tick the box to confirm you asked for the money.");
+    finish({ reason, note: note.trim() });
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>Check out {data.attendeeName}</DialogTitle></DialogHeader>
         {!complimentary && (
           <>
             <div className="rounded-md border border-orange-300 bg-orange-50 p-3 text-sm text-orange-900">
               <b>Bill to {data.aggregatorName}: {formatCurrency(data.roomShare)}</b>
-              <div className="text-xs">Booked amount only</div>
+              <div className="text-xs">Room only. Extras are never billed to them.</div>
             </div>
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} />
@@ -136,18 +203,140 @@ export function AggregatorCheckoutDialog({
             </label>
           </>
         )}
-        {data.extrasDue > 0 && (
-          <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 space-y-2">
-            <div><b>Collect from {data.attendeeName}: {formatCurrency(data.extrasDue)}</b><div className="text-xs">Extras. The aggregator does not see this.</div></div>
-            <Button size="sm" variant="outline" className="bg-white" onClick={() => { onOpenChange(false); onCollectExtras(); }}>
-              Collect now
-            </Button>
+        {late && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
+            <b>Stayed {lateText} past the booked time</b>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => { onOpenChange(false); onLateCharge(); }}>
+                Add late-time charge
+              </Button>
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => { setError(""); onNoLateCharge(); }}>
+                No late charge
+              </Button>
+            </div>
           </div>
         )}
+        <div className="rounded-md border p-3 text-sm space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <b>Any extra charges?</b>
+            {onAddCharges && (
+              <Button size="sm" variant="outline" onClick={() => { onOpenChange(false); onAddCharges(); }}>Add charges</Button>
+            )}
+          </div>
+          {data.extras.length === 0 && <div className="text-xs text-muted-foreground">None added</div>}
+          {data.extras.length > 0 && (
+            <ul className="space-y-0.5 text-xs">
+              {data.extras.map((e, i) => (
+                <li key={i} className="flex justify-between gap-2"><span>{e.description}</span><span>{formatCurrency(e.total)}</span></li>
+              ))}
+            </ul>
+          )}
+        </div>
+        {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
+        {due <= 0 ? (
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button size="sm" onClick={() => { if (!lateFirst()) finish(); }}>
+              {send && !complimentary ? "Check out and send" : "Check out"}
+            </Button>
+          </div>
+        ) : !leaving ? (
+          <div className="space-y-2">
+            <Button className="w-full" onClick={() => { if (!lateFirst()) { onOpenChange(false); onCollectExtras(); } }}>
+              Collect {formatCurrency(due)}
+            </Button>
+            <div className="flex justify-between">
+              <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button variant="link" size="sm" className="text-muted-foreground" onClick={() => { if (!lateFirst()) setLeaving(true); }}>
+                Leaving without paying?
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 space-y-2">
+            <div><b>{formatCurrency(due)} will stay pending</b><div className="text-xs">The booking is checked out without this money.</div></div>
+            <select
+              className="w-full rounded-md border bg-white p-2 text-sm text-foreground"
+              aria-label="Why is it not collected?"
+              value={reason}
+              onChange={(e) => { setReason(e.target.value); setError(""); }}
+            >
+              <option value="">Why is it not collected?</option>
+              {UNPAID_EXTRAS_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </select>
+            <Textarea
+              className="bg-white text-foreground"
+              rows={2}
+              value={note}
+              onChange={(e) => { setNote(e.target.value); setError(""); }}
+              placeholder={`What happened (at least ${UNPAID_NOTE_MIN} characters)`}
+            />
+            <label className="flex items-start gap-2 text-xs">
+              <input type="checkbox" className="mt-0.5" checked={asked} onChange={(e) => { setAsked(e.target.checked); setError(""); }} />
+              I asked {data.attendeeName} to pay and could not collect it
+            </label>
+            <div className="flex flex-wrap justify-between gap-2">
+              <Button size="sm" onClick={() => { setLeaving(false); setError(""); }}>Go back and collect</Button>
+              <Button size="sm" variant="outline" className="bg-white" onClick={leaveUnpaid}>
+                Check out with {formatCurrency(due)} unpaid
+              </Button>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Admins and managers waive off; anyone else asks them to. */
+export function WaiveExtrasDialog({
+  open, onOpenChange, bookingId, due, canWaive, requested, onDone,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  bookingId: string;
+  due: number;
+  canWaive: boolean;
+  requested: string | null;
+  onDone: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { if (open) { setReason(requested ?? ""); setError(""); } }, [open, requested]);
+
+  const submit = async () => {
+    if (reason.trim().length < WAIVE_REASON_MIN) return setError(`Give a reason of at least ${WAIVE_REASON_MIN} characters.`);
+    setSaving(true);
+    const res = await fetch(`/api/bookings/${bookingId}/extras-waiver`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason.trim() }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setSaving(false);
+    if (!res.ok) return setError(json.error || "That did not save. Try again.");
+    toast.success(json.data?.waived ? "Waived off" : "Sent to an admin or manager");
+    onOpenChange(false);
+    onDone();
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{canWaive ? "Waive off" : "Ask to waive off"} {formatCurrency(due)}</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          {canWaive ? "This money will not be collected. Your name and reason are kept." : "It stays pending until an admin or manager approves."}
+        </p>
+        <Textarea rows={2} value={reason} onChange={(e) => { setReason(e.target.value); setError(""); }} placeholder="Reason" />
+        {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button size="sm" onClick={() => { onOpenChange(false); onConfirm(send && !complimentary); }}>
-            {send && !complimentary ? "Check out and send" : "Check out"}
+          <Button size="sm" onClick={submit} disabled={saving}>
+            {saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+            {canWaive ? "Waive off" : "Send request"}
           </Button>
         </div>
       </DialogContent>

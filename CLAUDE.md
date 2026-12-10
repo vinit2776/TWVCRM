@@ -267,6 +267,10 @@ Lets the final vendor invoice drift from the PO value without a hard block (migr
 
 An extra found after checkout (overtime, damage, missed F&B) is added as a booking add-on (`added_after_checkout`; contract holders keep the monthly-invoice route). It reopens a **paid** booking with money collected to `pending` for the difference (compare-and-set; waived/complimentary/prepaid bookings keep their status), the old spent payment link is cleared, and the PI statement follows. A booking can have several `booking_gst_tasks` (`kind` main/supplement, `sequence`, own `amount_with_gst`): an unissued task is refreshed to include the extra and **held** (shown as in-flight) until the booking is paid; once accounts issued the invoice, a supplement task is created for the difference. Add-ons are claimed (`gst_task_id`) when an invoice is uploaded; a claimed extra can't be removed. Rules: `src/lib/booking-extras.ts`, `booking-gst-task.ts`. Removing a paid extra leaves the money in place and returns an `overpaid` warning (refund is manual).
 
+### Extras on booking aggregator bookings
+
+The aggregator is billed the room only; the attendee pays extras. Checking out with extras unpaid needs a reason (`unpaid_extras: { reason, note }`, else 409) on single checkout; bulk checkout and Close out refuse. What was left unpaid, and any waive off, is in `booking_extra_dues` (`00816`, server-write only). **Admin and manager waive off**; others only ask. An unpaid booking stays under **Payment pending** on the bookings list until paid or waived off. Money waived off is never invoiced. Rules: `src/lib/aggregator-booking.ts`.
+
 ### Usage Invoices (contract/month grouped)
 
 Usage is never auto-generated — only rent is. Engine: `src/lib/usage-billing.ts`; API under `/api/usage-billing/` (`unbilled`, `prepare`, `send`, `cancel`; admin/manager/accounts).

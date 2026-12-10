@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  aggregatorForPhone, aggregatorPiDueDate, asBuyer, attendeeExtrasDue, paidByPayer, payerShares, shareSettled,
+  aggregatorForPhone, aggregatorPiDueDate, asBuyer, attendeeExtrasDue, paidByPayer, payerShares, shareSettled, minutesPastEnd, parseUnpaidExtras,
 } from "@/lib/aggregator-booking";
 import { createBookingSchema } from "@/lib/validations";
 
@@ -14,6 +14,16 @@ describe("payerShares", () => {
   });
   it("gives the aggregator the whole total without extras", () => {
     expect(payerShares({ total_amount: 1200, total_amount_with_gst: 1416 }, [])).toEqual({ aggregator: 1416, customer: 0 });
+  });
+});
+
+describe("extras never change the room bill", () => {
+  // Room 500 + GST 90; the stored total is rounded across room and extras.
+  const room = { total_amount: 500, gst_amount: 90 };
+  it.each([11.8, 23.6, 318.6, 11.5])("keeps the room at 590 with %s of extras", (extra) => {
+    const total = Math.round(590 + extra);
+    expect(payerShares({ ...room, total_amount_with_gst: total }, [{ total_with_gst: extra }]))
+      .toEqual({ aggregator: 590, customer: extra });
   });
 });
 
@@ -91,5 +101,23 @@ describe("booking an aggregator guest", () => {
   });
   it.each([["guest_name"], ["guest_phone"], ["aggregator_booking_id"]])("requires %s", (field) => {
     expect(createBookingSchema.safeParse({ ...base, [field]: "" }).success).toBe(false);
+  });
+});
+
+describe("extras at checkout", () => {
+  it("takes waived money off what is owed", () => {
+    expect(attendeeExtrasDue(booking, addons, [], 100)).toBe(136);
+    expect(attendeeExtrasDue(booking, addons, [], 236)).toBe(0);
+  });
+  it("needs a known reason and a real note to leave unpaid", () => {
+    expect(parseUnpaidExtras({ reason: "left", note: "Ran for the train" })).toEqual({ reason: "Attendee left before paying", note: "Ran for the train" });
+    expect(parseUnpaidExtras({ reason: "left", note: "short" })).toBeNull();
+    expect(parseUnpaidExtras({ reason: "nope", note: "Ran for the train" })).toBeNull();
+    expect(parseUnpaidExtras(undefined)).toBeNull();
+  });
+  it("measures late time on the IST clock, across midnight", () => {
+    expect(minutesPastEnd("2026-12-10", "14:00:00", new Date("2026-12-10T10:30:00Z"))).toBe(120);
+    expect(minutesPastEnd("2026-12-10", "14:00", new Date("2026-12-11T08:30:00Z"))).toBe(1440);
+    expect(minutesPastEnd("2026-12-10", "14:00", new Date("2026-12-10T08:00:00Z"))).toBe(-30);
   });
 });

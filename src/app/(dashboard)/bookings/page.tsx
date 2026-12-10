@@ -37,6 +37,7 @@ import dynamic from "next/dynamic";
 import { CustomerSegments } from "@/components/bookings/customer-segments";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import type { PendingExtras } from "@/app/api/bookings/pending-extras/route";
 
 // Recharts is ~200 KB gzipped. Lazy-load the two chart-heavy components so the
 // Analytics tab only pulls them in when the user actually opens it.
@@ -150,12 +151,14 @@ interface BookingTableProps {
   selectedIds: Set<string>;
   onToggleSelect: (id: string) => void;
   onSelectAll: (ids: string[]) => void;
+  /** Extras still owed, by booking id: highlights the row. */
+  pendingDue: Map<string, number>;
 }
 
 function BookingTable({
   bookings, title, icon, search, setSearch, searchPlaceholder,
   onStatusAction, onResendEmail, router, emptyMessage, blinkUncheckedIn,
-  selectedIds, onToggleSelect, onSelectAll,
+  selectedIds, onToggleSelect, onSelectAll, pendingDue,
 }: BookingTableProps) {
   // Filter by phone / name search
   const filtered = bookings.filter(b => {
@@ -266,7 +269,7 @@ function BookingTable({
                     key={b.id}
                     className={`border-b hover:bg-muted/30 transition-colors cursor-pointer ${
                       shouldBlink ? "animate-pulse bg-amber-50" : ""
-                    } ${selectedIds.has(b.id) ? "bg-blue-50/50" : ""}`}
+                    } ${selectedIds.has(b.id) ? "bg-blue-50/50" : ""} ${pendingDue.has(b.id) ? "bg-red-50" : ""}`}
                     onClick={() => {
                       pushTrailEntry({ href: `/bookings/${b.id}`, label: b.booking_number });
                       router.push(`/bookings/${b.id}`);
@@ -328,6 +331,11 @@ function BookingTable({
                       <Badge variant="secondary" className={`text-[10px] ${BOOKING_PAYMENT_STATUS_COLORS[b.payment_status]}`}>
                         {BOOKING_PAYMENT_STATUS_LABELS[b.payment_status]}
                       </Badge>
+                      {pendingDue.has(b.id) && (
+                        <Badge variant="secondary" className="ml-1 text-[10px] bg-red-100 text-red-800">
+                          {formatCurrency(pendingDue.get(b.id)!)} pending
+                        </Badge>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-1">
@@ -430,6 +438,10 @@ export default function BookingsPage() {
   const [allLoading, setAllLoading] = useState(false);
   const [showAllBookings, setShowAllBookings] = useState(false);
 
+  // Aggregator bookings checked out with extras still owed, from any date.
+  const [pendingExtras, setPendingExtras] = useState<PendingExtras[]>([]);
+  const pendingDue = new Map(pendingExtras.map((p) => [p.id, p.due]));
+
   const today = new Date().toISOString().split("T")[0];
 
   const toggleSelect = (id: string) => {
@@ -453,6 +465,10 @@ export default function BookingsPage() {
     setLoading(true);
     const params = new URLSearchParams({ limit: "50", date_from: today });
     if (locationFilter) params.set("location_id", locationFilter);
+    fetch(`/api/bookings/pending-extras${locationFilter ? `?location_id=${locationFilter}` : ""}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setPendingExtras(j?.data || []))
+      .catch(() => {});
     try {
       const res = await fetch(`/api/bookings?${params}`);
       if (res.ok) {
@@ -662,6 +678,35 @@ export default function BookingsPage() {
 
           {loading ? <TableSkeleton rows={4} /> : (
             <div className="space-y-6">
+              {pendingExtras.length > 0 && (
+                <Card className="border-red-300">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base flex items-center gap-2 text-red-800">
+                      <AlertTriangle className="h-4 w-4" />Payment pending
+                      <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">{pendingExtras.length}</Badge>
+                    </CardTitle>
+                    <p className="text-xs text-muted-foreground">Extras not collected at checkout. Each stays here until it is paid or waived off.</p>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    {pendingExtras.map((p) => (
+                      <Link
+                        key={p.id}
+                        href={`/bookings/${p.id}`}
+                        className="flex items-center justify-between gap-3 border-t bg-red-50 px-4 py-2.5 text-xs hover:bg-red-100"
+                      >
+                        <span>
+                          <span className="font-mono">{p.booking_number}</span> · {p.guest_name || "Guest"} · {formatDate(p.booking_date)}
+                          <span className="block text-muted-foreground">
+                            {p.reason || "No reason recorded"}{p.waive_requested ? " · Waive off asked" : ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-medium text-red-800">{formatCurrency(p.due)} pending</span>
+                      </Link>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
+
               {/* Today — Upcoming / Active */}
               <BookingTable
                 bookings={todayUpcoming}
@@ -678,6 +723,7 @@ export default function BookingsPage() {
                 selectedIds={selectedIds}
                 onToggleSelect={toggleSelect}
                 onSelectAll={selectAll}
+                pendingDue={pendingDue}
               />
 
               {/* Today — Completed */}
@@ -695,6 +741,7 @@ export default function BookingsPage() {
                 selectedIds={selectedIds}
                 onToggleSelect={toggleSelect}
                 onSelectAll={selectAll}
+                pendingDue={pendingDue}
               />
 
               {/* Future Bookings */}
@@ -712,6 +759,7 @@ export default function BookingsPage() {
                 selectedIds={selectedIds}
                 onToggleSelect={toggleSelect}
                 onSelectAll={selectAll}
+                pendingDue={pendingDue}
               />
             </div>
           )}
@@ -794,7 +842,7 @@ export default function BookingsPage() {
                         return (
                           <tr
                             key={b.id}
-                            className="border-b hover:bg-muted/30 transition-colors cursor-pointer"
+                            className={`border-b hover:bg-muted/30 transition-colors cursor-pointer ${pendingDue.has(b.id) ? "bg-red-50" : ""}`}
                             onClick={() => {
                               pushTrailEntry({ href: `/bookings/${b.id}`, label: b.booking_number });
                               router.push(`/bookings/${b.id}`);
@@ -842,6 +890,11 @@ export default function BookingsPage() {
                                 <Badge variant="secondary" className={`text-[10px] ${BOOKING_STATUS_COLORS[b.status]}`}>
                                   {BOOKING_STATUS_LABELS[b.status]}
                                 </Badge>
+                                {pendingDue.has(b.id) && (
+                                  <Badge variant="secondary" className="text-[10px] bg-red-100 text-red-800">
+                                    {formatCurrency(pendingDue.get(b.id)!)} pending
+                                  </Badge>
+                                )}
                                 {b.status === "checked_out" && (
                                   Array.isArray(b.feedback) && b.feedback.length > 0
                                     ? <span title="Feedback submitted"><Star className="h-3 w-3 fill-green-500 text-green-500" /></span>

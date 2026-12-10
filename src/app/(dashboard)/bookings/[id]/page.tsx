@@ -49,9 +49,10 @@ import { BookingAddonsSection } from "@/components/bookings/booking-addons-secti
 import { BookingPaymentSummary } from "@/components/bookings/booking-payment-summary";
 import { BookingPiSentBanner } from "@/components/bookings/booking-pi-sent-banner";
 import {
-  AggregatorBookingPanel, AggregatorCheckoutDialog, sendAggregatorProforma, type AggregatorPanelData,
+  AggregatorBookingPanel,
+  WaiveExtrasDialog, AggregatorCheckoutDialog, sendAggregatorProforma, type AggregatorPanelData,
 } from "@/components/bookings/aggregator-booking-panel";
-import { attendeeExtrasDue, payerShares } from "@/lib/aggregator-booking";
+import { attendeeExtrasDue, canOverrideAggregator, minutesPastEnd, payerShares, type ExtraDues } from "@/lib/aggregator-booking";
 import { PaymentLinkStrip } from "@/components/bookings/payment-link-strip";
 import { BookingEmailDialog } from "@/components/bookings/booking-email-dialog";
 import { CorrectPaymentMethodDialog } from "@/components/bookings/correct-payment-method-dialog";
@@ -129,6 +130,11 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [resendPinOpen, setResendPinOpen] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [aggregatorCheckoutOpen, setAggregatorCheckoutOpen] = useState(false);
+  // Adding an extra from the checkout popup brings the popup back afterwards.
+  const resumeCheckoutRef = useRef(false);
+  const [extraDues, setExtraDues] = useState<ExtraDues | null>(null);
+  const [lateWaived, setLateWaived] = useState(false);
+  const [waiveOpen, setWaiveOpen] = useState(false);
   const [markCompDialogOpen, setMarkCompDialogOpen] = useState(false);
   const [logChargeOpen, setLogChargeOpen] = useState(false);
   const [waiverOpen, setWaiverOpen] = useState(false);
@@ -399,6 +405,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     return () => clearInterval(interval);
   }, [booking?.payment_status, booking?.razorpay_payment_link_id, id]); // `booking` removed — prevented interval from restarting on every poll
 
+  // Why extras are unpaid, and any waive off. Re-read whenever the booking is.
+  useEffect(() => {
+    if (!booking?.booking_aggregator_id) return;
+    fetch(`/api/bookings/${id}/extras-waiver`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setExtraDues(j?.data ?? null))
+      .catch(() => {});
+  }, [id, booking]);
+
   // Auto-open collect payment dialog if redirected from booking creation
   useEffect(() => {
     if (searchParams.get("collect_payment") === "true" && !loading && booking) {
@@ -406,12 +421,18 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     }
   }, [searchParams, loading, booking]);
 
-  const handleStatusAction = async (action: string, sendProforma = false) => {
-    const body: Record<string, string> = {};
+  const handleStatusAction = async (action: string, sendProforma = false, unpaid?: { reason: string; note: string }) => {
+    const body: Record<string, unknown> = {};
     if (action === "check_in") body.status = "checked_in";
     if (action === "check_out") body.status = "checked_out";
     if (action === "cancel") body.status = "cancelled";
     if (action === "no_show") body.status = "no_show";
+    if (action === "check_out" && booking?.booking_aggregator_id) {
+      // Late time was already settled in the checkout popup.
+      body.skip_overtime = true;
+      if (lateWaived) body.late_charge_waived = true;
+      if (unpaid) body.unpaid_extras = unpaid;
+    }
 
     setActionLoading(true);
     const res = await fetch(`/api/bookings/${id}`, {
@@ -477,19 +498,6 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                 duration: 15000,
               }
             );
-          } else if (booking?.booking_aggregator_id) {
-            // Overtime is the attendee's, so it goes on as an extra, never onto the room charge.
-            setAddonPrefill({
-              addon_type: "extended_time",
-              description: "Extended time",
-              quantity: ot.hours,
-              unit_price: Number(ot.hourly_rate),
-              unit_label: "hr",
-              gst_rate: Number(booking.gst_rate ?? 18),
-            });
-            setShowAddonsSection(true);
-            setAddonOpenSignal(Date.now());
-            toast.warning(`Attendee stayed ${ot.minutes} min over. Add it as an extra to collect from them.`, { duration: 15000 });
           } else {
             setPendingOvertimeCharge(ot);
             toast.warning(
@@ -518,6 +526,11 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     } else {
       const err = await res.json().catch(() => null);
       toast.error(err?.error || "Action failed");
+      // Something is still owed: show the popup with the current figures.
+      if (err?.unpaid_extras) {
+        await fetchBooking();
+        setAggregatorCheckoutOpen(true);
+      }
     }
     setActionLoading(false);
   };
@@ -882,7 +895,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     billingEmail: booking.booking_aggregator?.billing_email ?? "",
     attendeeName: booking.guest_name || "the attendee",
     roomShare: payerShares(booking, bookingAddons).aggregator,
-    extrasDue: attendeeExtrasDue(booking, bookingAddons, existingPayments),
+    extrasDue: attendeeExtrasDue(booking, bookingAddons, existingPayments, Number(extraDues?.waived_amount) || 0),
+    dues: extraDues,
+    extras: bookingAddons.map((a) => ({ description: a.description || "Extra charge", total: Number(a.total_with_gst) })),
   } : null;
   const isTerminalStatus = ["cancelled", "checked_out", "no_show", "closed"].includes(booking.status);
   const isPaid = booking.payment_status === "paid";
@@ -894,6 +909,33 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const openExtras = () => {
     setShowAddonsSection(true);
     setAddonOpenSignal(Date.now());
+  };
+  // The attendee pays for extras on their own, so a payment already taken does
+  // not stop another being added while they are still here.
+  const attendeeStillHere = !!aggregatorData && booking.status === "checked_in" && booking.payment_status !== "waived";
+  const canAddExtras = canEditPricing || extrasAfterCheckout || attendeeStillHere;
+  const pastEnd = aggregatorData && booking.status === "checked_in"
+    ? minutesPastEnd(booking.booking_date, booking.end_time) : 0;
+  const lateToDecide = pastEnd > 15 && !lateWaived && !bookingAddons.some((a) => a.addon_type === "extended_time") ? pastEnd : 0;
+  const addLateCharge = () => {
+    const rate = Number(booking.hourly_rate) || 0;
+    // A day pass has no hourly rate: pick "Extended hour" from the catalogue instead.
+    if (booking.pricing_model !== "daily" && rate > 0) {
+      setAddonPrefill({
+        addon_type: "extended_time",
+        description: "Extended time",
+        quantity: Math.ceil(pastEnd / 60),
+        unit_price: rate,
+        unit_label: "hr",
+        gst_rate: Number(booking.gst_rate ?? 18),
+      });
+    }
+    resumeCheckoutRef.current = true;
+    openExtras();
+  };
+  const collectFromCheckout = () => {
+    resumeCheckoutRef.current = true;
+    setPaymentDialogOpen(true);
   };
   const lockReason = isTerminalStatus
     ? `Locked — booking is ${booking.status}`
@@ -1133,6 +1175,18 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               mirrors the in-session "Add charge" so staff see one
               consistent verb across the whole booking lifecycle —
               the underlying ledger differs but the intent is the same. */}
+          {aggregatorData && aggregatorData.extrasDue > 0 && ["checked_in", "checked_out"].includes(booking.status) && (
+            <>
+              <Button size="sm" onClick={() => setPaymentDialogOpen(true)}>
+                Collect {formatCurrency(aggregatorData.extrasDue)}
+              </Button>
+              {booking.status === "checked_out" && (
+                <Button variant="outline" size="sm" onClick={() => setWaiveOpen(true)}>
+                  {canOverrideAggregator(userRole) ? "Waive off" : "Ask to waive off"}
+                </Button>
+              )}
+            </>
+          )}
           {(booking.status === "checked_out" || booking.status === "no_show") && (
             <Button variant="outline" size="sm" onClick={() => (extrasAfterCheckout ? openExtras() : setLogChargeOpen(true))}>
               <Plus className="mr-1 h-4 w-4" />Add Charge
@@ -1176,8 +1230,24 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             onOpenChange={setAggregatorCheckoutOpen}
             data={aggregatorData}
             complimentary={booking.payment_status === "waived"}
-            onCollectExtras={() => setPaymentDialogOpen(true)}
-            onConfirm={(send) => handleStatusAction("check_out", send)}
+            lateMinutes={lateToDecide}
+            onLateCharge={addLateCharge}
+            onNoLateCharge={() => setLateWaived(true)}
+            onCollectExtras={collectFromCheckout}
+            onAddCharges={canAddExtras && booking.space_id ? () => {
+              resumeCheckoutRef.current = true;
+              openExtras();
+            } : undefined}
+            onConfirm={(send, unpaid) => handleStatusAction("check_out", send, unpaid)}
+          />
+          <WaiveExtrasDialog
+            open={waiveOpen}
+            onOpenChange={setWaiveOpen}
+            bookingId={booking.id}
+            due={aggregatorData.extrasDue}
+            canWaive={canOverrideAggregator(userRole)}
+            requested={extraDues?.waive_requested_reason ?? null}
+            onDone={fetchBooking}
           />
         </>
       ) : (
@@ -2449,13 +2519,17 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           <BookingAddonsSection
             bookingId={booking.id}
             spaceId={booking.space_id}
-            canEdit={canEditPricing || extrasAfterCheckout}
+            canEdit={canAddExtras}
             onChange={fetchBooking}
             prefill={addonPrefill}
             openSignal={addonOpenSignal}
             onDialogClose={() => {
               setAddonOpenSignal(0);
               setAddonPrefill(null);
+              if (resumeCheckoutRef.current) {
+                resumeCheckoutRef.current = false;
+                setAggregatorCheckoutOpen(true);
+              }
             }}
           />
         ) : (
@@ -2467,7 +2541,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             {/* Same lock as the in-section "Add charge" — once payment is
                 collected, charges can't be added (would create a hidden
                 balance due). */}
-            {canEditPricing || extrasAfterCheckout ? (
+            {canAddExtras ? (
               <Button
                 size="sm"
                 onClick={() => {
@@ -2552,11 +2626,17 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       {/* Dialogs */}
       <CollectPaymentDialog
         open={paymentDialogOpen}
-        onOpenChange={setPaymentDialogOpen}
+        onOpenChange={(open) => {
+          setPaymentDialogOpen(open);
+          if (!open && resumeCheckoutRef.current) {
+            resumeCheckoutRef.current = false;
+            setAggregatorCheckoutOpen(true);
+          }
+        }}
         bookingId={booking.id}
         bookingReference={booking.booking_number || ""}
         totalAmount={aggregatorData
-          ? payerShares(booking, bookingAddons).customer
+          ? Math.max(0, payerShares(booking, bookingAddons).customer - (Number(extraDues?.waived_amount) || 0))
           : Number(booking.total_amount_with_gst) || Number(booking.total_amount)}
         payerOnly={aggregatorData ? "customer" : undefined}
         onSuccess={aggregatorData ? fetchBooking : handlePaymentRecorded}
