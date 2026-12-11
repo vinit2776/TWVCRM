@@ -135,15 +135,33 @@ describe("pushEnrollment", () => {
 describe("retryStaffEnrollments", () => {
   it("gives a newly added device to every pushed enrollment and pushes it", async () => {
     const t = world({
-      staff_enrollments: [{ id: "e1", employee_id: "emp1", access_profile_id: "p1", valid_until: null, pushed_at: "2026-12-09", cancelled_at: null }],
+      staff_enrollments: [{ id: "e1", employee_id: "emp1", access_profile_id: "p1", valid_until: null, created_at: "2026-12-09T10:00:00Z", pushed_at: "2026-12-09", cancelled_at: null }],
       staff_enrollment_targets: [{ id: "t6", enrollment_id: "e1", device_id: "d6", state: "done", attempts: 1, last_error: null, device: D006 }],
-      cosec_devices: [{ ...D006, device_category: "entry_point" }, { ...D001, device_category: "entry_point" }],
+      cosec_devices: [
+        { ...D006, device_category: "entry_point", created_at: "2026-12-01T00:00:00Z" },
+        { ...D001, device_category: "entry_point", created_at: "2026-12-10T00:00:00Z" },
+      ],
     });
     const db = fakeDb(t);
     const res = await retryStaffEnrollments(db);
     expect(res.backfilled).toBe(1);
     expect(t.staff_enrollment_targets.find((x) => x.device_id === "d1")!.state).toBe("done");
     expect(t.staff_enrollment_events.some((e) => e.kind === "device_added")).toBe(true);
+  });
+
+  it("never adds a door that was left unticked", async () => {
+    const t = world({
+      staff_enrollments: [{ id: "e1", employee_id: "emp1", access_profile_id: "p1", valid_until: null, created_at: "2026-12-09T10:00:00Z", pushed_at: "2026-12-09", cancelled_at: null }],
+      staff_enrollment_targets: [{ id: "t6", enrollment_id: "e1", device_id: "d6", state: "done", attempts: 1, last_error: null, device: D006 }],
+      cosec_devices: [
+        { ...D006, device_category: "entry_point", created_at: "2026-12-01T00:00:00Z" },
+        { ...D001, device_category: "entry_point", created_at: "2026-12-01T00:00:00Z" },
+      ],
+    });
+    const res = await retryStaffEnrollments(fakeDb(t));
+    expect(res.backfilled).toBe(0);
+    expect(t.staff_enrollment_targets.map((x) => x.device_id)).toEqual(["d6"]);
+    expect(provisionUser).not.toHaveBeenCalled();
   });
 
   it("does nothing for unpushed or cancelled enrollments", async () => {

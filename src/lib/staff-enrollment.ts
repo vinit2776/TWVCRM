@@ -281,7 +281,7 @@ export async function retryStaffEnrollments(
 ): Promise<{ backfilled: number; retried: number; stillFailing: number }> {
   const { data: enrs } = await admin
     .from("staff_enrollments")
-    .select("id")
+    .select("id, created_at")
     .not("pushed_at", "is", null)
     .is("cancelled_at", null);
   const ids = (enrs ?? []).map((e) => e.id as string);
@@ -289,10 +289,9 @@ export async function retryStaffEnrollments(
 
   const { data: devs } = await admin
     .from("cosec_devices")
-    .select("id")
+    .select("id, created_at")
     .eq("is_enabled", true)
     .eq("device_category", "entry_point");
-  const deviceIds = (devs ?? []).map((d) => d.id as string);
 
   const { data: have } = await admin
     .from("staff_enrollment_targets")
@@ -301,7 +300,15 @@ export async function retryStaffEnrollments(
   const haveSet = new Set((have ?? []).map((t) => `${t.enrollment_id}:${t.device_id}`));
 
   const missing: { enrollment_id: string; device_id: string }[] = [];
-  for (const id of ids) for (const d of deviceIds) if (!haveSet.has(`${id}:${d}`)) missing.push({ enrollment_id: id, device_id: d });
+  // Only doors added to the system after the enrollment was saved. A door that already existed
+  // then and has no target was left unticked on purpose, and must not gain access later.
+  for (const e of enrs ?? []) {
+    const savedAt = Date.parse(e.created_at as string);
+    for (const d of devs ?? []) {
+      if (haveSet.has(`${e.id}:${d.id}`) || !(Date.parse(d.created_at as string) > savedAt)) continue;
+      missing.push({ enrollment_id: e.id as string, device_id: d.id as string });
+    }
+  }
   if (missing.length > 0) {
     await admin.from("staff_enrollment_targets").insert(missing.map((m) => ({ ...m, state: "pending" })));
     for (const m of missing) {
