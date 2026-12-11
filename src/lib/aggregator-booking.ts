@@ -15,7 +15,7 @@ export const isBookingProforma = (createdVia: string | null | undefined) =>
   createdVia === "booking_pi" || createdVia === AGGREGATOR_PI_CREATED_VIA;
 
 /** Who may add, edit or deactivate a booking aggregator. */
-export const BOOKING_AGGREGATOR_ADMIN_ROLES = ["admin"] as const;
+export const BOOKING_AGGREGATOR_MANAGE_ROLES = ["admin", "manager", "sales_rep", "coordinator"] as const;
 /** Who may lower the price, make free, cancel after check-in or change who pays. */
 export const AGGREGATOR_OVERRIDE_ROLES = ["admin", "manager"] as const;
 

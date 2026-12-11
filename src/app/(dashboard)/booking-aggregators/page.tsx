@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BookingAggregatorDialog } from "@/components/bookings/booking-aggregator-dialog";
-import { BOOKING_AGGREGATOR_ADMIN_ROLES, type BookingAggregator } from "@/lib/aggregator-booking";
+import { BOOKING_AGGREGATOR_MANAGE_ROLES, type BookingAggregator } from "@/lib/aggregator-booking";
 import { currentFyStartYear, soaFyOptions } from "@/lib/statement-of-account";
 import { formatDate } from "@/lib/utils";
 
@@ -34,7 +34,7 @@ export default function BookingAggregatorsPage() {
     fetch("/api/me").then((r) => r.json()).then((j) => setRole(j.role ?? "")).catch(() => {});
   }, [load]);
 
-  const isAdmin = (BOOKING_AGGREGATOR_ADMIN_ROLES as readonly string[]).includes(role);
+  const canManage = (BOOKING_AGGREGATOR_MANAGE_ROLES as readonly string[]).includes(role);
   const canSend = ["admin", "manager", "accounts", "sales_rep"].includes(role);
 
   const act = async (id: string, path: string, done: (data: { sent_to?: string; count?: number }) => string) => {
@@ -69,7 +69,7 @@ export default function BookingAggregatorsPage() {
               })}
             </select>
           )}
-          {isAdmin && (
+          {canManage && (
             <Button onClick={() => setEditing("new")}>
               <Plus className="mr-1 h-4 w-4" />Add booking aggregator
             </Button>
@@ -98,7 +98,7 @@ export default function BookingAggregatorsPage() {
           ) : list.length === 0 ? (
             <div className="p-10 text-center text-sm text-muted-foreground">
               <Handshake className="mx-auto mb-2 h-6 w-6" />
-              No booking aggregators yet.{!isAdmin && " Ask an admin to add one."}
+              No booking aggregators yet.{!canManage && " Ask an admin, manager, sales rep or coordinator to add one."}
             </div>
           ) : (
             <Table>
@@ -138,7 +138,7 @@ export default function BookingAggregatorsPage() {
                             </Button>
                           </>
                         )}
-                        {isAdmin && <Button variant="outline" size="sm" onClick={() => setEditing(a)}>Edit</Button>}
+                        {canManage && <Button variant="outline" size="sm" onClick={() => setEditing(a)}>Edit</Button>}
                       </div>
                     </TableCell>
                   </TableRow>
