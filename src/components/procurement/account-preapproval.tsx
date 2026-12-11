@@ -56,18 +56,21 @@ export function PreapproveAccountFields({
   bill,
   value,
   onChange,
+  alwaysOn,
 }: {
   bill: VendorBill;
   value: PreapprovalValue;
   onChange: (value: PreapprovalValue) => void;
+  /** Show the limits without the tick-box, for a form whose whole purpose is the setup. */
+  alwaysOn?: boolean;
 }) {
   const total = Number(bill.total_amount);
   const existing = bill.account_rule;
   const set = (patch: Partial<PreapprovalValue>) => onChange({ ...value, ...patch });
 
   return (
-    <div className="space-y-3 rounded-lg border px-3 py-3">
-      <label className="flex items-start gap-2 text-sm cursor-pointer">
+    <div className={alwaysOn ? "space-y-3" : "space-y-3 rounded-lg border px-3 py-3"}>
+      {!alwaysOn && <label className="flex items-start gap-2 text-sm cursor-pointer">
         <input type="checkbox" className="mt-1" checked={value.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
         <span>
           <span className="font-medium">
@@ -78,8 +81,8 @@ export function PreapproveAccountFields({
             {existing ? ` · now ${formatCurrency(existing.expected_amount)} ±${existing.tolerance_percent}%` : ""}
           </span>
         </span>
-      </label>
-      {value.enabled && (
+      </label>}
+      {(alwaysOn || value.enabled) && (
         <>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">

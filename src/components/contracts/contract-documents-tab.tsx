@@ -41,6 +41,7 @@ import { toast } from "sonner";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { formatDate } from "@/lib/utils";
 import type { ContractDocument } from "@/types";
+import { canManageContractPaperwork } from "@/lib/contract-proposal-roles";
 
 interface ContractDocumentsTabProps {
   contractId: string;
@@ -122,6 +123,7 @@ export function ContractDocumentsTab({
   }, []);
 
   const canDefer = userRole === "admin" || userRole === "manager";
+  const mayUpload = canManageContractPaperwork(userRole);
   const canWaive = canDefer && waiverAvailable;
 
   const fetchDocs = useCallback(async () => {
@@ -133,7 +135,7 @@ export function ContractDocumentsTab({
       setDocs(data);
 
       // Auto-initialize if empty
-      if (data.length === 0) {
+      if (mayUpload && data.length === 0) {
         const initRes = await fetch(`/api/contracts/${contractId}/documents/init`, { method: "POST" });
         if (initRes.ok) {
           const res2 = await fetch(`/api/contracts/${contractId}/documents`);
@@ -145,7 +147,7 @@ export function ContractDocumentsTab({
       }
     }
     setLoading(false);
-  }, [contractId]);
+  }, [contractId, mayUpload]);
 
   useEffect(() => { fetchDocs(); }, [fetchDocs]);
 
@@ -555,7 +557,7 @@ export function ContractDocumentsTab({
                 {/* Action buttons */}
                 <div className="flex items-center gap-1.5 shrink-0">
                   {/* Upload — pending, rejected, or deferred */}
-                  {(doc.status === "pending" || doc.status === "rejected" || doc.status === "deferred") && (
+                  {mayUpload && (doc.status === "pending" || doc.status === "rejected" || doc.status === "deferred") && (
                     <Button
                       size="sm"
                       variant="outline"

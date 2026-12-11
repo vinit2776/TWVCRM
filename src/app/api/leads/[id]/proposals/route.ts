@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { createProposalSchema } from "@/lib/validations";
 
 export async function GET(
@@ -29,6 +31,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can create a proposal");
+  if (denied) return denied;
 
   const body = await request.json();
   const result = createProposalSchema.safeParse({ ...body, lead_id: id });
@@ -48,7 +52,7 @@ export async function POST(
   const discount_amount = subtotal * (discount_percentage / 100);
   const total_amount = subtotal + tax_amount - discount_amount;
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .insert({
       ...result.data,

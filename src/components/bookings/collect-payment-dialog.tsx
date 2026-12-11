@@ -39,6 +39,8 @@ interface CollectPaymentDialogProps {
   onPaymentsChanged?: () => void;
   upiId?: string;
   upiQrCodePath?: string;
+  /** Count only this payer's payments against `totalAmount` (the attendee's extras). */
+  payerOnly?: "customer";
 }
 
 export function CollectPaymentDialog({
@@ -51,6 +53,7 @@ export function CollectPaymentDialog({
   onPaymentsChanged,
   upiId = "",
   upiQrCodePath = "",
+  payerOnly,
 }: CollectPaymentDialogProps) {
   const [payments, setPayments] = useState<BookingPayment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -129,11 +132,12 @@ export function CollectPaymentDialog({
       const res = await fetch(`/api/booking-payments?booking_id=${bookingId}`);
       if (res.ok) {
         const json = await res.json();
-        setPayments(json.data || []);
+        const all: BookingPayment[] = json.data || [];
+        setPayments(payerOnly ? all.filter((p) => (p.payer ?? "customer") === payerOnly) : all);
       }
     } catch { /* ignore */ }
     setLoading(false);
-  }, [bookingId]);
+  }, [bookingId, payerOnly]);
 
   useEffect(() => {
     if (open) {
@@ -208,7 +212,8 @@ export function CollectPaymentDialog({
   const pendingUpiTotal = payments
     .filter((p) => p.status === "pending" && p.payment_mode === "upi")
     .reduce((sum, p) => sum + Number(p.amount), 0);
-  const tolerance = bookingPaymentTolerance(totalAmount);
+  // An attendee's extras are small, so only paise are forgiven.
+  const tolerance = payerOnly ? 0.5 : bookingPaymentTolerance(totalAmount);
   const balanceDue = Math.max(0, totalAmount - verifiedTotal);
   // What staff can still take now. Several collections are fine until this
   // is within tolerance of nothing.

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_SEND_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
 import { logWhatsAppActivity } from "@/lib/audit";
@@ -9,6 +11,7 @@ import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
 import { addonsMonthlyTotal, cleanAddons, prorateMonthly } from "@/lib/recurring-addons";
 import type { ProposalAddon } from "@/types";
+import { maskPhone } from "@/lib/utils";
 
 /**
  * POST /api/proposals/[id]/send-invoice
@@ -47,6 +50,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_SEND_ROLES, "Only admins, managers, sales reps, coordinators and accounts can send the proforma invoice");
+  if (denied) return denied;
 
   const { data: dbUser } = await supabase
     .from("users").select("id").eq("auth_id", user.id).single();
@@ -361,7 +366,7 @@ export async function POST(
     return NextResponse.json({ error: dispatchResult.error || "Failed to dispatch invoice" }, { status: 500 });
   }
 
-  await supabase.from("proposals").update({ occupation_start_date }).eq("id", id);
+  await createAdminClient(user.id).from("proposals").update({ occupation_start_date }).eq("id", id);
 
   // WhatsApp — fire to phone if available (fire-and-forget), unchanged from before.
   const customerPhone = lead?.phone || lead?.mobile;
@@ -392,7 +397,7 @@ export async function POST(
           logWhatsAppActivity(supabase, {
             leadId: proposal.lead_id,
             subject: `Invoice ${dispatchResult.proformaRef} sent`,
-            description: `Prorated proforma invoice ${dispatchResult.proformaRef} for ₹${amountFormatted} sent via WhatsApp to ${customerPhone}. Payment link: ${dispatchResult.razorpayLinkUrl}`,
+            description: `Prorated proforma invoice ${dispatchResult.proformaRef} for ₹${amountFormatted} sent via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${dispatchResult.razorpayLinkUrl}`,
             createdBy: dbUser.id,
           });
         }

@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { pingCronHealth } from "@/lib/cron-ping";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { summarizeAuditEvent } from "@/lib/audit-labels";
 import { queryEntityDef } from "@/lib/queries/registry";
 import { loadEntitySummaries, entityKey, entityLabel } from "@/lib/queries/server";
+import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { loadTaskSpendSummary, type TaskSpendSummary } from "@/lib/task-spend-summary";
+import { taskSpendDigestHtml } from "@/lib/task-spend-digest";
+import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
 
 export const maxDuration = 60;
 
@@ -13,9 +17,20 @@ export const maxDuration = 60;
  * GET /api/digest
  * Daily business digest email — triggered by Vercel cron at 8:30 PM IST.
  * Also supports ?date=YYYY-MM-DD for on-demand generation.
+ *
+ * Requires `Authorization: Bearer $CRON_SECRET`. A signed-in admin may open
+ * ?preview=1 in a browser without it; preview never sends.
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
+  const isPreview = searchParams.get("preview") === "1";
+
+  // The proxy skips auth for all /api paths, so this is the only gate.
+  const secret = process.env.CRON_SECRET;
+  const isCron = !!secret && request.headers.get("authorization") === `Bearer ${secret}`;
+  if (!isCron && !(isPreview && (await isSignedInAdmin()))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   // Default to today in IST (UTC+5:30)
   const now = new Date();
@@ -86,7 +101,7 @@ export async function GET(request: Request) {
   const yesterdayIST = yesterdayDate.toISOString().slice(0, 10);
 
   // Today-only: location breakdown, attention items, portfolio snapshot, extended data
-  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries] = await Promise.all([
+  const [locations, attention, portfolio, extended, receivables, yesterday, yesterdayLocations, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvalsWaiting, taskSpend] = await Promise.all([
     fetchLocationBreakdown(supabase, todayIST),
     fetchAttentionItems(supabase, todayIST),
     fetchPortfolio(supabase),
@@ -98,7 +113,12 @@ export async function GET(request: Request) {
     fetchRevenueBreakdown(supabase, todayIST),
     fetchRevenueBreakdown(supabase, yesterdayIST),
     fetchOpenQueries(supabase, todayIST),
+    // Everything an admin could decide (no one person's own-request exclusions apply to a shared email).
+    loadWaitingForMe(supabase, { id: "00000000-0000-0000-0000-000000000000", role: "admin" }).catch(() => ({ items: [] as WaitingItem[] })),
+    // Left out, not fatal, if it cannot be read.
+    loadTaskSpendSummary(supabase, todayIST.slice(0, 7)).then((r) => r.summary).catch(() => null),
   ]);
+  const approvals = approvalsWaiting.items;
 
   // Build and send email
   const dateLabel = new Date(todayIST + "T00:00:00").toLocaleDateString("en-IN", {
@@ -109,11 +129,11 @@ export async function GET(request: Request) {
     year: "numeric",
   });
 
-  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries);
+  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals, taskSpend);
 
   // ?preview=1 renders the HTML without sending — used for local/staging QA so
   // testing against real (prod) data never fans out real emails to recipients.
-  if (searchParams.get("preview") === "1") {
+  if (isPreview) {
     return new NextResponse(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
@@ -146,6 +166,14 @@ export async function GET(request: Request) {
     extended,
     receivables,
   });
+}
+
+async function isSignedInAdmin(): Promise<boolean> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return false;
+  const { data: me } = await supabase.from("users").select("role, is_active").eq("auth_id", user.id).single();
+  return me?.role === "admin" && me.is_active === true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1385,6 +1413,10 @@ function tableHeader(): string {
     </tr>`;
 }
 
+function escHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+}
+
 function sectionHeader(title: string): string {
   return `<h2 style="color:#015E65;font-size:15px;margin:0 0 12px;border-bottom:2px solid #015E65;padding-bottom:6px;">${title}</h2>`;
 }
@@ -1568,7 +1600,9 @@ function buildDigestHtml(
   storyboard: StoryboardEvent[],
   revenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   yesterdayRevenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
-  openQueries: DigestQueries
+  openQueries: DigestQueries,
+  approvals: WaitingItem[],
+  taskSpend: TaskSpendSummary | null
 ): string {
   const revenueToday = today.collections + today.bookingRevenue;
   const revenueYesterday = yesterday.collections + yesterday.bookingRevenue;
@@ -1760,6 +1794,20 @@ function buildDigestHtml(
       <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/queries" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Queries →</a></p>
     </div>` : "";
 
+  // ── Waiting for approval ─────────────────────────────────────────────────
+  const lateApprovals = approvals.filter((i) => isLate(i)).length;
+  const approvalsHtml = approvals.length > 0 ? `
+    ${sectionHeader(`Waiting for Approval (${approvals.length}${lateApprovals > 0 ? `, ${lateApprovals} late` : ""})`)}
+    <div style="background:${lateApprovals > 0 ? "#fef2f2" : "#fffbeb"};border:1px solid ${lateApprovals > 0 ? "#fecaca" : "#fde68a"};border-radius:8px;padding:12px 16px;margin-bottom:24px;">
+      ${approvals.slice(0, 12).map(i => `
+        <p style="margin:3px 0;color:#333;font-size:13px;">
+          • <span style="font-weight:600;">${escHtml(i.label)}</span> — ${escHtml(i.title)}
+          <span style="color:${isLate(i) ? "#b91c1c" : "#888"};">· ${Math.max(0, Math.floor((Date.now() - new Date(i.created_at).getTime()) / 86400000))}d${isLate(i) ? " late" : ""}</span>
+        </p>`).join("")}
+      ${approvals.length > 12 ? `<p style="margin:6px 0 0;color:#888;font-size:12px;">and ${approvals.length - 12} more</p>` : ""}
+      <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/approvals" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Approvals →</a></p>
+    </div>` : "";
+
   // ── Team Activity ──────────────────────────────────────────────────────
   const teamHtml = extended.teamActivity.length > 0 ? `
     <div style="background:#f7f8fa;border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px;margin-bottom:24px;">
@@ -1933,6 +1981,11 @@ function buildDigestHtml(
 
     <!-- Work Orders by Location -->
     ${workOrderBreakdownHtml}
+
+    <!-- Waiting for approval -->
+    ${approvalsHtml}
+
+    ${taskSpendDigestHtml(taskSpend)}
 
     <!-- Open Queries -->
     ${queriesHtml}

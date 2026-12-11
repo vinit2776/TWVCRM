@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_SEND_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS, RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
@@ -8,6 +10,7 @@ import { DEPOSIT_DUE_DAYS } from "@/lib/receivables";
 import { escapeHtml } from "@/lib/html";
 import { logCommunication } from "@/lib/communications-log";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { maskPhone } from "@/lib/utils";
 
 const CUSTOMER_MESSAGE_MAX_LENGTH = 500;
 const MAX_CC = 10;
@@ -43,6 +46,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_SEND_ROLES, "Only admins, managers, sales reps, coordinators and accounts can create a payment link");
+  if (denied) return denied;
 
   const { data: dbUser } = await supabase
     .from("users").select("id").eq("auth_id", user.id).single();
@@ -183,7 +188,7 @@ export async function POST(
     depositLinkUrl = linkData.short_url;
     depositLinkId = linkData.id;
 
-    await supabase
+    await createAdminClient(user.id)
       .from("proposals")
       .update({
         deposit_razorpay_link_id: depositLinkId,
@@ -303,7 +308,7 @@ export async function POST(
     .toISOString()
     .slice(0, 10);
 
-  await supabase
+  await createAdminClient(user.id)
     .from("proposals")
     .update({
       deposit_email_sent_at: emailSentAt,
@@ -400,7 +405,7 @@ export async function POST(
           logWhatsAppActivity(supabase, {
             leadId: proposal.lead_id,
             subject: `Security deposit payment link sent`,
-            description: `Security deposit of ₹${amountFormatted} for ${proposal.proposal_number} sent via WhatsApp to ${customerPhone}. Payment link: ${depositLinkUrl}`,
+            description: `Security deposit of ₹${amountFormatted} for ${proposal.proposal_number} sent via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${depositLinkUrl}`,
             createdBy: dbUser.id,
           });
         }

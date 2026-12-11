@@ -485,6 +485,8 @@ export interface InboxRow {
 export type BookingHandoffState = "gst_to_issue" | "ready_to_send" | "complete";
 
 export interface BookingPaymentConfirmation {
+  /** Which buyer of an aggregator booking paid; "customer" otherwise. */
+  payer?: string;
   id: string;
   amount: number;
   payment_mode: string;

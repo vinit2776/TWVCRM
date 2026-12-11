@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS, RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
 import { logEmailActivity, logWhatsAppActivity } from "@/lib/audit";
 import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { maskPhone } from "@/lib/utils";
 
 export const maxDuration = 30;
 
@@ -39,6 +42,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can accept a proposal");
+  if (denied) return denied;
 
   const { data: dbUser } = await supabase
     .from("users").select("id, full_name").eq("auth_id", user.id).single();
@@ -97,7 +102,7 @@ export async function POST(
   const hasDeposit = depositAmount > 0 && proposal.deposit_payment_status === "pending" && !depositInParts;
 
   // ── 1. Mark proposal accepted ─────────────────────────────────────────────
-  await supabase.from("proposals").update({
+  await createAdminClient(user.id).from("proposals").update({
     status: "accepted",
     accepted_at: new Date().toISOString(),
   }).eq("id", id);
@@ -155,7 +160,7 @@ export async function POST(
           const linkData = await rzpRes.json();
           depositLinkUrl = linkData.short_url;
           depositLinkId = linkData.id;
-          await supabase.from("proposals").update({
+          await createAdminClient(user.id).from("proposals").update({
             deposit_razorpay_link_id: depositLinkId,
             deposit_razorpay_link_url: depositLinkUrl,
           }).eq("id", id);
@@ -294,8 +299,8 @@ export async function POST(
             ? `Booking confirmation & deposit link sent`
             : `Booking confirmation sent`,
           description: hasDeposit && depositLinkUrl
-            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${customerPhone}. Payment link: ${depositLinkUrl}`
-            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${customerPhone}.`,
+            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${depositLinkUrl}`
+            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${maskPhone(customerPhone)}.`,
           createdBy: dbUser.id,
         });
       }

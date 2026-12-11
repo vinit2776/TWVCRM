@@ -25,6 +25,8 @@ import {
   BOOKING_PI_CREATED_VIA, bookingNoLongerOwes, bookingPaymentMarker, bookingPiDueDate, mirroredRowsToRemove,
   bookingModeForStatementPayment, paymentsToMirror, statementPaymentStatus, todayIstYmd,
 } from "@/lib/booking-pi-statement";
+import { isBookingProforma } from "@/lib/aggregator-booking";
+import { syncAggregatorStatement } from "@/lib/booking-aggregator-server";
 
 function piLineItems(totals: BookingPiTotals) {
   const hsn = resolveHsnCode("booking_usage");
@@ -142,6 +144,8 @@ export async function upsertBookingPiStatement(
  */
 export async function syncBookingPiStatement(admin: SupabaseClient, bookingId: string): Promise<void> {
   try {
+    // An aggregator booking has its own statement; every caller of this keeps it in step too.
+    await syncAggregatorStatement(admin, bookingId);
     const statement = await findLiveStatement(admin, bookingId);
     if (!statement) return;
 
@@ -321,7 +325,7 @@ export async function rejectIfBookingPiStatement(statementId: string): Promise<N
     .select("booking_id, created_via")
     .eq("id", statementId)
     .maybeSingle();
-  if (!data || data.created_via !== BOOKING_PI_CREATED_VIA || !data.booking_id) return null;
+  if (!data || !isBookingProforma(data.created_via) || !data.booking_id) return null;
   return NextResponse.json(
     {
       error: "This is a booking PI. Send it, record payments and raise its GST invoice from the booking itself, so the booking and its single Tally handoff stay in step.",

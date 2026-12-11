@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useRecurringAccounts } from "@/components/procurement/recurring-bill-shortcuts";
+import { AttachToAccount, type AttachTarget } from "@/components/procurement/attach-to-account";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import type { RecurringBillRule } from "@/types";
@@ -130,6 +132,191 @@ function MapRuleCard({ rule, onDone }: { rule: UnmappedRule; onDone: () => void 
   );
 }
 
+const CYCLE_LABELS: Record<string, string> = { monthly: "monthly", quarterly: "quarterly", half_yearly: "half-yearly", yearly: "yearly" };
+
+/** What is already set up: each account that skips approval, with the limits it has to stay within. */
+function ActiveAccounts() {
+  const rows = useRecurringAccounts();
+  if (!rows) return <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />;
+  return (
+    <div className="space-y-2">
+      <div>
+        <h2 className="text-lg font-semibold">Set up and running</h2>
+        <p className="text-sm text-muted-foreground">
+          A bill for one of these accounts skips approval and goes straight to Accounts when the invoice shows the account number
+          and the amount is within the limits. Anything else waits for an admin.
+        </p>
+      </div>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing is set up yet. Start from a bill below, or open an approved bill and choose Make this a recurring bill.</p>
+      ) : (
+        <Card>
+          <CardContent className="py-1 divide-y">
+            {rows.map((r) => (
+              <div key={r.account_id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{r.vendor_name.trim()} · {r.account_label}</p>
+                  <p className="text-sm text-muted-foreground">
+                    Account {r.account_number}
+                    {r.expected_amount != null
+                      ? ` · usually ${formatCurrency(r.expected_amount)} ±${r.tolerance_percent}%, never above ${formatCurrency(r.max_auto_approve_amount ?? 0)}`
+                      : ""}
+                    {` · ${CYCLE_LABELS[r.billing_cycle] ?? r.billing_cycle}`}
+                  </p>
+                </div>
+                {r.anchor_bill_id && (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/procurement/bills/${r.anchor_bill_id}?recurring=1`}>Edit or stop</Link>
+                  </Button>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+interface Candidate {
+  vendor_id: string;
+  vendor_name: string;
+  account_id: string | null;
+  account_label: string | null;
+  account_number: string | null;
+  months: number;
+  typical_amount: number;
+  latest_bill_id: string;
+  latest_invoice_date: string;
+  bill_ids: string[];
+  vendor_accounts: AttachTarget[];
+}
+
+interface Dismissed {
+  id: string;
+  vendor_name: string;
+  account_label: string | null;
+}
+
+/** Bills that repeat but have no pre-approval, so the admin can set each one up without hunting through invoices. */
+function LooksRecurring() {
+  const [rows, setRows] = useState<Candidate[] | null>(null);
+  const [dismissed, setDismissed] = useState<Dismissed[]>([]);
+  const [showHidden, setShowHidden] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = useCallback(() => {
+    fetch("/api/procurement/pre-approvals/candidates")
+      .then((r) => (r.ok ? r.json() : { data: [] }))
+      .then((j) => {
+        setRows(j.data ?? []);
+        setDismissed(j.dismissed ?? []);
+      })
+      .catch(() => setRows([]));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const change = async (busyKey: string, method: "POST" | "DELETE", body: object, done: string) => {
+    setBusy(busyKey);
+    const res = await fetch("/api/procurement/pre-approvals/dismiss", {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    setBusy(null);
+    if (!res.ok) {
+      toast.error(typeof json.error === "string" ? json.error : "Could not save");
+      return;
+    }
+    toast.success(done);
+    load();
+  };
+
+  if (!rows || (rows.length === 0 && dismissed.length === 0)) return null;
+  return (
+    <div className="space-y-2">
+      <div>
+        <h2 className="text-lg font-semibold">Looks recurring</h2>
+        <p className="text-sm text-muted-foreground">
+          The same vendor billed a similar amount in several months and has no pre-approval. Open one to confirm and set it up. If one is not recurring, choose Not recurring and it will not be suggested again. Nothing is approved automatically unless you set it up.
+        </p>
+      </div>
+      {rows.map((c) => (
+        <Card key={`${c.vendor_id}-${c.account_id ?? "none"}`}>
+          <CardContent className="py-3 flex flex-wrap items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">{c.vendor_name}{c.account_label ? ` · ${c.account_label}` : ""}</p>
+              <p className="text-sm text-muted-foreground">
+                {c.months} months, about {formatCurrency(c.typical_amount)}, last {formatDate(c.latest_invoice_date)}
+                {c.account_number ? ` · ${c.account_number}` : " · no account number on these bills"}
+              </p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/procurement/bills/${c.latest_bill_id}?recurring=1`}>Review and set up</Link>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy !== null}
+              onClick={() =>
+                change(
+                  `${c.vendor_id}-${c.account_id ?? "none"}`,
+                  "POST",
+                  { vendor_id: c.vendor_id, account_id: c.account_id },
+                  "Hidden. You can show it again below.",
+                )
+              }
+            >
+              {busy === `${c.vendor_id}-${c.account_id ?? "none"}` && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
+              Not recurring
+            </Button>
+            {c.vendor_accounts.length > 0 && (
+              <div className="w-full space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  This vendor already has a pre-approved account. If these are its older bills, attach them to it instead.
+                </p>
+                <AttachToAccount
+                  billIds={c.bill_ids}
+                  accounts={c.vendor_accounts}
+                  onDone={load}
+                  buttonLabel={`Attach ${c.bill_ids.length} bills`}
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ))}
+      {rows.length === 0 && <p className="text-sm text-muted-foreground">Nothing else looks recurring.</p>}
+      {dismissed.length > 0 && (
+        <div className="space-y-2">
+          <Button size="sm" variant="link" className="px-0" aria-expanded={showHidden} onClick={() => setShowHidden((v) => !v)}>
+            {showHidden ? "Hide" : "Show"} marked as not recurring ({dismissed.length})
+          </Button>
+          {showHidden && (
+            <Card>
+              <CardContent className="py-1 divide-y">
+                {dismissed.map((d) => (
+                  <div key={d.id} className="flex flex-wrap items-center gap-3 py-2">
+                    <p className="min-w-0 flex-1 text-sm">{d.vendor_name}{d.account_label ? ` · ${d.account_label}` : ""}</p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() => change(d.id, "DELETE", { id: d.id }, "It can be suggested again.")}
+                    >
+                      Show again
+                    </Button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PreApprovalMappingPage() {
   const [rules, setRules] = useState<UnmappedRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,21 +333,32 @@ export default function PreApprovalMappingPage() {
   return (
     <div className="space-y-4 max-w-3xl mx-auto">
       <div>
-        <h1 className="text-2xl font-bold">Map pre-approvals to accounts</h1>
+        <h1 className="text-2xl font-bold">Recurring bills</h1>
         <p className="text-sm text-muted-foreground">
-          These pre-approvals were set for a whole vendor. They no longer auto-approve anything until you say which
-          account number each one is for.
+          Phone, internet and similar bills that repeat. Set an account up once and its next bills do not need approval.
         </p>
       </div>
       {error ? (
         <p className="text-sm text-red-600">{error}</p>
       ) : rules === null ? (
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      ) : rules.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Every pre-approval is tied to an account.</p>
       ) : (
-        rules.map((rule) => <MapRuleCard key={rule.id} rule={rule} onDone={load} />)
+        <>
+          <ActiveAccounts />
+          {rules.length > 0 && (
+            <div className="space-y-2">
+              <div>
+                <h2 className="text-lg font-semibold">Needs an account number</h2>
+                <p className="text-sm text-muted-foreground">
+                  These pre-approvals were set for a whole vendor. They approve nothing until you say which account number each one is for.
+                </p>
+              </div>
+              {rules.map((rule) => <MapRuleCard key={rule.id} rule={rule} onDone={load} />)}
+            </div>
+          )}
+        </>
       )}
+      <LooksRecurring />
     </div>
   );
 }

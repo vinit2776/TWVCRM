@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { loadFirstPaymentPosition } from "@/lib/proposal-first-payment-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { updateProposalSchema } from "@/lib/validations";
@@ -83,6 +85,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can edit a proposal");
+  if (denied) return denied;
 
   const body = await request.json();
 
@@ -190,7 +194,7 @@ export async function PATCH(
     return NextResponse.json({ error: "No valid fields" }, { status: 400 });
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .update(allowedFields)
     .eq("id", id)

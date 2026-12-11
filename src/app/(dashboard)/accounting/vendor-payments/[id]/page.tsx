@@ -45,6 +45,7 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import type { VendorBillDocument } from "@/types";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 // ── GST slab validator ────────────────────────────────────────────────────────
 
@@ -85,7 +86,7 @@ type ChainData = {
     id: string; bill_number: string; invoice_number: string | null;
     edit_count?: number | null; last_edited_at?: string | null; last_edit_summary?: string | null;
     invoice_date: string; due_date: string | null; total_amount: number;
-    amount_paid: number; payment_status: string; approval_status: string;
+    amount_paid: number; payment_status: string; approval_status: string; auto_approved?: boolean | null;
     payment_mode: string | null; payment_reference: string | null; payment_date: string | null;
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null; approval_code: string | null;
@@ -932,6 +933,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
             ) : (
               <Badge className="bg-red-100 text-red-800 border-0 capitalize">{bill.approval_status}</Badge>
             )}
+            <PreApprovedBadge bill={bill} />
             <Badge className={`${PAYMENT_STATUS_COLORS[bill.payment_status]} border-0`}>
               {bill.payment_status === "unpaid" ? "Unpaid" : bill.payment_status === "partially_paid" ? "Partially Paid" : "Paid"}
             </Badge>

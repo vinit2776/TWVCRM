@@ -12,6 +12,8 @@ import {
   UnifiConfigError,
 } from "@/lib/unifi";
 import { voucherValidUntil } from "@/lib/voucher-validity";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 /**
  * POST /api/contracts/[id]/vouchers/[issuanceId]/replace
@@ -28,6 +30,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to replace vouchers");
+  if (denied) return denied;
 
   const body = await request.json();
   const { otp_id, otp_code, revoke_reason } = body as {

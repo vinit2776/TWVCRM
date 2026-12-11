@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { employeeRefIdCandidates } from "@/lib/cosec";
+import { createEmployeeRecord } from "@/lib/employee-record";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -12,6 +12,8 @@ const createSchema = z.object({
   department:  z.string().nullable().optional(),
   designation: z.string().nullable().optional(),
   location_id: z.string().uuid().nullable().optional(),
+  // Optional: create the staff record already linked to this CRM user.
+  crm_user_id: z.string().uuid().nullable().optional(),
 });
 
 export async function GET() {
@@ -48,30 +50,9 @@ export async function POST(request: NextRequest) {
   const parsed = createSchema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
 
-  const { data: emp, error } = await admin
-    .from("employees")
-    .insert(parsed.data)
-    .select()
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  // cosec_ref_id is normally assigned by the column default (migration 00800). If the
-  // database does not have that default yet, assign it here, retrying on a clash.
-  if (!emp.cosec_ref_id) {
-    let assigned: number | null = null;
-    for (const candidate of employeeRefIdCandidates(emp.id)) {
-      const { error: refErr } = await admin
-        .from("employees")
-        .update({ cosec_ref_id: candidate })
-        .eq("id", emp.id);
-      if (!refErr) { assigned = candidate; break; }
-    }
-    if (assigned === null) {
-      return NextResponse.json({ error: "Employee saved but no device ref ID could be assigned" }, { status: 500 });
-    }
-    emp.cosec_ref_id = assigned;
-  }
+  const created = await createEmployeeRecord(admin, parsed.data);
+  if (!created.ok) return NextResponse.json({ error: created.error }, { status: created.status });
+  const emp = created.employee;
 
   logAudit(admin, {
     entityType: "employee",

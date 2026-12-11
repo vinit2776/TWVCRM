@@ -20,6 +20,8 @@ import { toast } from "sonner";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { DEFAULT_ACCESS_ROLES, PERSON_ROLES, type AccessSetup, type PersonRole, type PersonSetup } from "@/lib/contract-people";
 import { ContractAccessSetupWizard } from "./contract-access-setup-wizard";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -178,6 +180,8 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractAccess(user?.role);
   const [duplicate, setDuplicate] = useState<DuplicateInfo | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [leaving, setLeaving] = useState<Person | null>(null);
@@ -416,7 +420,7 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
               ))}
             </div>
             {/* One obvious next action: the wizard until the first person holds a seat, then single adds. */}
-            {noMembers ? (
+            {!mayManage ? null : noMembers ? (
               <Button size="sm" onClick={() => setWizardOpen(true)}>
                 <Wand2 size={14} className="mr-1.5" /> Set up access
               </Button>
@@ -430,13 +434,18 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
       </CardHeader>
 
       <CardContent className="pt-0 space-y-3">
+        {user && !mayManage && (
+          <p className="text-sm text-muted-foreground">
+            View only for your role. To add people or issue access, ask an admin, manager, sales, front office or IT.
+          </p>
+        )}
         {isActiveContract && setup.state === "needs_review" && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
             <span className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                <b>Access setup needs review.</b> {seats} seats are paid for but no people are recorded here. Use
-                Set up access to add them and arrange WiFi and door access.
+                <b>Access setup needs review.</b> {seats} seats are paid for but no people are recorded here.
+                {mayManage ? " Use Set up access to add them and arrange WiFi and door access." : " They need to be added with Set up access."}
               </span>
             </span>
           </div>
@@ -514,7 +523,7 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
 
         {shown.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
-            {tab === "active" ? "No one added yet. Use Set up access to add people." : "No one has left this contract."}
+            {tab === "active" ? (mayManage ? "No one added yet. Use Set up access to add people." : "No one added yet.") : "No one has left this contract."}
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -539,70 +548,72 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
                           {p.memberId ? "" : " · contact only"}
                           {p.isActive && p.memberId && !p.email && <span className="text-red-600"> · no email</span>}
                         </div>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {tab === "active" && !p.memberId && (
-                            <Button
-                              size="sm" variant="outline"
-                              disabled={seatsFull || busy[`give_access_${p.contactId}`]}
-                              title={seatsFull ? "All seats are in use" : undefined}
-                              onClick={() => {
-                                if (!p.email) { setFixing(p); setFixForm({ email: "", phone: "" }); toast.error(`${p.name} needs an email first. Add it, then give access.`); return; }
-                                personAction(p, { action: "give_access" }, `${p.name} now gets access`);
-                              }}
-                            >
-                              Give access
-                            </Button>
-                          )}
-                          {tab === "active" && p.memberId && s?.voucherPending && !p.email && (
-                            <Button size="sm" variant="outline" onClick={() => { setFixing(p); setFixForm({ email: "", phone: "" }); }}>
-                              Add email
-                            </Button>
-                          )}
-                          {tab === "active" && p.memberId && s?.voucherPending && !!p.email && (
-                            <Button
-                              size="sm" disabled={!canIssueVoucher || busy[`voucher_${p.contactId}`]}
-                              title={!canIssueVoucher ? "Needs an active contract with a signed document" : undefined}
-                              onClick={() => issueVoucher(p)}
-                            >
-                              {busy[`voucher_${p.contactId}`] && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                              Issue voucher
-                            </Button>
-                          )}
-                          {tab === "active" && p.memberId && s?.doorPending && (
-                            <Button
-                              size="sm" variant="outline" disabled={!isActiveContract || busy[`issue_door_${p.contactId}`]}
-                              onClick={() => setDoorConfirm(p)}
-                            >
-                              {busy[`issue_door_${p.contactId}`] && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                              Issue door access
-                            </Button>
-                          )}
-                          {tab === "active" && p.memberId && s?.voucherPending && !!p.email && !canIssueVoucher && (
-                            <p className="w-full text-xs text-amber-700">
-                              Voucher can be issued once the contract is active and its signed agreement is attached.
-                            </p>
-                          )}
-                          {tab === "active" && p.memberId && (
-                            <Button
-                              size="sm" variant="ghost"
-                              onClick={() => { setLeaving(p); setLeaveForm({ date: new Date().toISOString().slice(0, 10), reason: "" }); }}
-                            >
-                              Mark as left
-                            </Button>
-                          )}
-                          {tab === "inactive" && (
-                            <Button
-                              size="sm" variant="outline"
-                              disabled={seatsFull || busy[`reactivate_${p.contactId}`]}
-                              title={seatsFull ? "Needs a free seat" : undefined}
-                              onClick={async () => {
-                                if (await personAction(p, { action: "reactivate" }, `${p.name} is active again. Issue their access next.`)) setTab("active");
-                              }}
-                            >
-                              Reactivate
-                            </Button>
-                          )}
-                        </div>
+                        {mayManage && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {tab === "active" && !p.memberId && (
+                              <Button
+                                size="sm" variant="outline"
+                                disabled={seatsFull || busy[`give_access_${p.contactId}`]}
+                                title={seatsFull ? "All seats are in use" : undefined}
+                                onClick={() => {
+                                  if (!p.email) { setFixing(p); setFixForm({ email: "", phone: "" }); toast.error(`${p.name} needs an email first. Add it, then give access.`); return; }
+                                  personAction(p, { action: "give_access" }, `${p.name} now gets access`);
+                                }}
+                              >
+                                Give access
+                              </Button>
+                            )}
+                            {tab === "active" && p.memberId && s?.voucherPending && !p.email && (
+                              <Button size="sm" variant="outline" onClick={() => { setFixing(p); setFixForm({ email: "", phone: "" }); }}>
+                                Add email
+                              </Button>
+                            )}
+                            {tab === "active" && p.memberId && s?.voucherPending && !!p.email && (
+                              <Button
+                                size="sm" disabled={!canIssueVoucher || busy[`voucher_${p.contactId}`]}
+                                title={!canIssueVoucher ? "Needs an active contract with a signed document" : undefined}
+                                onClick={() => issueVoucher(p)}
+                              >
+                                {busy[`voucher_${p.contactId}`] && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                                Issue voucher
+                              </Button>
+                            )}
+                            {tab === "active" && p.memberId && s?.doorPending && (
+                              <Button
+                                size="sm" variant="outline" disabled={!isActiveContract || busy[`issue_door_${p.contactId}`]}
+                                onClick={() => setDoorConfirm(p)}
+                              >
+                                {busy[`issue_door_${p.contactId}`] && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                                Issue door access
+                              </Button>
+                            )}
+                            {tab === "active" && p.memberId && s?.voucherPending && !!p.email && !canIssueVoucher && (
+                              <p className="w-full text-xs text-amber-700">
+                                Voucher can be issued once the contract is active and its signed agreement is attached.
+                              </p>
+                            )}
+                            {tab === "active" && p.memberId && (
+                              <Button
+                                size="sm" variant="ghost"
+                                onClick={() => { setLeaving(p); setLeaveForm({ date: new Date().toISOString().slice(0, 10), reason: "" }); }}
+                              >
+                                Mark as left
+                              </Button>
+                            )}
+                            {tab === "inactive" && (
+                              <Button
+                                size="sm" variant="outline"
+                                disabled={seatsFull || busy[`reactivate_${p.contactId}`]}
+                                title={seatsFull ? "Needs a free seat" : undefined}
+                                onClick={async () => {
+                                  if (await personAction(p, { action: "reactivate" }, `${p.name} is active again. Issue their access next.`)) setTab("active");
+                                }}
+                              >
+                                Reactivate
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 pr-3">{tab === "active" ? <VoucherCell p={p} s={s} /> : <span className="text-muted-foreground">—</span>}</td>
                       <td className="py-3 pr-3">{tab === "active" ? <DoorCell p={p} /> : <span className="text-muted-foreground">—</span>}</td>
@@ -622,7 +633,7 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
                     <td className="py-3 pr-3">
                       <div className="font-medium">{setup.seatsOpen === 1 ? "Open seat" : `${setup.seatsOpen} open seats`}</div>
                       <div className="text-xs text-muted-foreground">Paid for, nobody named yet</div>
-                      <Button size="sm" variant="outline" className="mt-2" onClick={() => setShowAdd(true)}>Add person</Button>
+                      {mayManage && <Button size="sm" variant="outline" className="mt-2" onClick={() => setShowAdd(true)}>Add person</Button>}
                     </td>
                     <td className="py-3 pr-3 text-muted-foreground">—</td>
                     <td className="py-3 pr-3 text-muted-foreground">—</td>
@@ -682,12 +693,12 @@ export function ContractPeopleAccessSection({ contractId, contractStatus, signed
           <DialogHeader>
             <DialogTitle>Issue door access for {doorConfirm?.name}?</DialogTitle>
             <DialogDescription>
-              This adds them to the door devices at this location and emails an enrolment PIN to <b>{doorConfirm?.email || "(no email on record)"}</b>.
+              This adds them to the door devices at this location. On a door with a keypad, an enrolment PIN is emailed to <b>{doorConfirm?.email || "(no email on record)"}</b>. A door with no keypad gets no PIN; their fingerprint is started from the Access section while they stand at the reader.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDoorConfirm(null)}>Cancel</Button>
-            <Button onClick={issueDoor} disabled={!!doorConfirm && busy[`issue_door_${doorConfirm.contactId}`]}>Issue and email PIN</Button>
+            <Button onClick={issueDoor} disabled={!!doorConfirm && busy[`issue_door_${doorConfirm.contactId}`]}>Issue door access</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,3 +1,4 @@
+import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -66,7 +67,7 @@ export async function POST(
 
   const { data: booking } = await admin
     .from("bookings")
-    .select("id, booking_number, booking_date, start_time, end_time, status, customer_type, payment_status, total_amount, total_amount_with_gst, location_id, space_id, created_by, usage_charge_id")
+    .select("id, booking_number, booking_date, start_time, end_time, status, customer_type, payment_status, total_amount, total_amount_with_gst, location_id, space_id, created_by, usage_charge_id, booking_aggregator_id")
     .eq("id", id)
     .maybeSingle();
   if (!booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
@@ -89,7 +90,8 @@ export async function POST(
   const grandTotal = Number(booking.total_amount_with_gst || booking.total_amount) || 0;
   let closedUnpaid = false;
   let balanceAtClose = 0;
-  if (input.outcome === "used") {
+  // An aggregator booking has nothing to collect at close: its proforma is sent afterwards.
+  if (input.outcome === "used" && !booking.booking_aggregator_id) {
     const { data: payments } = await admin
       .from("booking_payments")
       .select("amount, status, payment_mode, payment_reference, screenshot_path")
@@ -105,6 +107,17 @@ export async function POST(
         }, { status: 400 });
       }
       closedUnpaid = true;
+    }
+  }
+
+  if (input.outcome === "used" && booking.booking_aggregator_id && !input.close_unpaid) {
+    const due = await unpaidExtrasAtCheckout(admin, id);
+    if (due > 0) {
+      return NextResponse.json({
+        error: `₹${due} of extras is unpaid. Collect it with the Collect button on the booking, then close out.`,
+        payment_required: true,
+        balance_due: due,
+      }, { status: 400 });
     }
   }
 

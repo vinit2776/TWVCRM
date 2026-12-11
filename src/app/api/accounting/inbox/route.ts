@@ -1,3 +1,4 @@
+import { asBuyer, BUYER_VIEW_COLUMNS } from "@/lib/aggregator-booking";
 import { BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { NextRequest, NextResponse } from "next/server";
 import { holdReason, isTaskUnissued } from "@/lib/booking-extras";
@@ -788,7 +789,7 @@ export async function GET(req: NextRequest) {
   let bookingTasksQuery = supabase
     .from("booking_gst_tasks")
     .select(`
-      id, handoff_state, updated_at, created_at, kind, sequence, amount_with_gst,
+      id, handoff_state, updated_at, created_at, kind, sequence, amount_with_gst, payer,
       gst_invoice_number, tally_invoice_number, gst_invoice_sent_at,
       voided_at, void_reason,
       booking:bookings!booking_gst_tasks_booking_id_fkey(
@@ -797,6 +798,7 @@ export async function GET(req: NextRequest) {
         booking_date, start_time, end_time, check_in_at, check_out_at,
         duration_hours, pricing_model,
         guest_name, guest_email, guest_phone, guest_company,
+        ${BUYER_VIEW_COLUMNS},
         space:spaces!bookings_space_id_fkey(id, name),
         location:locations!bookings_location_id_fkey(id, name),
         lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, gst_number, billing_emails, id_proof_path, street, city, state, zip_code),
@@ -881,7 +883,9 @@ export async function GET(req: NextRequest) {
     } | null;
   };
 
-  const rawBookingTasks = (bookingTaskData || []) as unknown as RawBookingTask[];
+  // An aggregator booking is shown as the buyer of that task sees it.
+  const rawBookingTasks = ((bookingTaskData || []) as unknown as (RawBookingTask & { payer: string })[])
+    .map((t) => ({ ...t, booking: asBuyer(t.booking, t.payer) }));
 
   // Apply search filter to booking tasks
   const filteredBookingTasks = q
@@ -921,7 +925,7 @@ export async function GET(req: NextRequest) {
       if (bookingIds.length === 0) return map;
       const { data: bpRows } = await supabase
         .from("booking_payments")
-        .select("id, booking_id, amount, payment_mode, payment_reference, razorpay_payment_id, created_at, status, verification_notes, screenshot_path")
+        .select("id, booking_id, payer, amount, payment_mode, payment_reference, razorpay_payment_id, created_at, status, verification_notes, screenshot_path")
         .in("booking_id", bookingIds)
         .in("status", ["confirmed", "captured", "verified"])
         .order("created_at", { ascending: false });
@@ -953,6 +957,7 @@ export async function GET(req: NextRequest) {
         const list = map.get(bid) ?? [];
         list.push({
           id: bp.id as string,
+          payer: (bp as { payer?: string }).payer ?? "customer",
           amount: Number(bp.amount),
           payment_mode: bp.payment_mode as string,
           payment_reference: (bp.payment_reference as string | null) ?? null,
@@ -1031,13 +1036,22 @@ export async function GET(req: NextRequest) {
     });
     const bookingTotal = Number(t.booking?.total_amount_with_gst ?? 0);
     const taskAmount = unissued && !isSupplement ? bookingTotal : Number(t.amount_with_gst ?? bookingTotal);
+    // Each buyer of an aggregator booking is judged on their own money.
+    const ownBuyer = (p: BookingPaymentConfirmation) =>
+      !(t.booking as { booking_aggregator_id?: string | null } | null)?.booking_aggregator_id
+      || (p as { payer?: string }).payer === t.payer;
     const verifiedPaid = (bookingPaymentsMap.get(t.booking?.id ?? "") ?? [])
+      .filter(ownBuyer)
       .filter((p) => p.status === "verified")
       .reduce((s, p) => s + p.amount, 0);
     // An extra on the booking that is not yet paid holds the task: it is shown, but not as
     // work to do, and it releases by itself once the booking is paid.
     const heldReason = holdReason({
-      unissued, bookingPaymentStatus: t.booking?.payment_status ?? "paid", balance: bookingTotal - verifiedPaid,
+      unissued,
+      // An aggregator task is only created once its own buyer has paid.
+      bookingPaymentStatus: (t.booking as { booking_aggregator_id?: string | null } | null)?.booking_aggregator_id
+        ? "paid" : t.booking?.payment_status ?? "paid",
+      balance: bookingTotal - verifiedPaid,
     });
     const rowAddons = (t.booking?.booking_addons ?? []).filter((a) =>
       a.gst_task_id === t.id || (!isSupplement && unissued && !a.gst_task_id));
@@ -1104,7 +1118,7 @@ export async function GET(req: NextRequest) {
       discrepancy_reason: discrepancyReason,
       gst_invoice_sent_at: t.gst_invoice_sent_at ?? null,
       payment_confirmations: (() => {
-        const fromPaymentsTable = bookingPaymentsMap.get(t.booking?.id ?? "") ?? [];
+        const fromPaymentsTable = (bookingPaymentsMap.get(t.booking?.id ?? "") ?? []).filter(ownBuyer);
         if (fromPaymentsTable.length > 0) return fromPaymentsTable;
         // Fallback: synthesize from booking-level payment_mode / payment_reference
         if (t.booking?.payment_mode && t.booking.payment_status === "paid") {

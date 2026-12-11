@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { hasStaffAccess } from "../account-access";
+import { hasStaffAccess, INACTIVE_MESSAGE } from "../account-access";
 
 describe("hasStaffAccess", () => {
   it("allows an active row", () => expect(hasStaffAccess({ is_active: true })).toBe(true));
   it("blocks an inactive row", () => expect(hasStaffAccess({ is_active: false })).toBe(false));
   it("blocks a login with no staff row", () => expect(hasStaffAccess(null)).toBe(false));
   it("does not lock everyone out when the read failed", () => expect(hasStaffAccess(undefined)).toBe(true));
+});
+
+describe("turned-away message", () => {
+  it("middleware redirects with the reason the login page reads", () => {
+    const mw = readFileSync("src/lib/supabase/middleware.ts", "utf8");
+    expect(mw).toMatch(/searchParams\.set\("reason", INACTIVE_REASON\)/);
+    const login = readFileSync("src/app/(auth)/login/page.tsx", "utf8");
+    expect(login).toMatch(/INACTIVE_REASON/);
+    expect(INACTIVE_MESSAGE).toMatch(/admin/i);
+  });
 });
 
 describe("signup is closed", () => {

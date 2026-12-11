@@ -92,7 +92,7 @@ export async function POST(
     deposit_internal_notes: notes,
     deposit_payment_recorded_by: actor.id,
   };
-  const { error: updateError } = await supabase
+  const { error: updateError } = await createAdminClient(user.id)
     .from("proposals")
     .update(depositUpdate)
     .eq("id", id);

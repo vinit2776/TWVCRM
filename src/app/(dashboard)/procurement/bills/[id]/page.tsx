@@ -8,7 +8,7 @@ import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft, Loader2, Truck, FileText, Calendar, CreditCard, Package, ExternalLink,
@@ -48,6 +48,8 @@ import { VendorBillDocuments } from "@/components/procurement/vendor-bill-docume
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
 import { acceptedDeductionTotal, billGrossPayable, billPayableCeiling, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import { BillAttachToAccount } from "@/components/procurement/bill-attach-to-account";
+import { RecurringSetupDialog } from "@/components/procurement/recurring-setup-dialog";
 import {
   AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
   type PreapprovalValue,
@@ -57,6 +59,8 @@ import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
+import { PaymentTracker } from "@/components/procurement/payment-tracker";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -169,6 +173,8 @@ export default function VendorBillDetailPage() {
   // Discount / credit-note claims on this bill (reported by the Deductions card)
   const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
+  const [recurringOpen, setRecurringOpen] = useState(false);
+  const wantsRecurring = useSearchParams().get("recurring") === "1";
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
   const [approveToleranceAck, setApproveToleranceAck] = useState(false);
@@ -237,6 +243,11 @@ export default function VendorBillDetailPage() {
     }
     setLoading(false);
   }, [id, router]);
+
+  const canMakeRecurring = currentUserRole === "admin" && bill?.approval_status === "approved";
+  useEffect(() => {
+    if (wantsRecurring && canMakeRecurring) setRecurringOpen(true);
+  }, [wantsRecurring, canMakeRecurring]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -650,6 +661,30 @@ export default function VendorBillDetailPage() {
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
       <AutoApprovalBanner bill={bill} />
+      {isPreApproved(bill) && (
+        <PaymentTracker
+          bill={bill}
+          holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
+        />
+      )}
+      {currentUserRole === "admin" && bill.approval_status === "approved" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
+          <p>
+            {bill.account_rule
+              ? <>Recurring bill: {bill.billing_account?.account_number} · {bill.billing_account?.label}, usually {formatCurrency(bill.account_rule.expected_amount)} ±{bill.account_rule.tolerance_percent}%.</>
+              : "Does this bill repeat every month or quarter? Make it recurring so the next ones go straight to Accounts."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setRecurringOpen(true)}>
+            {bill.account_rule ? "Edit recurring setup" : "Make this a recurring bill"}
+          </Button>
+        </div>
+      )}
+      {currentUserRole === "admin" && bill.approval_status !== "rejected" && !bill.billing_account_id && (
+        <BillAttachToAccount vendorId={bill.vendor_id} billId={bill.id} onDone={fetchAll} />
+      )}
+      {recurringOpen && (
+        <RecurringSetupDialog bill={bill} open={recurringOpen} onOpenChange={setRecurringOpen} onSaved={fetchAll} />
+      )}
 
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
@@ -669,11 +704,7 @@ export default function VendorBillDetailPage() {
               <Badge variant="secondary" className={BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}>
                 {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
               </Badge>
-              {bill.auto_approved && (
-                <Badge variant="secondary" className={AUTO_APPROVED_BADGE_CLASS}>
-                  Auto-approved
-                </Badge>
-              )}
+              <PreApprovedBadge bill={bill} />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               {vendor?.name ?? "Unknown vendor"}

@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, memberCosecId, uuidToRefId, generatePin } from "@/lib/cosec";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 import { isContractOperational } from "@/lib/constants";
 import { sendDoorPinEmail } from "@/lib/door-pin-email";
+import { deviceCaps, pinPlan, provisionFlags } from "@/lib/device-capabilities";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const addSchema = z.object({
   name:  z.string().min(1).max(80),
@@ -60,6 +64,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to add members");
+  if (denied) return denied;
 
   const body = await request.json();
   const parsed = addSchema.safeParse(body);
@@ -123,7 +129,8 @@ export async function POST(
       try {
         const { data: devices } = await admin
           .from("cosec_devices")
-          .select("id, device_ip, device_port, device_password, supports_biometric")
+          // select("*"): supports_card / supports_pin may not exist until their migration is applied.
+          .select("*")
           .eq("location_id", contract.location_id)
           .eq("is_enabled", true)
           .eq("device_category", "entry_point"); // business_centre devices (conference/meeting rooms) are excluded
@@ -132,12 +139,14 @@ export async function POST(
 
         const cosecUserId = memberCosecId(member.id);
         const cosecRefId  = uuidToRefId(member.id, 1, 49999);
-        const pin         = generatePin();
+        // One PIN across every door the person is on; issued only if a door has a keypad.
+        const pin         = pinPlan(devices).issuePin ? generatePin() : null;
         const validUntil  = contract.end_date ? new Date(contract.end_date) : undefined;
         const now         = new Date().toISOString();
 
         const provisionedOk = await Promise.all(devices.map(async (dev) => {
           try {
+            const flags = provisionFlags(dev);
             await provisionUser(
               { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
               {
@@ -146,8 +155,8 @@ export async function POST(
                 name: parsed.data.name.slice(0, 15),
                 userActive: false,
                 validUntil,
-                pin,
-                selfEnrollmentEnable: true,
+                pin: flags.pin && pin ? pin : undefined,
+                selfEnrollmentEnable: flags.selfEnrollmentEnable,
               }
             );
             await admin.from("cosec_access_users").upsert({
@@ -157,7 +166,7 @@ export async function POST(
               user_type:         "member",
               entity_id:         member.id,
               enrollment_status: "provisioned",
-              access_pin:        pin,
+              access_pin:        flags.pin ? pin : null,
               valid_until:       contract.end_date ?? null,
               provisioned_at:    now,
               updated_at:        now,
@@ -171,13 +180,18 @@ export async function POST(
 
         // Wording depends on the reader: a fingerprint reader's PIN starts the fingerprint
         // set-up; on a card-only reader it is the way in until the member's card is issued.
+        // Doors with no keypad are named in the email; if none has a keypad, no PIN goes out.
         if (!provisionedOk.some(Boolean)) return;
-        const onBiometricReader = devices.some((d, i) => provisionedOk[i] && d.supports_biometric !== false);
+        const okDoors = devices.filter((_, i) => provisionedOk[i]);
+        const okPinDoors = okDoors.filter((d) => deviceCaps(d).pin);
+        if (!pin || okPinDoors.length === 0) return;
+        const noPinDoors = okDoors.filter((d) => !deviceCaps(d).pin).map((d) => (d.label as string | null) ?? "a door");
+        const onBiometricReader = okPinDoors.some((d) => deviceCaps(d).fingerprint);
 
         // Email the enrollment PIN. Not SMS: the only SMS template that fits is the
         // OTP one, which told tenants' staff "Your OTP … do not share" for a door PIN.
         await sendDoorPinEmail({
-          to: parsed.data.email, name: parsed.data.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback",
+          to: parsed.data.email, name: parsed.data.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback", noPinDoors,
           record: { admin, contractId, memberId: member.id, performedBy: dbUser?.id ?? null, validUntil: contract.end_date ?? null },
         });
 
@@ -199,6 +213,8 @@ export async function DELETE(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to remove members");
+  if (denied) return denied;
 
   const { member_id } = await request.json();
   if (!member_id) return NextResponse.json({ error: "member_id required" }, { status: 400 });
@@ -255,7 +271,6 @@ export async function DELETE(
   // Block on all devices (fire-and-forget)
   (async () => {
     try {
-      const { setUserActive } = await import("@/lib/cosec");
       const { data: accessUsers } = await admin
         .from("cosec_access_users")
         .select("id, cosec_user_id, device:cosec_devices(device_ip, device_port, device_password)")
@@ -267,8 +282,8 @@ export async function DELETE(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const dev = au.device as any;
         if (!dev) return;
-        try { await setUserActive({ ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, au.cosec_user_id, false); } catch { /* non-fatal */ }
         await admin.from("cosec_access_users").update({ enrollment_status: "blocked", blocked_at: now, updated_at: now }).eq("id", au.id);
+        await applyDoorChange(admin, { rowId: au.id, device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, cosecUserId: au.cosec_user_id, active: false, queueRejected: true });
       }));
     } catch (err) {
       console.error("[members] block on remove failed:", err);

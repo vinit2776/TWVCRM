@@ -25,7 +25,7 @@ export async function DELETE(
 
   const { data: booking } = await supabase
     .from("bookings")
-    .select("id, total_amount, gst_amount, total_amount_with_gst, status, payment_status, customer_type, contract_id")
+    .select("id, total_amount, gst_amount, total_amount_with_gst, status, payment_status, customer_type, contract_id, booking_aggregator_id")
     .eq("id", id).single();
   if (!booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
 
@@ -39,7 +39,21 @@ export async function DELETE(
       { status: 400 }
     );
   }
-  if (!postCheckout) {
+  const attendeePays = !!booking.booking_aggregator_id && booking.status === "checked_in";
+  if (attendeePays) {
+    // A charge can come off unless its money has already been taken.
+    const { data: others } = await supabase
+      .from("booking_addons").select("total_with_gst").eq("booking_id", id).neq("id", addonId);
+    const { data: taken } = await supabase
+      .from("booking_payments").select("amount, status, payment_mode, payer").eq("booking_id", id);
+    const claimed = (taken || [])
+      .filter((p) => (p.payer ?? "customer") === "customer" && (p.status === "verified" || (p.status === "pending" && p.payment_mode === "upi")))
+      .reduce((s, p) => s + Number(p.amount), 0);
+    const left = (others || []).reduce((s, r) => s + Number(r.total_with_gst), 0);
+    if (claimed > left + 0.5) {
+      return NextResponse.json({ error: "Cannot remove this charge — its money has already been collected." }, { status: 400 });
+    }
+  } else if (!postCheckout) {
     if (booking.payment_status === "paid") {
       return NextResponse.json(
         { error: "Cannot remove charges — payment has already been collected. Issue a refund or waive separately." },

@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { createAdminClient } from "@/lib/supabase/server";
 import { runSpaceMatch } from "@/lib/space-match-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { revokeUnifiVoucher, siteConfigForStoredVoucher } from "@/lib/unifi";
 import { revokeUnifiIssuances } from "@/lib/contract-lifecycle";
-import { setUserActive } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
 
 /**
@@ -192,18 +192,18 @@ async function handler(request: NextRequest) {
 
         await Promise.allSettled(accessUsers.map(async (au) => {
           const dev = devMap.get(au.device_id);
-          if (dev) {
-            try {
-              await setUserActive(
-                { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-                au.cosec_user_id,
-                false,
-              );
-            } catch { /* device may be offline — DB update still proceeds */ }
-          }
           await admin.from("cosec_access_users")
             .update({ enrollment_status: "blocked", blocked_at: nowStr, updated_at: nowStr })
             .eq("id", au.id);
+          if (dev) {
+            await applyDoorChange(admin, {
+              rowId: au.id,
+              device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
+              cosecUserId: au.cosec_user_id,
+              active: false,
+              queueRejected: true,
+            });
+          }
         }));
 
         console.log(`[contract-expiry] COSEC: deactivated ${accessUsers.length} member access user(s)`);

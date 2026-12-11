@@ -1,3 +1,5 @@
+import { AGGREGATOR_PI_CREATED_VIA } from "@/lib/aggregator-booking";
+import { recordAggregatorPayment } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -112,6 +114,29 @@ export async function POST(
   // Tally handoff. So the receipt is recorded on the booking and the statement
   // follows (it settles through the booking's sync), rather than being settled
   // here and leaving the booking unpaid, chased and invoiced a second time.
+  if (statement.booking_id && statement.created_via === AGGREGATOR_PI_CREATED_VIA) {
+    const result = await recordAggregatorPayment(createAdminClient(), {
+      bookingId: statement.booking_id as string,
+      cash: Number(amount),
+      tds: tdsAmount,
+      mode: String(payment_mode),
+      reference: payment_reference || null,
+      notes: notes || null,
+      actorId: dbUser.id,
+    });
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
+    const admin = createAdminClient();
+    const { data: after } = await admin.from("billing_statements").select("payment_status, total_amount").eq("id", id).single();
+    const { data: all } = await admin.from("billing_payments").select("amount, tds_amount").eq("billing_statement_id", id);
+    const paid = totalPaid(all);
+    return NextResponse.json({
+      data: { id: result.paymentId },
+      payment_status: after?.payment_status ?? "unpaid",
+      total_paid: paid,
+      balance_due: Math.max(0, Math.round(Number(after?.total_amount ?? 0)) - paid),
+      closed_report_id: null,
+    });
+  }
   if (statement.booking_id && statement.created_via === "booking_pi") {
     if (tdsAmount > 0) {
       return NextResponse.json({ error: "TDS can't be recorded on a booking PI. Record the cash received." }, { status: 400 });

@@ -15,7 +15,7 @@ export async function GET() {
 
   const { data: rules, error } = await supabase
     .from("procurement_recurring_bill_rules")
-    .select("id, vendor_id, account_id, billing_cycle")
+    .select("id, vendor_id, account_id, billing_cycle, expected_amount, tolerance_percent, max_auto_approve_amount, anchor_bill_id")
     .eq("status", "active")
     .not("account_id", "is", null);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -59,6 +59,10 @@ export async function GET() {
       last_invoice_date: last?.invoice_date ?? null,
       last_amount: last ? Number(last.total_amount) : null,
       state: dueState({ lastInvoiceDate: last?.invoice_date ?? null, billingCycle: r.billing_cycle }),
+      expected_amount: Number(r.expected_amount),
+      tolerance_percent: Number(r.tolerance_percent),
+      max_auto_approve_amount: Number(r.max_auto_approve_amount),
+      anchor_bill_id: r.anchor_bill_id ?? null,
     }];
   });
   return NextResponse.json({ data: sortRecurringRows(rows) });

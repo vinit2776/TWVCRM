@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
 
 /**
@@ -105,7 +105,7 @@ export async function POST(
     deposit_credit_applied_at: appliedAt,
   };
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .update(update)
     .eq("id", id)

@@ -12,13 +12,18 @@ describe("parseUserDetails", () => {
     const xml =
       "<user-id>E123</user-id><name> Priya </name><card1>04A37C19</card1><user-pin>4821</user-pin><user-active>1</user-active>";
     expect(parseUserDetails(xml)).toEqual({
-      cosecUserId: "E123", name: "Priya", nfcCard: "04A37C19", hasPin: true, isActive: true,
+      cosecUserId: "E123", name: "Priya", nfcCard: "04A37C19", hasPin: true, isActive: true, fingerCount: null,
     });
   });
 
   it("treats card 0 and an empty pin as none, and active 0 as inactive", () => {
     const xml = "<user-id>E1</user-id><card1>0</card1><user-pin></user-pin><user-active>0</user-active>";
     expect(parseUserDetails(xml)).toMatchObject({ nfcCard: null, hasPin: false, isActive: false });
+  });
+
+  it("reads the enrolled finger count when the device reports one", () => {
+    expect(parseUserDetails("<user-id>E1</user-id><no-of-finger>2</no-of-finger>")?.fingerCount).toBe(2);
+    expect(parseUserDetails("<user-id>E1</user-id><no-of-finger>0</no-of-finger>")?.fingerCount).toBe(0);
   });
 
   it("returns null for response code 13 and for a missing user id", () => {

@@ -1,5 +1,6 @@
 "use client";
 
+import type { BookingAggregator } from "@/lib/aggregator-booking";
 import { createContext, useContext } from "react";
 import type { Space, PrepaidPurchase } from "@/types";
 import type { BookingCredit, BookingComplimentaryReason } from "@/types";
@@ -148,6 +149,12 @@ export interface BookingFormState {
   setNotes: (v: string | ((prev: string) => string)) => void;
   aggregatorBookingId: string;
   setAggregatorBookingId: (v: string) => void;
+  /** "Booking aggregator (pay later)" is chosen as the customer type. */
+  aggregatorMode: boolean;
+  aggregators: BookingAggregator[];
+  aggregator: BookingAggregator | null;
+  selectAggregator: (id: string) => void;
+  chooseAggregatorMode: (on: boolean) => void;
   purpose: string;
   setPurpose: (v: string) => void;
   loiNumber: string;

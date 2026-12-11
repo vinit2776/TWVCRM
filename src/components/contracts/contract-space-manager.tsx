@@ -18,6 +18,8 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import type { ContractSpaceAllocation, SpaceUnitType } from "@/types";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractPaperwork } from "@/lib/contract-proposal-roles";
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
@@ -90,6 +92,10 @@ export function ContractSpaceManager({
   const [allocations, setAllocations] = useState<ContractSpaceAllocation[]>([]);
   const [loading, setLoading] = useState(true);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  const { user } = useCurrentUser();
+  const mayAdd = canManageContractPaperwork(user?.role);
+  // Unlinking is admin / manager only, as the API has it.
+  const mayUnlink = user?.role === "admin" || user?.role === "manager";
 
   // Unit picker state
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -271,7 +277,7 @@ export function ContractSpaceManager({
               </span>
             )}
           </CardTitle>
-          {isEditable && locationId && (
+          {mayAdd && isEditable && locationId && (
             <Button size="sm" variant="outline" onClick={openPicker} className={`h-7 text-xs ${isLive ? "border-teal-300 hover:bg-teal-50" : ""}`}>
               <Plus className="mr-1 h-3 w-3" />
               Add Unit
@@ -350,7 +356,7 @@ export function ContractSpaceManager({
                   </div>
                   {isLocked ? (
                     <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  ) : (
+                  ) : mayUnlink && (
                     <Button
                       variant="ghost"
                       size="icon"

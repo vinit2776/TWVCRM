@@ -34,6 +34,11 @@ export interface RecurringAccountRow {
   last_invoice_date: string | null;
   last_amount: number | null;
   state: DueState;
+  /** The limits a bill must stay within to skip approval, and the bill that set the account up. */
+  expected_amount?: number;
+  tolerance_percent?: number;
+  max_auto_approve_amount?: number;
+  anchor_bill_id?: string | null;
 }
 
 /** Due accounts first, then by vendor, so what still needs a bill is at the top. */

@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
 import { logIssueEvent } from "@/lib/facility";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { headlineRequest, spendState, type SpendBill, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
+import { headlineRequest, spendState, type SpendBill, type SpendPettyEntry, pettyRemaining, type SpendBucket, type SpendPerson, type SpendRequest } from "@/lib/task-spend";
 import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
 
 export interface SpendRow extends SpendRequest {
@@ -62,7 +62,7 @@ export async function loadSpendRows(
     }
 
     // Bills reach a spend through its PO, or name it directly when the approver chose no PO.
-    const billCols = "id, bill_number, po_id, task_spend_pr_id, approval_status, payment_status, total_amount, amount_paid";
+    const billCols = "id, bill_number, po_id, task_spend_pr_id, approval_status, payment_status, total_amount, amount_paid, created_at, approved_at, payment_batch_date";
     const poIds = (orders ?? []).map((o) => o.id as string);
     const [byPo, direct] = await Promise.all([
       poIds.length
@@ -83,7 +83,23 @@ export async function loadSpendRows(
         payment_status: b.payment_status,
         total_amount: Number(b.total_amount),
         amount_paid: Number(b.amount_paid ?? 0),
+        created_at: b.created_at ?? null,
+        approved_at: b.approved_at ?? null,
+        payment_batch_date: b.payment_batch_date ?? null,
       }));
+    }
+
+    // Petty cash expenses name the spend they pay. Fails harmlessly before migration 00807.
+    const { data: petty, error: pettyError } = await client
+      .from("petty_cash_entries")
+      .select("id, entry_number, status, amount, rejection_note, withdrawn_at, created_at, task_spend_pr_id")
+      .in("task_spend_pr_id", rows.map((r) => r.id));
+    for (const row of rows) {
+      row.petty = pettyError
+        ? []
+        : ((petty ?? []) as (SpendPettyEntry & { task_spend_pr_id: string })[])
+            .filter((e) => e.task_spend_pr_id === row.id)
+            .map((e) => ({ ...e, amount: Number(e.amount) }));
     }
   }
   return { rows, error: null };
@@ -151,4 +167,76 @@ export async function recordSpendDecision(
 export async function isPaidEarlierRequest(client: SupabaseClient, prId: string): Promise<boolean> {
   const { data } = await client.from("purchase_requests").select("*").eq("id", prId).maybeSingle();
   return !!data?.spend_paid_on;
+}
+
+/**
+ * For petty cash expenses that pay a task spend: which spend, and whether the amount fits what was
+ * approved, so the approver can confirm in one tap. Empty before migration 00807.
+ */
+export async function loadEntryTaskSpend(admin: SupabaseClient, entryIds: string[]) {
+  const out: Record<string, { pr_number: string; issue_id: string; issue_number: string | null; approved_amount: number; covered: number; fits: boolean }> = {};
+  if (!entryIds.length) return out;
+  const { data: linked, error } = await admin.from("petty_cash_entries").select("id, task_spend_pr_id").in("id", entryIds).not("task_spend_pr_id", "is", null);
+  if (error || !linked?.length) return out;
+  const prIds = [...new Set(linked.map((l) => l.task_spend_pr_id as string))];
+  const [{ data: prs }, { data: all }] = await Promise.all([
+    admin.from("purchase_requests").select("id, pr_number, total_estimated_amount, facility_issue_id").in("id", prIds),
+    admin.from("petty_cash_entries").select("task_spend_pr_id, amount, status, withdrawn_at").in("task_spend_pr_id", prIds),
+  ]);
+  const issueIds = [...new Set((prs ?? []).map((p) => p.facility_issue_id as string))];
+  const { data: issues } = issueIds.length ? await admin.from("facility_issues").select("id, issue_number").in("id", issueIds) : { data: [] };
+  for (const l of linked) {
+    const pr = (prs ?? []).find((p) => p.id === l.task_spend_pr_id);
+    if (!pr) continue;
+    const covered = (all ?? [])
+      .filter((e) => e.task_spend_pr_id === pr.id && e.status !== "rejected" && !e.withdrawn_at)
+      .reduce((n, e) => n + Number(e.amount), 0);
+    out[l.id as string] = {
+      pr_number: pr.pr_number,
+      issue_id: pr.facility_issue_id,
+      issue_number: (issues ?? []).find((i) => i.id === pr.facility_issue_id)?.issue_number ?? null,
+      approved_amount: Number(pr.total_estimated_amount),
+      covered,
+      fits: covered <= Number(pr.total_estimated_amount) + 0.005,
+    };
+  }
+  return out;
+}
+
+const rupees = (n: number) => `₹${Number(n).toLocaleString("en-IN")}`;
+
+/**
+ * Why a petty cash expense cannot be tied to this task spend, or null when it can. The spend must be
+ * approved with no PO and not already paid another way, and all live expenses together may not pass
+ * the approved amount. `excludeEntryId` is the expense being resubmitted, so it is not counted twice.
+ */
+export async function pettySpendBlockReason(
+  admin: SupabaseClient,
+  prId: string,
+  amount: number,
+  excludeEntryId?: string
+): Promise<{ reason: string | null; issueId: string | null }> {
+  const { data: pr } = await admin.from("purchase_requests").select("*").eq("id", prId).maybeSingle();
+  if (!pr || !pr.facility_issue_id) return { reason: "That is not a task spend", issueId: null };
+  const { rows } = await loadSpendRows(admin, pr.facility_issue_id);
+  const row = rows.find((r) => r.id === prId);
+  if (!row) return { reason: "That is not a task spend", issueId: pr.facility_issue_id };
+  const issueId = pr.facility_issue_id as string;
+  if (row.status !== "approved" || row.spend_po_required !== false) {
+    return { reason: "Only an approved task spend with no purchase order can be paid from petty cash", issueId };
+  }
+  if (row.spend_paid_on || (row.bills?.length ?? 0) > 0 || (row.po_numbers?.length ?? 0) > 0) {
+    return { reason: "This spend is already being paid another way (a vendor bill, a staff claim or a past payment)", issueId };
+  }
+  const others = (row.petty ?? []).filter((e) => e.id !== excludeEntryId);
+  const left = pettyRemaining(Number(row.total_estimated_amount), others);
+  if (amount > left + 0.005) {
+    return {
+      reason: left > 0
+        ? `Only ${rupees(left)} of the approved ${rupees(Number(row.total_estimated_amount))} is left. Ask the approver to approve the extra first`
+        : `The approved ${rupees(Number(row.total_estimated_amount))} is already covered by petty cash expenses. Ask the approver to approve the extra first`,
+      issueId,
+    };
+  }
+  return { reason: null, issueId };
 }

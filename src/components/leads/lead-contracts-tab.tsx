@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { canManageContracts } from "@/lib/contract-proposal-roles";
+import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
 import { Plus, ScrollText, MoreHorizontal, Eye, CheckCircle2, XCircle, Send, Mail, Clock, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,6 +48,8 @@ type KycSummary = Record<string, { deferred: number; pending: number; uploaded: 
 
 export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
   const router = useRouter();
+  const { user } = useCurrentUser();
+  const canManage = canManageContracts(user?.role);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [loading, setLoading] = useState(true);
   const [contractFormOpen, setContractFormOpen] = useState(false);
@@ -145,10 +149,12 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle className="text-base">Contracts</CardTitle>
-          <Button size="sm" onClick={() => setContractFormOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            New Contract
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={() => setContractFormOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              New Contract
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
           {contracts.length === 0 ? (
@@ -156,7 +162,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
               icon={ScrollText}
               title="No contracts yet"
               description="Create a contract for this lead."
-              actionLabel="Create Contract"
+              actionLabel={canManage ? "Create Contract" : undefined}
               onAction={() => setContractFormOpen(true)}
             />
           ) : (
@@ -263,7 +269,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                               <Eye className="mr-2 h-4 w-4" />
                               View
                             </DropdownMenuItem>
-                            {c.status === "draft" && (
+                            {canManage && c.status === "draft" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
@@ -274,7 +280,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "sent" && (
+                            {canManage && c.status === "sent" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "viewed")} disabled={updatingId === c.id}>
@@ -291,7 +297,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "viewed" && (
+                            {canManage && c.status === "viewed" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "accepted")} disabled={updatingId === c.id}>
@@ -304,7 +310,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "accepted" && (
+                            {canManage && c.status === "accepted" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "active")} disabled={updatingId === c.id}>
@@ -313,7 +319,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "active" && (
+                            {canManage && c.status === "active" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem

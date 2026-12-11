@@ -9,11 +9,13 @@
  * the state transitions this module implements.
  */
 
+import { isBookingProforma } from "@/lib/aggregator-booking";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { HandoffState } from "@/lib/tally-handoff";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
 import { syncNocOnPaid } from "@/lib/noc/payment-sync";
+import { createAdminClient } from "@/lib/supabase/server";
 
 /** Where per-event intimations land. EMAIL_REPLY_TO is the canonical accounts inbox. */
 const ACCOUNTS_INBOX_EMAIL = EMAIL_REPLY_TO;
@@ -293,7 +295,7 @@ export async function handleStatementPaid(
   // A booking's PI statement is chased in Receivables only. The booking's own
   // GST task is the one Tally handoff, so this must never queue a second one.
   const owner = statement as unknown as { booking_id: string | null; created_via: string | null };
-  if (owner.booking_id && owner.created_via === "booking_pi") return;
+  if (owner.booking_id && isBookingProforma(owner.created_via)) return;
 
   // Supabase types nested FKs as arrays even when the FK is single-row.
   const contract = (statement as unknown as {
@@ -354,7 +356,12 @@ export async function handleStatementPaid(
       .eq("id", proposalId)
       .maybeSingle();
     if (proposalRow && proposalRow.payment_status !== "paid") {
-      await supabase
+      // Service role: signed-in users have no write access to proposals, and
+      // callers may pass their session client.
+      const { data: performer } = performedBy
+        ? await supabase.from("users").select("auth_id").eq("id", performedBy).maybeSingle()
+        : { data: null };
+      const { error: mirrorErr } = await createAdminClient(performer?.auth_id ?? undefined)
         .from("proposals")
         .update({
           payment_status: "paid",
@@ -364,6 +371,7 @@ export async function handleStatementPaid(
           payment_reference: `statement:${statementId}`,
         })
         .eq("id", proposalId);
+      if (mirrorErr) console.error("[handoff] proposal payment mirror failed:", mirrorErr.message);
     }
   }
 

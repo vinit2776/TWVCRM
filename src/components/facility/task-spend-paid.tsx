@@ -52,9 +52,13 @@ export interface PaidRecord {
   has_bill?: boolean;
   can_confirm?: boolean;
   can_repay?: boolean;
+  spend_claim_amount?: number | null;
+  can_claim?: boolean;
+  can_withdraw_claim?: boolean;
+  can_return_claim?: boolean;
 }
 
-async function uploadBill(issueId: string, prId: string, file: File): Promise<boolean> {
+export async function uploadBill(issueId: string, prId: string, file: File): Promise<boolean> {
   const form = new FormData();
   form.set("pr_id", prId);
   form.set("file", file);

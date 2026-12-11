@@ -207,7 +207,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); }
       else toast.error(result.error || "Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));
@@ -243,7 +243,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); }
       else toast.error(result.error || "Failed to restore");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));

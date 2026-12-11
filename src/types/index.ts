@@ -1282,6 +1282,7 @@ export type AuditEntityType =
   | "booking"
   | "booking_payment"
   | "booking_credit"
+  | "booking_aggregator"
   | "lead_caution"
   | "refund_request"
   | "app_setting"
@@ -1565,6 +1566,9 @@ export interface Booking {
   prepaid_topup_amount?: number;
   notes?: string;
   aggregator_booking_id?: string;
+  /** Set when a booking aggregator pays for the room after the event. */
+  booking_aggregator_id?: string | null;
+  booking_aggregator?: { id: string; name: string; billing_email: string } | null;
   // Number of attendees collected at booking time — used to determine how
   // many WiFi vouchers to issue (1 voucher supports 2 device logins).
   num_attendees?: number | null;
@@ -1631,6 +1635,8 @@ export type BookingPaymentRecordStatus = "pending" | "verified" | "rejected";
 
 export interface BookingPayment {
   id: string;
+  /** Who paid: the person at the counter, or a booking aggregator. */
+  payer?: "customer" | "aggregator";
   booking_id: string;
   amount: number;
   payment_mode: BookingPaymentMode;

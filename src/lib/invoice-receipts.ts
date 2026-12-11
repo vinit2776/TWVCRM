@@ -4,6 +4,7 @@
  * older record taken before a month has a statement, so callers add it on top.
  */
 
+import { isBookingProforma } from "@/lib/aggregator-booking";
 import { balanceDue, totalPaid, type SettlementPayment } from "@/lib/settlement";
 
 export interface InvoiceWithPayments {
@@ -66,7 +67,7 @@ export interface RevenueStatement {
  * security deposit is held, not earned.
  */
 export function revenueStream(s: RevenueStatement | null): "contracts" | "other_invoices" | null {
-  if (s?.created_via === "booking_pi") return null;
+  if (isBookingProforma(s?.created_via)) return null;
   if (s?.invoice?.attribution_purpose === "security_deposit") return null;
   return s?.contract_id || s?.proposal_id || s?.invoice?.contract_id ? "contracts" : "other_invoices";
 }

@@ -40,8 +40,13 @@ export async function createClient() {
  *
  * The base @supabase/supabase-js createClient has no cookie/session
  * management, so the service-role key is used as-is and RLS is bypassed.
+ *
+ * Pass `actorAuthId` (the signed-in user's auth id) when writing on a user's
+ * behalf: the database's payment-field audit trigger has no session to read on
+ * a service-role request and takes the actor from this header (migration
+ * 00792). Verify the session first; the id grants nothing by itself.
  */
-export function createAdminClient() {
+export function createAdminClient(actorAuthId?: string) {
   return createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
@@ -50,6 +55,7 @@ export function createAdminClient() {
         persistSession: false,
         autoRefreshToken: false,
       },
+      ...(actorAuthId ? { global: { headers: { "x-actor-auth-id": actorAuthId } } } : {}),
     }
   );
 }

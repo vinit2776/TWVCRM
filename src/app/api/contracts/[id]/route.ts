@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { loadDepositCollection } from "@/lib/deposit-instalment-server";
 import { partialDepositWarning } from "@/lib/deposit-activation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { CONTRACT_MANAGE_ROLES, canEditContractFields } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { syncAddonsToContractTerm } from "@/lib/contract-addon-sync";
 import { autoUpdateLeadStatus } from "@/lib/auto-status";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
@@ -17,7 +20,6 @@ import {
   canAcceptProrataShortfall,
   prorataShortfallWarning,
 } from "@/lib/prorata-shortfall";
-import { setUserActive } from "@/lib/cosec";
 import { createUnifiVoucher, revokeUnifiVoucher, calcVoucherMinutes, siteConfigFromLocation, siteConfigForStoredVoucher, buildVoucherNote, isUnifiLocation } from "@/lib/unifi";
 import { buildContractDepositSnapshot } from "@/lib/proposal-deposit-claim";
 import { resolveContractCommitment } from "@/lib/contract-commitment";
@@ -169,6 +171,12 @@ export async function PATCH(
     return NextResponse.json({ error: "No valid fields" }, { status: 400 });
   }
 
+  // Resolve the CRM user ID early — needed for _by actor columns and audit log
+  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
+  if (!canEditContractFields(dbUser?.role, Object.keys(allowedFields))) {
+    return NextResponse.json({ error: "Your role cannot make this change to a contract" }, { status: 403 });
+  }
+
   const { data: oldContract } = await supabase.from("contracts").select("*").eq("id", id).single();
   if (!oldContract) {
     return NextResponse.json({ error: "Contract not found" }, { status: 404 });
@@ -258,8 +266,6 @@ export async function PATCH(
       }, { status: 409 });
     }
   }
-  // Resolve the CRM user ID early — needed for _by actor columns and audit log
-  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
 
   // Term / lock-in agreed on the proposal stay locked after creation too —
   // same gate as POST /api/contracts. Contracts from proposals that predate
@@ -682,7 +688,7 @@ export async function PATCH(
     }
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("contracts")
     .update(allowedFields)
     .eq("id", id)
@@ -1044,16 +1050,17 @@ export async function PATCH(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const dev = au.device as any;
           if (!dev) return;
-          try {
-            await setUserActive(
-              { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-              au.cosec_user_id,
-              false
-            );
-          } catch { /* non-fatal — device may be offline */ }
           await admin.from("cosec_access_users")
             .update({ enrollment_status: "blocked", blocked_at: now, updated_at: now })
             .eq("id", au.id);
+          // If the door is offline this stays queued and the events cron applies it later.
+          await applyDoorChange(admin, {
+            rowId: au.id,
+            device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
+            cosecUserId: au.cosec_user_id,
+            active: false,
+            queueRejected: true,
+          });
         }));
       } catch (err) {
         console.error("[contract-terminate] COSEC member block failed:", err);
@@ -1198,6 +1205,8 @@ export async function DELETE(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "Only admins, managers and sales reps can delete a draft contract");
+  if (denied) return denied;
 
   // Only allow deletion of draft contracts
   const { data: contract } = await supabase.from("contracts").select("*").eq("id", id).single();
@@ -1206,7 +1215,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Only draft contracts can be deleted" }, { status: 400 });
   }
 
-  const { error } = await supabase.from("contracts").delete().eq("id", id);
+  const { error } = await createAdminClient(user.id).from("contracts").delete().eq("id", id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   // If this was a renewal draft, restore the parent contract to "active"

@@ -16,6 +16,8 @@ import {
 import { readVoRemindersMode } from "@/lib/vo-reminder-send";
 import { ownedByVoReminder } from "@/lib/vo-adhoc-statements";
 import { fetchDunnableReceivables } from "@/lib/receivable-fetch";
+import { isBookingProforma } from "@/lib/aggregator-booking";
+import { sendAggregatorReminders } from "@/lib/booking-aggregator-reminder";
 
 // This used to be 60s. Sends are sequential (~2s each: email + WhatsApp), so the run was
 // killed ~25 sends in, every day, before the health ping — and the rest of the due
@@ -123,7 +125,7 @@ export async function GET(request: NextRequest) {
   for (const s of ordered) {
     // A booking's PI is chased in the second pass (it has no contract, proposal or
     // invoice to find the customer through), so it is not counted as skipped here.
-    if (s.created_via === "booking_pi") continue;
+    if (isBookingProforma(s.created_via)) continue;
     if (ownedByVoReminder({ statement_type: s.statement_type as string | null, created_via: s.created_via as string | null, case_id: s.case_id as string | null }, voMode)) continue;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const contract: any = s.contract;
@@ -248,6 +250,11 @@ export async function GET(request: NextRequest) {
   sent += other.sent; skipped += other.skipped; errors += other.errors; deferred += other.deferred;
   linkIssues.push(...other.linkIssues);
 
+  // Booking aggregators: one email each, for everything they have not paid.
+  const aggregatorResults = await sendAggregatorReminders(admin, { dry, force });
+  sent += aggregatorResults.filter((r) => r.status === "sent").length;
+  errors += aggregatorResults.filter((r) => r.status === "error").length;
+
   const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   await pingCronHealth("cron/payment-reminder", errors > 0 ? "error" : "ok", {
     sent, skipped, errors, deferred,
@@ -268,7 +275,7 @@ export async function GET(request: NextRequest) {
     link_issues: linkIssues,
     undelivered_count: undelivered.length,
     undelivered_statements: undelivered,
-    summary, other_summary: other.summary,
+    summary, other_summary: other.summary, aggregator_summary: aggregatorResults,
   });
 }
 

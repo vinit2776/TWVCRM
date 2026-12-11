@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 import { sendDoorPinEmail, doorPinEmailProblem } from "@/lib/door-pin-email";
+import { deviceCaps } from "@/lib/device-capabilities";
 
 const schema = z.object({
   member_id: z.string().uuid(),
@@ -25,27 +26,41 @@ export async function POST(request: NextRequest) {
 
   const [{ data: member }, { data: accessRows }] = await Promise.all([
     admin.from("contract_members").select("name, email, contract_id").eq("id", parsed.data.member_id).single(),
+    // All of the member's doors, not only those holding a PIN: a door with no keypad
+    // holds none, and the email must say the PIN does not work there.
     admin.from("cosec_access_users")
-      .select("access_pin, valid_until, device:cosec_devices(supports_biometric)")
+      .select("access_pin, valid_until, device:cosec_devices(*)")
       .eq("entity_id", parsed.data.member_id)
       .eq("user_type", "member")
-      .not("access_pin", "is", null),
+      .neq("enrollment_status", "deleted"),
   ]);
 
   if (!member) return NextResponse.json({ error: "Member not found" }, { status: 404 });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = (accessRows ?? []) as any[];
-  if (rows.length === 0) return NextResponse.json({ error: "No enrollment PIN found — member may not be provisioned yet" }, { status: 404 });
+  const allRows = (accessRows ?? []) as any[];
+  const pinRows = allRows.filter((r) => r.access_pin && deviceCaps(r.device ?? {}).pin);
+  if (pinRows.length === 0) {
+    const onlyNoKeypad = allRows.length > 0 && allRows.every((r) => !deviceCaps(r.device ?? {}).pin);
+    return NextResponse.json(
+      {
+        error: onlyNoKeypad
+          ? "None of this person's doors has a keypad, so there is no PIN to send. Their fingerprint is set up at the door."
+          : "No enrollment PIN found — member may not be provisioned yet",
+      },
+      { status: onlyNoKeypad ? 422 : 404 }
+    );
+  }
   // Fingerprint readers: the PIN starts fingerprint set-up. Card-only readers: it is the
   // way in until the member's card is issued. Same PIN either way, different wording.
-  const onBiometricReader = rows.some((r) => r.device?.supports_biometric !== false);
-  const accessUser = rows[0];
+  const onBiometricReader = pinRows.some((r) => deviceCaps(r.device ?? {}).fingerprint);
+  const noPinDoors = allRows.filter((r) => !deviceCaps(r.device ?? {}).pin).map((r) => (r.device?.label as string | undefined) ?? "a door");
+  const accessUser = pinRows[0];
 
   const pin = accessUser.access_pin;
 
   const { data: dbUser } = await supabase.from("users").select("id").eq("auth_id", user.id).single();
   const emailed = await sendDoorPinEmail({
-    to: member.email, name: member.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback",
+    to: member.email, name: member.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback", noPinDoors,
     record: { admin, contractId: member.contract_id, memberId: parsed.data.member_id, performedBy: dbUser?.id ?? null, validUntil: accessUser.valid_until ?? null },
   });
   if (!emailed.sent) {
