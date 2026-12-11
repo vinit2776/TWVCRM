@@ -244,6 +244,17 @@ A book's `current_balance` is the sum of its `petty_cash_ledger` rows (migration
 1. **Procurement** (`/procurement/bills/[id]`): Create bills, attach invoices. `admin` approves/rejects — `manager` cannot (`canApproveOrReject` in `src/app/api/procurement/bills/[id]/route.ts` is `role === "admin"`). **No payment recording here.**
 2. **Finance > Acc Payables** (`/accounting/vendor-payments/[id]`): `accounts`/`admin`/`office_admin` record payments on approved bills only. Uses `VendorEmailBanner` (`src/components/finance-intelligence/vendor-email-banner.tsx`) to prompt for missing vendor emails.
 
+### Vendor bill deductions (credit notes, discounts, damage recovery)
+
+A **deduction** permanently lowers what we owe a vendor on a bill (defective material, damage to our property, an agreed discount). It is **not** `approved_amount`, which is a payment *hold* (pending delivery, QC hold) and leaves the debt unchanged. Tables `vendor_bill_deductions` + `vendor_bill_deduction_files` (migration `00757`, writes via service role only). Rules and helpers: `src/lib/procurement/bill-deductions.ts` (pure, tested), `bill-deductions-server.ts` (add + approval reset).
+
+- **Who:** the uploader or an approver can **claim** one, with a reason and proof (credit note, photos, estimate), from the new-bill form or the bill page. Only an **admin** decides each claim (accept / accept for less with a note / reject with a note), and only while the bill is `pending`.
+- **Approval:** a bill can't be approved while any claim is undecided (`DEDUCTIONS_UNDECIDED`). Approving snapshots the accepted totals into `vendor_bills.deduction_amount` / `deduction_gst` (`00759`); decisions are then locked. A new claim on an approved bill (allowed until the first payment) resets it to `pending` after a confirmation; accepted claims stay accepted.
+- **Net payable** = approved base (or `total_amount`) + `gst_amount` − `deduction_amount` − `deduction_gst`. `total_amount` is the amount **before GST**. Use `billPayableCeiling()` (TS) / `vendor_bill_payable_ceiling()` (SQL) — never the inline `approved_amount + gst_amount`. It is applied in record payment, batch payment, payment reversal and PO-advance apply, and shown on the bill page, Acc Payables, Payables and the batch-pay dialog.
+- **Credit note awaited:** an accepted deduction without the vendor's credit note file shows a flag; it never blocks approval or payment. The file can be attached in any state.
+- **Not netted (still pre-deduction approximations):** the daily digest, procurement dashboard, vendor insights, cash-aging, bills export and the procurement home page. A credit note that arrives *after* payment is recorded only; settling it is a manual refund/advance.
+- TDS: the payment dialog pre-fills the base net of accepted deductions when any exist; Accounts can change it.
+
 `vendor_bills`, `vendor_bill_payments` and `vendor_bill_tds` are **server-write only** (migration `00789`): signed-in users can read them, not write them. A new write goes through an API route that checks the role and then uses `createAdminClient()`. `src/lib/__tests__/vendor-bill-server-writes.test.ts` enforces this.
 
 ### Price tolerance (goods POs)
