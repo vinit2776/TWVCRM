@@ -18,7 +18,7 @@ import {
   type BillDeductionStatus,
 } from "@/lib/constants";
 import {
-  billGrossPayable,
+  acceptedDeductionTotal,
   creditNoteAwaited,
   deductionGross,
   validateDecision,
@@ -90,7 +90,8 @@ export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, tota
   const locked = approvalStatus === "withdrawn" || paymentStatus !== "unpaid";
   const wasApproved = approvalStatus === "approved";
   const visible = (rows ?? []).filter((r) => r.status !== "withdrawn");
-  const gross = billGrossPayable(totalAmount, gstAmount);
+  // Accepted claims count even while the bill is pending (the bill's own snapshot is zero until re-approval).
+  const acceptedGross = acceptedDeductionTotal(visible.map(toLike));
   const baseRate = totalAmount > 0 && gstAmount > 0 ? Math.round((gstAmount / totalAmount) * 10000) / 100 : 0;
 
   if (rows === null) return null;
@@ -208,9 +209,9 @@ export function BillDeductionsCard({ billId, approvalStatus, paymentStatus, tota
             gstRatePercent={baseRate}
             billTotal={totalAmount}
             billGst={gstAmount}
+            alreadyDeducted={acceptedGross}
             single
           />
-          <p className="text-xs text-muted-foreground">Invoice incl. GST: {formatCurrency(gross)}</p>
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setAdding(false)}>Cancel</Button>
             <Button disabled={saving} onClick={save}>
