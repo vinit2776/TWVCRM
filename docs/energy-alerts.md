@@ -1,14 +1,14 @@
 # Energy slot alerts
 
 Admin → Energy Alerts (`/admin/energy-alerts`). Tells staff when a location's power use strays
-from what is usual for that 15-minute slot, without emailing on every slot.
+from the normal range for that 15-minute slot, without emailing on every slot.
 
 ## What it watches
 
 One thing: the **average power (kW) of the location's default OneGrid meter for each 15-minute slot**
 (derived from the difference between consecutive cumulative-energy readings). It does not watch voltage,
 current, power factor, cost or the day's total kWh; the ledger only stores energy readings. The rule editor
-says this at the top, names the meter, and draws today's usual kW with the band where the rule triggers
+says this at the top, names the meter, and draws today's usual kW with the band outside which the rule triggers
 (`GET /api/energy-alerts/curve`, band applied client-side so the sliders redraw instantly).
 
 ## How it decides
@@ -18,12 +18,16 @@ says this at the top, names the meter, and draws today's usual kW with the band 
   (`src/lib/energy-alerts/baseline.ts`). Needs at least 3 comparable days, and there is **no
   fallback to other kinds of day** — a thin Saturday stays silent rather than being compared with
   weekdays. Days that had a real alert episode are left out of "usual".
-- **Out of band** = more than `tolerance_pct` from usual AND at least `min_kw` away, in the rule's direction.
+- **Normal range** = what those days actually reached within 30 minutes either side of the slot
+  (10th percentile of each day's lowest to 90th percentile of each day's highest), so an early or late
+  switch-on is not a fault.
+- **Out of range** = past an edge of the normal range by more than `tolerance_pct` of that edge AND by at
+  least `min_kw`, in the rule's direction. "Usual" is only used to describe how far off it is.
 - **Episodes** (`src/lib/energy-alerts/engine.ts`, pure and unit-tested): a deviation is notified once
   it has lasted `persist_slots`; after that it is one open episode. Further emails only on a worsening
-  step (1×/2×/4× tolerance) or a reminder (`std` = 2h/6h/24h, max 3; `4h` = every 4h, max 6; `none`).
-  It closes only after `recover_slots` consecutive slots under 60% of tolerance, so hovering at the
-  edge does not flap. Acknowledging stops reminders; a worsening step can still email.
+  step (1×/2×/4× the trigger margin: the larger of `tolerance_pct` of the range edge and `min_kw`) or a reminder (`std` = 2h/6h/24h, max 3; `4h` = every 4h, max 6; `none`).
+  It closes only after `recover_slots` consecutive slots inside the normal range, or past it by under
+  60% of the trigger margin, so hovering at the trigger point does not flap. Acknowledging stops reminders; a worsening step can still email.
 - **Caps / safety**: `daily_cap` per rule (extras recorded as `held`), mute for N hours, test mode,
   and the global gate below. The unique `(rule_id, slot_ts, kind)` on `energy_alert_events` is the
   claim that stops a retried or overlapping run deciding twice; one open episode per rule is a partial unique index.

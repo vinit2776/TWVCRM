@@ -1,5 +1,5 @@
-// What the rule editor draws: the usual kW curve for today (what each slot is compared
-// against) and today's readings so far. Pure; the tolerance band is applied by the caller
+// What the rule editor draws: the usual kW and normal range for today (what each slot is
+// compared against) and today's readings so far. Pure; the trigger margin is applied by the caller
 // so moving a slider needs no refetch.
 
 import { istToday, type HolidayEntry, type LedgerBucket } from "@/lib/energy-baseline";
@@ -16,6 +16,8 @@ export interface CurveSlot {
   k: number; // 15-minute slot of the IST day, 0..95
   time: string; // HH:MM IST
   typical: number | null; // usual kW for this slot
+  low: number | null; // normal range for this slot
+  high: number | null;
   actual: number | null; // today's average kW over this slot, null until it has completed
 }
 
@@ -44,6 +46,8 @@ export function buildCurvePreview(
   let lastSlot: number | null = null;
   curve?.forEach((v, k) => { if (v != null) lastSlot = k; });
 
+  const r2 = (v: number | null) => (v == null ? null : Math.round(v * 100) / 100);
+
   return {
     date: today,
     dayLabel: DAY_CLASS_LABELS[usual.dayClass],
@@ -54,8 +58,10 @@ export function buildCurvePreview(
     slots: Array.from({ length: 96 }, (_, k) => ({
       k,
       time: slotTime(k),
-      typical: usual.typical[k] == null ? null : Math.round(usual.typical[k]! * 100) / 100,
-      actual: curve && curve[k] != null ? Math.round(curve[k]! * 100) / 100 : null,
+      typical: r2(usual.typical[k]),
+      low: r2(usual.low[k]),
+      high: r2(usual.high[k]),
+      actual: r2(curve?.[k] ?? null),
     })),
   };
 }

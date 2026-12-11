@@ -1,6 +1,8 @@
-// "Usual for this slot": the median kW of the same 15-minute slot over the last 30
-// days of the same kind of day (Mon–Fri / Saturday / Sunday & holiday). It reuses the
-// ledger helpers behind the Usage screen so an alert and that screen agree.
+// "Usual for this slot" and "normal range for this slot", over the last 30 days of the
+// same kind of day (Mon–Fri / Saturday / Sunday & holiday). Usual is the median kW of the
+// slot. The normal range is what those days actually reached within RANGE_WINDOW_SLOTS
+// either side of it, so a start or switch-off half an hour early or late is not a fault,
+// leaving out the most extreme tenth at each end. It reuses the ledger helpers behind the Usage screen so an alert and that screen agree.
 
 import { buildDayCurves, type DayCurve } from "@/lib/energy-peak";
 import {
@@ -16,6 +18,9 @@ export const ALERT_BASELINE_DAYS = 30;
 export const MIN_PEER_DAYS = 3;
 // A slot needs this many peer readings for its own median.
 const MIN_SLOT_PEERS = 3;
+// ±30 minutes.
+export const RANGE_WINDOW_SLOTS = 2;
+export const RANGE_PERCENTILE = 0.9;
 
 export interface BaselineCtx {
   curves: Map<string, DayCurve>;
@@ -26,6 +31,8 @@ export interface BaselineCtx {
 
 export interface TypicalCurve {
   typical: (number | null)[];
+  low: (number | null)[];
+  high: (number | null)[];
   peers: number;
   dayClass: DayClass;
 }
@@ -51,6 +58,26 @@ function median(values: (number | null)[]): number | null {
   return (v[Math.floor(mid)] + v[Math.ceil(mid)]) / 2;
 }
 
+/** Linear-interpolated percentile (0..1) of a non-empty list. */
+function percentile(values: number[], p: number): number {
+  const s = [...values].sort((a, b) => a - b);
+  const i = (s.length - 1) * p;
+  return s[Math.floor(i)] + (s[Math.ceil(i)] - s[Math.floor(i)]) * (i - Math.floor(i));
+}
+
+function rangeAt(curves: DayCurve[], k: number): { low: number; high: number } | null {
+  const mins: number[] = [];
+  const maxs: number[] = [];
+  for (const c of curves) {
+    const near = c.slice(Math.max(0, k - RANGE_WINDOW_SLOTS), k + RANGE_WINDOW_SLOTS + 1).filter((v): v is number => v != null);
+    if (near.length === 0) continue;
+    mins.push(Math.min(...near));
+    maxs.push(Math.max(...near));
+  }
+  if (maxs.length < MIN_SLOT_PEERS) return null;
+  return { low: percentile(mins, 1 - RANGE_PERCENTILE), high: percentile(maxs, RANGE_PERCENTILE) };
+}
+
 /** The usual 96-slot kW curve for `date`, from days before it. Days in `exclude` (days that
  *  already had a real alert episode) are left out so a fault cannot drag "usual" up to meet itself. */
 export function typicalFor(ctx: BaselineCtx, date: string): TypicalCurve {
@@ -62,8 +89,15 @@ export function typicalFor(ctx: BaselineCtx, date: string): TypicalCurve {
   const peerDays = complete.filter((d) => dayClassOf(d.date, d.dayType) === dayClass);
   const peerCurves = peerDays.map((d) => ctx.curves.get(d.date)).filter((c): c is DayCurve => c != null);
   const typical: (number | null)[] = new Array(96).fill(null);
+  const low: (number | null)[] = new Array(96).fill(null);
+  const high: (number | null)[] = new Array(96).fill(null);
   if (peerCurves.length >= MIN_PEER_DAYS) {
-    for (let k = 0; k < 96; k++) typical[k] = median(peerCurves.map((c) => c[k]));
+    for (let k = 0; k < 96; k++) {
+      typical[k] = median(peerCurves.map((c) => c[k]));
+      const range = rangeAt(peerCurves, k);
+      low[k] = range?.low ?? null;
+      high[k] = range?.high ?? null;
+    }
   }
-  return { typical, peers: peerCurves.length, dayClass };
+  return { typical, low, high, peers: peerCurves.length, dayClass };
 }
