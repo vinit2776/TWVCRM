@@ -196,7 +196,7 @@ export async function evaluateRule(admin: SupabaseClient, rule: RuleRow, opts: R
   // Slots to judge: completed slots of yesterday and today we have not judged before.
   const cursorMs = rule.last_slot_ts ? new Date(rule.last_slot_ts).getTime() : -Infinity;
   const staleBeforeMs = now.getTime() - STALE_SLOTS * SLOT_MS;
-  const slots: { tsMs: number; actual: number | null; typical: number | null; stale: boolean }[] = [];
+  const slots: { tsMs: number; actual: number | null; typical: number | null; low: number | null; high: number | null; stale: boolean }[] = [];
   for (const date of [addDays(today, -1), today]) {
     const curve = ctx.curves.get(date);
     if (!curve) continue;
@@ -207,7 +207,7 @@ export async function evaluateRule(admin: SupabaseClient, rule: RuleRow, opts: R
     for (let k = 0; k <= last; k++) {
       const tsMs = start + k * SLOT_MS;
       if (tsMs <= cursorMs) continue;
-      slots.push({ tsMs, actual: curve[k], typical: typ.typical[k], stale: tsMs < staleBeforeMs });
+      slots.push({ tsMs, actual: curve[k], typical: typ.typical[k], low: typ.low[k], high: typ.high[k], stale: tsMs < staleBeforeMs });
     }
   }
   summary.peers = typicalOf(today).peers;
@@ -252,7 +252,7 @@ export async function evaluateRule(admin: SupabaseClient, rule: RuleRow, opts: R
 
   let lastEpisodeInfo: OpenEpisode | null = state.episode;
   for (const slot of slots) {
-    const res = stepSlot(state, { tsMs: slot.tsMs, actualKw: slot.actual, typicalKw: slot.typical }, params);
+    const res = stepSlot(state, { tsMs: slot.tsMs, actualKw: slot.actual, typicalKw: slot.typical, lowKw: slot.low, highKw: slot.high }, params);
     state = res.state;
     summary.slotsProcessed++;
     lastEpisodeInfo = res.state.episode ?? res.closed ?? lastEpisodeInfo;
@@ -356,7 +356,7 @@ async function decideAndSend(a: {
   try {
     const { data: users } = await admin.from("users").select("id").in("email", rule.recipients).eq("is_active", true);
     await createNotificationsForUsers((users ?? []).map((u) => u.id as string), {
-      type: "energy_alert", title: email.subject, body: `${meter.name}: ${eff.actualKw.toFixed(1)} kW vs usual ${eff.typicalKw.toFixed(1)} kW`,
+      type: "energy_alert", title: email.subject, body: `${meter.name}: ${eff.actualKw.toFixed(1)} kW, normal ${eff.lowKw.toFixed(1)}–${eff.highKw.toFixed(1)} kW`,
       url: "/admin/energy-alerts", entityType: "energy_alert_rule", entityId: rule.id,
     });
   } catch (err) {
