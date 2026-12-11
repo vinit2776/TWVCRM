@@ -20,7 +20,10 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith("/noc") ||
     pathname.startsWith("/verify") ||
     pathname === "/offline" ||
-    pathname.startsWith("/asset");
+    pathname.startsWith("/asset") ||
+    // Arrives with the reset link's tokens in the URL fragment, which the server
+    // never sees, and must also open for someone already signed in.
+    pathname === "/reset-password";
 
   if (isApiRoute || isPublicRoute) {
     // Still need to return the supabaseResponse so cookie mutations propagate
