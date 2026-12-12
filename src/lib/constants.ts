@@ -593,6 +593,9 @@ export const VOUCHER_LOW_STOCK_THRESHOLD = 10;
 // ==========================================
 export const OTP_EXPIRY_MINUTES = 10;
 export const OTP_MAX_ATTEMPTS = 5;
+// Max NEW OTP requests (each notifies every admin + manager) one user may make per window.
+export const OTP_REQUEST_LIMIT = 5;
+export const OTP_REQUEST_WINDOW_MINUTES = 30;
 
 // ==========================================
 // Usage Charge Constants
