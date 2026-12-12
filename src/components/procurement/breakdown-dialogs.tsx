@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 // Same bucket as the service reports: created by a migration, so it exists in every environment.
 import { FileAttachment, FileDropzone, uploadFile } from "@/components/procurement/file-picker";
 import type { CoverStatus } from "@/lib/procurement/amc-breakdown";
+import { WhatHappens, showReceipt } from "@/components/procurement/what-happens";
 
 export interface BreakdownAsset { id: string; name: string; asset_code: string }
 
@@ -102,7 +103,7 @@ export function VendorReportDialog({ open, onOpenChange, poId, event, onSaved }:
         report_file_url: url, cover_status: cover, not_covered_reason: cover === "not_covered" ? reason.trim() : null,
       });
       if (!ok) { toast.error(typeof json.error === "string" ? json.error : "Couldn't save the report"); return; }
-      toast.success(cover === "covered" ? "Report saved. Covered by the AMC, closed." : cover === "unsure" ? "Report saved. The office will confirm the cover." : "Report saved. A separate repair bill is needed.");
+      showReceipt(cover === "covered" ? "Report saved. Covered by the AMC, closed." : cover === "unsure" ? "Report saved. Waiting for the office admin to decide the cover." : "Report saved. Waiting for a separate repair bill.", poId);
       onOpenChange(false);
       await onSaved();
     } finally { setSaving(false); }
@@ -140,6 +141,7 @@ export function VendorReportDialog({ open, onOpenChange, poId, event, onSaved }:
               : <FileDropzone fileRef={fileRef} label="Take a photo or choose a file (PDF, JPG, PNG, max 10 MB)" onChange={setFile} />}
           </div>
           <CoverChoice value={cover} onChange={setCover} reason={reason} onReason={setReason} />
+          <WhatHappens action="vendorReport" />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
@@ -190,7 +192,7 @@ export function RaiseBreakdownDialog({ open, onOpenChange, poId, poNumber, asset
       onOpenChange(false);
       await onSaved();
       if (attended) onAttended({ id: created.id, issue_description: what.trim(), event_date: date });
-      else toast.success("Breakdown raised. Upload the vendor's report once they have attended.");
+      else showReceipt("Breakdown raised. Upload the vendor's report once they have attended.", poId);
     } finally { setSaving(false); }
   };
 
@@ -232,6 +234,7 @@ export function RaiseBreakdownDialog({ open, onOpenChange, poId, poNumber, asset
             <CheckCircle2 className="h-4 w-4 text-green-700 shrink-0 mt-0.5" />
             <span><b>The service report is not affected.</b> A breakdown never counts as the scheduled visit.</span>
           </div>
+          <WhatHappens action="breakdown" />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
@@ -261,7 +264,7 @@ export function DecideCoverDialog({ open, onOpenChange, poId, event, onSaved }: 
         action: "decide", cover_status: cover, not_covered_reason: cover === "not_covered" ? reason.trim() : null,
       });
       if (!ok) { toast.error(typeof json.error === "string" ? json.error : "Couldn't save the decision"); return; }
-      toast.success(cover === "covered" ? "Marked as covered. Closed." : "Marked as not covered. A separate repair bill is needed.");
+      showReceipt(cover === "covered" ? "Marked as covered. Closed." : "Marked as not covered. Waiting for a separate repair bill.", poId);
       onOpenChange(false);
       await onSaved();
     } finally { setSaving(false); }
@@ -288,6 +291,7 @@ export function DecideCoverDialog({ open, onOpenChange, poId, event, onSaved }: 
             </div>
           )}
           <CoverEffect value={cover} />
+          <WhatHappens action="decide" />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>

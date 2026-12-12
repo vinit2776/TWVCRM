@@ -276,10 +276,13 @@ export default function AmcRegisterPage() {
             Vendor came? Upload the report. That is what releases the payment.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={fetchAmc}>
-          <RefreshCw className="h-4 w-4 mr-1.5" />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-3">
+          <Link href="/procurement/amc/help" className="text-sm text-muted-foreground underline hover:text-foreground">What does each button do?</Link>
+          <Button variant="outline" size="sm" onClick={fetchAmc}>
+            <RefreshCw className="h-4 w-4 mr-1.5" />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* ── AMC Annual Budget Banner ─────────────────────────────────────── */}
