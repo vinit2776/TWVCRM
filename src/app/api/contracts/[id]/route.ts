@@ -29,6 +29,7 @@ import { isEscalationCycle } from "@/lib/escalation-cycle";
 import { syncCyclePhases, CYCLE_FIXED_LINES_ERROR } from "@/lib/escalation-cycle-server";
 import { hasFixedLines } from "@/lib/line-item-escalation";
 import { completeExitOnTerminate, getLiveExit } from "@/lib/contract-exit-server";
+import { notifyReleaseNeeded } from "@/lib/deposit-release-queue";
 
 export async function GET(
   _request: NextRequest,
@@ -729,6 +730,12 @@ export async function PATCH(
       contractNumber: (oldContract.contract_number as string | null) ?? null,
       actorId: dbUser?.id ?? null,
       customer: leadRow?.company || `${leadRow?.first_name ?? ""} ${leadRow?.last_name ?? ""}`.trim() || "Customer",
+    });
+    await notifyReleaseNeeded(createAdminClient(), {
+      contractId: id,
+      contractNumber: (oldContract.contract_number as string | null) ?? null,
+      customer: leadRow?.company || `${leadRow?.first_name ?? ""} ${leadRow?.last_name ?? ""}`.trim() || "Customer",
+      ended: "terminated",
     });
   }
 

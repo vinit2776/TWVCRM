@@ -242,6 +242,8 @@ export default function ContractDetailPage({
   // Only fetched while the deposit leg of the activation gate is the blocker.
   const [poolDeposit, setPoolDeposit] = useState<{ applicable: number; required: number; available: number; unverified: { amount: number; contract_numbers: string[] } } | null>(null);
   const [applyingPool, setApplyingPool] = useState(false);
+  // Empty means the most that can be applied; a lower figure maps only that much.
+  const [poolAmount, setPoolAmount] = useState("");
   const poolDepositApplied = Number(contract?.deposit_pool_applied_amount || 0);
   const canApplyPooledDeposit = ["admin", "manager", "sales_rep"].includes(userRole ?? "");
   // Deposit taken in parts: how much of the required amount is in, shown while the proposal's deposit is still pending.
@@ -330,7 +332,12 @@ export default function ContractDetailPage({
   const handleApplyPooledDeposit = async () => {
     setApplyingPool(true);
     try {
-      const res = await fetch(`/api/contracts/${id}/apply-pooled-deposit`, { method: "POST" });
+      const chosen = Number(poolAmount);
+      const res = await fetch(`/api/contracts/${id}/apply-pooled-deposit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(poolAmount.trim() && chosen > 0 ? { amount: chosen } : {}),
+      });
       const json = await res.json().catch(() => null);
       if (res.ok) {
         const d = json?.data;
@@ -339,6 +346,7 @@ export default function ContractDetailPage({
             ? `Applied ${formatCurrency(d.applied_amount)} — ${formatCurrency(d.shortfall)} of the deposit is still to be collected`
             : `Applied ${formatCurrency(d?.applied_amount ?? 0)} of the customer's deposit`
         );
+        setPoolAmount("");
         fetchContract(false);
       } else {
         toast.error(json?.error || "Failed to apply deposit");
@@ -1481,14 +1489,25 @@ export default function ContractDetailPage({
                               {" "}covers {formatCurrency(poolDeposit.applicable)} of the {formatCurrency(poolDeposit.required)} required
                               {poolDeposit.applicable < poolDeposit.required ? " (the rest must still be collected)" : ""}.
                             </span>
+                            <Input
+                              type="number"
+                              min="0"
+                              max={poolDeposit.applicable}
+                              step="0.01"
+                              className="h-6 w-28 px-2 text-[11px]"
+                              placeholder={`Up to ${poolDeposit.applicable}`}
+                              aria-label="Amount to apply"
+                              value={poolAmount}
+                              onChange={(e) => setPoolAmount(e.target.value)}
+                            />
                             <Button
                               size="sm"
                               variant="outline"
                               className="h-6 px-2 text-[11px] border-amber-400 text-amber-800 hover:bg-amber-100"
-                              disabled={applyingPool}
+                              disabled={applyingPool || (poolAmount.trim() !== "" && !(Number(poolAmount) > 0 && Number(poolAmount) <= poolDeposit.applicable + 0.005))}
                               onClick={handleApplyPooledDeposit}
                             >
-                              {applyingPool ? <Loader2 className="h-3 w-3 animate-spin" /> : `Apply ${formatCurrency(poolDeposit.applicable)}`}
+                              {applyingPool ? <Loader2 className="h-3 w-3 animate-spin" /> : `Apply ${formatCurrency(poolAmount.trim() && Number(poolAmount) > 0 ? Number(poolAmount) : poolDeposit.applicable)}`}
                             </Button>
                             {poolDeposit.unverified.amount > 0 && (
                               <p className="basis-full text-red-700 font-medium">

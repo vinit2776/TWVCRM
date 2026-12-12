@@ -197,7 +197,7 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
 
   const { data: moves } = await admin
     .from("deposit_transfers")
-    .select(`id, from_lead_id, to_lead_id, amount, status,
+    .select(`id, from_lead_id, to_lead_id, amount, status, exit_settlement_id,
       from_lead:leads!deposit_transfers_from_lead_id_fkey(first_name, last_name, company),
       to_lead:leads!deposit_transfers_to_lead_id_fkey(first_name, last_name, company)`)
     .or(`from_lead_id.eq.${leadId},to_lead_id.eq.${leadId}`)
@@ -213,6 +213,8 @@ export async function loadDepositSummary(db: SupabaseClient, admin: SupabaseClie
       other_name: other?.company || `${other?.first_name ?? ""} ${other?.last_name ?? ""}`.trim() || "Customer",
       amount: Number(t.amount),
       pending: t.status === "pending_approval",
+      // Asked for outside an exit; these are approved on the customer page.
+      standalone: t.exit_settlement_id == null,
     };
   });
 

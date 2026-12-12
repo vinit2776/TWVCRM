@@ -1,3 +1,5 @@
+import { notifyReleaseNeeded } from "@/lib/deposit-release-queue";
+import { customerLabel } from "@/lib/exit-settlement-server";
 import { NextRequest, NextResponse } from "next/server";
 import { applyDoorChange } from "@/lib/door-sync";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -86,6 +88,17 @@ async function handler(request: NextRequest) {
   if (updateErr) {
     console.error("[contract-expiry] update error:", updateErr);
     return NextResponse.json({ error: updateErr.message }, { status: 500 });
+  }
+
+  // Tell admins and managers about any deposit these contracts still hold, so
+  // it is released rather than forgotten. Never blocks the expiry.
+  for (const c of toExpire) {
+    await notifyReleaseNeeded(admin, {
+      contractId: c.id,
+      contractNumber: c.contract_number ?? null,
+      customer: customerLabel(c.lead as unknown as { first_name: string | null; last_name: string | null; company: string | null } | null),
+      ended: "expired",
+    });
   }
 
   // ── Release space allocations so units are available for re-allocation ────

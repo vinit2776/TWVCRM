@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { loadTransferTotals } from "@/lib/deposit-transfer-server";
@@ -6,6 +7,8 @@ import { unverifiedPortionOfApplicable, type PoolDepositContractRow } from "@/li
 
 // Same roles that manage contracts — the point is that sales / managers can
 // unblock activation themselves, without an admin override.
+const applySchema = z.object({ amount: z.number().positive("Amount must be greater than zero").optional() });
+
 const APPLY_ALLOWED_ROLES = ["admin", "manager", "sales_rep"];
 
 type Applicable = {
@@ -110,13 +113,20 @@ export async function GET(
  * moves — see supabase/migrations/00576_apply_pooled_deposit_at_activation.sql.
  */
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
   const auth = await authorise();
   if (auth.error) return auth.error;
   const { supabase, dbUser } = auth;
+
+  // Optional: map less than the most that could be applied. Empty body = the most.
+  const body = await request.json().catch(() => null);
+  const parsedBody = applySchema.safeParse(body ?? {});
+  if (!parsedBody.success) {
+    return NextResponse.json({ error: parsedBody.error.issues[0]?.message || "Invalid amount" }, { status: 400 });
+  }
 
   const { data: before } = await supabase
     .from("contracts")
@@ -128,6 +138,7 @@ export async function POST(
   const { data, error } = await admin.rpc("apply_pooled_deposit_to_contract", {
     p_contract_id: id,
     p_applied_by: dbUser.id,
+    p_amount: parsedBody.data.amount ?? null,
   });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
