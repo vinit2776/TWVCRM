@@ -65,6 +65,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { activeHref } from "@/lib/nav-active";
 import { useUiStore } from "@/stores/ui-store";
 import { useSidebarBadges, type SidebarBadgeKey } from "@/hooks/use-sidebar-badges";
 
@@ -229,7 +230,7 @@ const navSections: NavSection[] = [
     icon: Wrench,
     items: [
       { href: "/facility",               label: "Dashboard",           icon: BarChart3Icon, roles: ["coordinator", "admin", "manager", "it_manager", "it_technician", "fms", "floor_manager", "office_admin", "viewer"] },
-      { href: "/procurement/amc",        label: "AMC Contracts",       icon: Wrench,        roles: ["coordinator", "admin", "manager", "office_admin", "viewer"] },
+      { href: "/procurement/amc",        label: "AMC Contracts",       icon: Wrench,        roles: ["coordinator", "admin", "manager", "office_admin", "floor_manager", "viewer"] },
       { href: "/facility/issues",        label: "Tasks / Work Orders", icon: ClipboardList, roles: null },
       { href: "/facility/my-issues",     label: "My Tasks",            icon: Ticket,        roles: null },
       { href: "/facility/spend",         label: "Task Spend",          icon: ClipboardList, roles: ["admin", "manager", "accounts", "office_admin"] },
@@ -291,10 +292,15 @@ function filterItems(items: NavItem[], userRole: string | null) {
   );
 }
 
+function currentHref(pathname: string, userRole: string | null): string | null {
+  const all = [...topNavItems, ...navSections.flatMap((section) => section.items)];
+  return activeHref(pathname, filterItems(all, userRole).map((item) => item.href));
+}
+
 function findActiveSection(pathname: string, userRole: string | null): string | null {
   for (const section of navSections) {
     const visible = filterItems(section.items, userRole);
-    if (visible.some((item) => pathname === item.href || pathname.startsWith(item.href + "/"))) {
+    if (visible.some((item) => item.href === currentHref(pathname, userRole))) {
       return section.key;
     }
   }
@@ -328,9 +334,8 @@ function CollapsibleSection({
     0,
   );
 
-  const isActive = visibleItems.some(
-    (item) => pathname === item.href || pathname.startsWith(item.href + "/")
-  );
+  const current = currentHref(pathname, userRole);
+  const isActive = visibleItems.some((item) => item.href === current);
 
   return (
     <div>
@@ -358,8 +363,7 @@ function CollapsibleSection({
       {isOpen && (
         <div className="ml-4 mt-1 space-y-1 border-l border-sidebar-accent pl-3">
           {visibleItems.map((item) => {
-            const itemActive =
-              pathname === item.href || pathname.startsWith(item.href + "/");
+            const itemActive = item.href === currentHref(pathname, userRole);
             return (
               <Link
                 key={item.href}
@@ -519,8 +523,7 @@ export function Sidebar() {
               </p>
             ) : (
               searchResults.map(({ item, section }) => {
-                const isActive =
-                  pathname === item.href || pathname.startsWith(item.href + "/");
+                const isActive = item.href === currentHref(pathname, userRole);
                 return (
                   <Link
                     key={item.href}
@@ -547,8 +550,7 @@ export function Sidebar() {
             <>
               {/* Top-level items */}
               {visibleTopItems.map((item) => {
-                const isActive =
-                  pathname === item.href || pathname.startsWith(item.href + "/");
+                const isActive = item.href === currentHref(pathname, userRole);
                 return (
                   <Link
                     key={item.href}

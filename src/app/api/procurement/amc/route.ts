@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 import { attachPurchasePos } from "@/lib/procurement/amc-asset-receipts";
 import type { AssetForAmc } from "@/lib/procurement/amc-received";
 import { computeAmcCommitted } from "@/lib/procurement/amc-budget";
+import { amcReportState } from "@/lib/procurement/amc-report-state";
+import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
 
 function getCurrentFY(date = new Date()): number {
   const month = date.getMonth() + 1;
@@ -46,13 +48,15 @@ export async function GET(request: NextRequest) {
       amc_visits_covered, amc_visits_used,
       amc_contact_name, amc_helpline_number, amc_contact_email,
       amc_scope_covered, amc_scope_exclusions,
+      service_start_date,
       total_ordered_amount, created_at,
       procurement_vendors(id, name),
       locations(id, name),
       companies(id, name, brand_name),
       purchase_requests(id, pr_number, department, expenditure_type),
       purchase_order_items(id, item_name, unit, linked_asset_id, linked_asset:facility_assets(id, name, asset_code, serial_number, location_id, lifecycle_stage, procurement_po_id)),
-      vendor_bills(id, payment_status, approval_status),
+      vendor_bills(id, payment_status, approval_status, service_report_id),
+      po_service_reports(id, cycle_number, service_date, period_from, period_to, report_file_url),
       linked_asset:facility_assets!purchase_orders_linked_asset_id_fkey(id, name, asset_code, serial_number, location_id, lifecycle_stage, procurement_po_id)
     `)
     .order("created_at", { ascending: false });
@@ -77,13 +81,14 @@ export async function GET(request: NextRequest) {
 
   // Recompute live amc_status for each row
   const today = new Date();
+  const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(today);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   amcRows = amcRows.map((r: any) => {
     // A termination overrides the date maths, as it does on the contract page.
     const computed = r.amc_terminated_at
       ? "terminated"
       : computeAmcStatus(r.amc_start_date, r.amc_end_date, r.amc_visits_covered, r.amc_visits_used ?? 0, today);
-    const { vendor_bills: bills, ...rest } = r;
+    const { vendor_bills: bills, po_service_reports: reports, ...rest } = r;
     // Rejected bills do not consume a billing cycle — that cycle is still unbilled.
     // Matches the cap enforced when a bill is created.
     const liveBills = (bills ?? []).filter(
@@ -94,6 +99,8 @@ export async function GET(request: NextRequest) {
       amc_status: computed,
       payment_state: computePaymentState(liveBills),
       bills_raised: liveBills.length,
+      service_reports: [...(reports ?? [])].sort((a, b) => a.cycle_number - b.cycle_number),
+      report_state: amcReportState(r, reports ?? [], bills ?? [], todayIst),
     };
   });
 
@@ -164,7 +171,8 @@ export async function GET(request: NextRequest) {
     .filter(Boolean) as AssetForAmc[];
   await attachPurchasePos(supabase, linkedAssets);
 
-  return NextResponse.json({ data: amcRows, budget: budgetSummary, terminated_count: terminatedCount });
+  const data = hidesAmcAmounts(dbUser.role) ? amcRows.map(withoutAmounts) : amcRows;
+  return NextResponse.json({ data, budget: budgetSummary, terminated_count: terminatedCount });
 }
 
 /**
