@@ -7,14 +7,16 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  UNPAID_EXTRAS_REASONS, UNPAID_NOTE_MIN, WAIVE_REASON_MIN, type ExtraDues,
+  UNPAID_EXTRAS_REASONS, UNPAID_NOTE_MIN, WAIVE_REASON_MIN, aggregatorPiDueDate, type ExtraDues,
 } from "@/lib/aggregator-booking";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate, formatDateTime } from "@/lib/utils";
 
 export interface AggregatorPanelData {
   bookingId: string;
   aggregatorName: string;
   billingEmail: string;
+  /** Credit days: the proforma falls due this long after it is sent. */
+  dueDays: number;
   attendeeName: string;
   /** The room charge: all the aggregator is ever billed. */
   roomShare: number;
@@ -52,6 +54,7 @@ export function AggregatorBookingPanel({
   onSent: () => void;
 }) {
   const [sentAt, setSentAt] = useState<string | null | undefined>(undefined);
+  const [dueDate, setDueDate] = useState<string | null>(null);
   const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -60,6 +63,7 @@ export function AggregatorBookingPanel({
     const json = await res.json().catch(() => ({}));
     setSentAt(json.data?.sent_at ?? null);
     setPaymentStatus(json.data?.payment_status ?? null);
+    setDueDate(json.data?.due_date ?? null);
   }, [data.bookingId]);
 
   // Re-read when the booking changes, e.g. right after checkout sends it.
@@ -97,6 +101,23 @@ export function AggregatorBookingPanel({
               {sentAt ? "Send again" : "Send proforma"}
             </Button>
           )}
+        </div>
+      )}
+      {live && status === "checked_out" && sentAt === null && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800" role="alert">
+          <span>
+            <b>Checked out, but the proforma was not sent.</b> {data.aggregatorName} has not been billed and will not be reminded.
+          </span>
+          <Button size="sm" onClick={send} disabled={sending}>
+            {sending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+            Send now
+          </Button>
+        </div>
+      )}
+      {live && sentAt && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <b>Proforma sent</b> to {data.billingEmail} on {formatDateTime(sentAt)}.
+          {dueDate && paymentStatus !== "paid" ? ` Due ${formatDate(`${dueDate}T00:00:00`)}; reminders start then.` : ""}
         </div>
       )}
       {data.extrasDue > 0 && (
@@ -201,6 +222,29 @@ export function AggregatorCheckoutDialog({
               <input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} />
               Send the proforma to {data.billingEmail}
             </label>
+            <div className="rounded-md border border-teal-200 bg-teal-50 p-3 text-sm text-teal-950">
+              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-teal-800">When you press the button</div>
+              <ol className="list-decimal space-y-1 pl-5">
+                {due > 0 ? (
+                  <>
+                    <li><b>Collect {formatCurrency(due)} from {data.attendeeName} first.</b> This is for extras. {data.aggregatorName} never sees it.</li>
+                    <li>Then this box returns and the check-out button is available.</li>
+                  </>
+                ) : (
+                  <>
+                    <li>{data.attendeeName} is checked out.</li>
+                    {send ? (
+                      <>
+                        <li>{data.aggregatorName} is emailed a proforma for <b>{formatCurrency(data.roomShare)}</b>, room only. Extras are not on it.</li>
+                        <li>Reminders to them start from the due date, <b>{formatDate(`${aggregatorPiDueDate(data.dueDays)}T00:00:00`)}</b>.</li>
+                      </>
+                    ) : (
+                      <li className="text-red-700"><b>Nothing is sent to {data.aggregatorName}.</b> They are not billed or reminded until you press <b>Send proforma</b> on the booking.</li>
+                    )}
+                  </>
+                )}
+              </ol>
+            </div>
           </>
         )}
         {late && (
@@ -339,6 +383,68 @@ export function WaiveExtrasDialog({
             {canWaive ? "Waive off" : "Send request"}
           </Button>
         </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export type CheckoutStage = "checkout" | "sending" | "done" | "failed" | "notsent";
+
+/** The two steps after Check out and send, so a failure is seen rather than missed. */
+export function AggregatorCheckoutProgress({
+  stage, attendeeName, email, amount, dueDate, onClose,
+}: {
+  stage: CheckoutStage | null;
+  attendeeName: string;
+  email: string;
+  amount: number;
+  dueDate: string;
+  onClose: () => void;
+}) {
+  const finished = stage === "done" || stage === "failed" || stage === "notsent";
+  const dot = (state: "ok" | "run" | "wait" | "bad") => (
+    <span className={`flex h-5 w-5 flex-none items-center justify-center rounded-full text-xs text-white ${
+      state === "ok" ? "bg-emerald-600" : state === "run" ? "bg-amber-500" : state === "bad" ? "bg-red-600" : "bg-gray-300"
+    }`}>
+      {state === "ok" ? "✓" : state === "bad" ? "!" : state === "run" ? <Loader2 className="h-3 w-3 animate-spin" /> : ""}
+    </span>
+  );
+  const checkedOut = stage !== "checkout";
+  return (
+    <Dialog open={stage !== null} onOpenChange={(o) => { if (!o && finished) onClose(); }}>
+      <DialogContent className="max-w-md" onInteractOutside={(e) => { if (!finished) e.preventDefault(); }}>
+        <DialogHeader>
+          <DialogTitle>{checkedOut ? `${attendeeName} is checked out` : `Checking out ${attendeeName}`}</DialogTitle>
+        </DialogHeader>
+        <ul className="space-y-2 text-sm">
+          <li className="flex items-center gap-2">{dot(checkedOut ? "ok" : "run")}<span>{checkedOut ? "Checked out" : "Checking out"}</span></li>
+          {stage !== "notsent" && (
+            <li className="flex items-center gap-2">
+              {dot(stage === "done" ? "ok" : stage === "failed" ? "bad" : stage === "sending" ? "run" : "wait")}
+              <span>
+                {stage === "done" ? `Proforma ${formatCurrency(amount)} sent to ${email}`
+                  : stage === "failed" ? `Proforma was not sent to ${email}`
+                  : stage === "sending" ? `Sending proforma to ${email}` : "Proforma to the aggregator"}
+              </span>
+            </li>
+          )}
+          {stage !== "notsent" && (
+            <li className="flex items-center gap-2">
+              {dot(stage === "done" ? "ok" : "wait")}
+              <span className={stage === "done" ? "" : "text-muted-foreground"}>Reminders start {formatDate(`${dueDate}T00:00:00`)}</span>
+            </li>
+          )}
+        </ul>
+        {stage === "failed" && (
+          <p className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800" role="alert">
+            The aggregator has not been billed. Use <b>Send now</b> on the booking.
+          </p>
+        )}
+        {stage === "notsent" && (
+          <p className="text-sm text-muted-foreground">No proforma was sent. Press <b>Send proforma</b> on the booking when you are ready.</p>
+        )}
+        {!finished && <p className="text-xs text-muted-foreground"><b>Please keep this page open</b> until both steps are ticked.</p>}
+        {finished && <div className="flex justify-end"><Button size="sm" onClick={onClose}>Done</Button></div>}
       </DialogContent>
     </Dialog>
   );
