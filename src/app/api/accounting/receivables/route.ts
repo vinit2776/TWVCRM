@@ -132,6 +132,8 @@ export async function GET(_req: NextRequest) {
       last_reminder_sent_at, reminder_count, voided_at, created_at,
       gst_invoice_number, pi_cancelled_at, accounted, invoice_type,
       cancellation_requested_at, cancellation_reason,
+      pi_cancel_requested_at, pi_cancel_requested_by, pi_cancel_reason,
+      pi_cancel_requested_by_user:users!billing_statements_pi_cancel_requested_by_fkey(full_name),
       cancellation_requested_by_user:users!billing_statements_cancellation_requested_by_fkey(full_name),
       tally_invoice_number, issuance_channel, proposal_id, case_id, aggregator_id,
       contract:contracts!billing_statements_contract_id_fkey(

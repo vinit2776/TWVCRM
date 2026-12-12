@@ -20,6 +20,8 @@ export interface CancelClassifyInput {
   tally_invoice_number?: string | null;
   issuance_channel?: string | null;
   cancellation_requested_at?: string | null;
+  /** Set while a proforma cancellation waits for a second admin. */
+  pi_cancel_requested_at?: string | null;
   proposal_id?: string | null;
   case_id?: string | null;
   aggregator_id?: string | null;
@@ -52,6 +54,9 @@ export function classifyForCancel(s: CancelClassifyInput): CancelClassification 
       reason: "Proposal, case and aggregator invoices are cancelled from their own screen.",
     };
   }
+  if (s.pi_cancel_requested_at) {
+    return { kind: "unavailable", reason: "A cancellation is already waiting for another admin's approval." };
+  }
   if (s.cancellation_requested_at) {
     return { kind: "unavailable", reason: "A cancellation has already been requested for this invoice." };
   }
@@ -63,4 +68,29 @@ export function classifyForCancel(s: CancelClassifyInput): CancelClassification 
     };
   }
   return { kind: "pi" };
+}
+
+/**
+ * A proforma cancellation is approved by an admin who did not ask for it.
+ * Managers can request but never approve.
+ */
+export function canApproveInvoiceCancel(
+  role: string | null | undefined,
+  userId: string | null | undefined,
+  requestedBy: string | null | undefined,
+): boolean {
+  return role === "admin" && !!userId && !!requestedBy && userId !== requestedBy;
+}
+
+/** Why an approval is refused, in words for the person who clicked. */
+export function approveRefusal(
+  role: string | null | undefined,
+  userId: string | null | undefined,
+  requestedBy: string | null | undefined,
+): string | null {
+  if (role !== "admin") return "Only an admin can approve a cancellation";
+  if (userId && requestedBy && userId === requestedBy) {
+    return "You asked for this cancellation, so another admin has to approve it";
+  }
+  return null;
 }
