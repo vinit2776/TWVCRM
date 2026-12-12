@@ -2837,6 +2837,12 @@ export interface AmcServiceEvent {
   resolution_notes?: string | null;
   next_scheduled_date?: string | null;
   report_file_url?: string | null;
+  /** Breakdowns only: null until the vendor's report is in. */
+  cover_status?: "covered" | "unsure" | "not_covered" | null;
+  parts_replaced?: boolean;
+  not_covered_reason?: string | null;
+  attended_on?: string | null;
+  asset?: { id: string; name: string; asset_code: string } | null;
   logged_by?: string | null;
   created_at: string;
   logger?: { id: string; full_name?: string } | null;

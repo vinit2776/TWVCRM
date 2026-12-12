@@ -53,6 +53,8 @@ import { CONVERTIBLE_STATUSES } from "@/lib/procurement/convert-to-service";
 import { FileAttachment, FileDropzone, uploadFile } from "@/components/procurement/file-picker";
 import type { PurchaseOrder, AuditLog, PoServiceReport, AmcServiceEvent, AmcStatus } from "@/types";
 import { AmcEventDialog } from "@/components/procurement/amc-event-dialog";
+import { RaiseBreakdownDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
+import { BreakdownRows } from "@/components/procurement/breakdown-list";
 import { countedVisitsByAsset } from "@/lib/procurement/amc-lines";
 import { AmcLifecycleStrip } from "@/components/procurement/amc-lifecycle-strip";
 import { computeAmcLifecycle } from "@/lib/amc-lifecycle";
@@ -329,6 +331,8 @@ export default function PurchaseOrderDetailPage() {
   const [amcEventsLoading, setAmcEventsLoading] = useState(false);
   const [voidEvent, setVoidEvent] = useState<AmcServiceEvent | null>(null);
   const [showAmcEventDialog, setShowAmcEventDialog] = useState(false);
+  const [showRaiseBreakdown, setShowRaiseBreakdown] = useState(false);
+  const [attendedBreakdown, setAttendedBreakdown] = useState<{ id: string; issue_description: string; event_date: string } | null>(null);
   // AMC contact edit mode
   const [amcEditMode, setAmcEditMode] = useState(false);
   // Termination reason — captured in the confirm dialog before calling the API
@@ -381,6 +385,8 @@ export default function PurchaseOrderDetailPage() {
       setAmcEventsLoading(false);
     }
   }, [id, amcEventsLoaded]);
+
+  useEffect(() => { if (po?.po_type === "service") fetchAmcEvents(); }, [po, fetchAmcEvents]);
 
   const saveAmcDetails = async () => {
     setAmcSaving(true);
@@ -909,6 +915,28 @@ export default function PurchaseOrderDetailPage() {
   );
   // On an AMC the next step is what people come for, so it leads and the reference blocks fold away.
   const billingFirst = isAmcPo && po.po_type === "service";
+  const reloadAmcEvents = () => { setAmcEventsLoaded(false); fetchAmcEvents(); fetchPo(); };
+  const breakdownsCard = isAmcPo && (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Wrench className="h-4 w-4 text-muted-foreground" /> Breakdowns and repairs
+        </CardTitle>
+        <p className="text-xs text-muted-foreground">
+          Something stopped working between scheduled visits. Most are covered by the AMC and need nothing more than a log. A breakdown never releases a service payment.
+        </p>
+      </CardHeader>
+      <CardContent>
+        {!amcEventsLoaded ? (
+          <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>
+        ) : amcEvents.some((e) => e.event_type === "breakdown" && !e.voided_at) ? (
+          <BreakdownRows poId={po.id} rows={amcEvents.filter((e) => e.event_type === "breakdown")} role={currentUserRole} onChanged={reloadAmcEvents} />
+        ) : (
+          <p className="text-sm text-muted-foreground">No breakdowns logged.</p>
+        )}
+      </CardContent>
+    </Card>
+  );
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -1017,14 +1045,24 @@ export default function PurchaseOrderDetailPage() {
             </Button>
           )}
           {isAmcPo && po.status === "ordered" && !po.amc_terminated_at && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setShowAmcEventDialog(true)}
-              disabled={actionLoading}
-            >
-              <Wrench className="h-4 w-4 mr-1" /> Log visit or call
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowRaiseBreakdown(true)}
+                disabled={actionLoading}
+              >
+                <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowAmcEventDialog(true)}
+                disabled={actionLoading}
+              >
+                Log scheduled visit
+              </Button>
+            </>
           )}
           {po.po_type !== "service" && !["cancelled", "partially_cancelled", "invoice_received"].includes(po.status) && (
             <Button
@@ -1123,6 +1161,7 @@ export default function PurchaseOrderDetailPage() {
       })()}
 
       {billingFirst && cyclesCard}
+      {billingFirst && breakdownsCard}
 
       <Foldable fold={billingFirst} title="Order and amounts">
       {/* Details grid */}
@@ -1621,7 +1660,7 @@ export default function PurchaseOrderDetailPage() {
                   <div className="rounded-lg border border-dashed p-4 text-center">
                     <p className="text-sm text-muted-foreground">No service events logged yet.</p>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Use &ldquo;Log visit or call&rdquo; at the top to record a breakdown or a visit.
+                      Use &ldquo;Report a breakdown&rdquo; or &ldquo;Log scheduled visit&rdquo; at the top.
                     </p>
                   </div>
                 ) : (
@@ -3025,6 +3064,28 @@ export default function PurchaseOrderDetailPage() {
           bills={((po.vendor_bills ?? []) as unknown as ConvertBill[])}
           onDone={fetchPo}
         />
+      )}
+
+      {isAmcPo && (
+        <>
+          <RaiseBreakdownDialog
+            open={showRaiseBreakdown}
+            onOpenChange={setShowRaiseBreakdown}
+            poId={po.id}
+            poNumber={po.po_number}
+            assets={poAssets}
+            defaultAssetId={poAssets.length > 1 ? null : po.linked_asset_id ?? null}
+            onSaved={reloadAmcEvents}
+            onAttended={setAttendedBreakdown}
+          />
+          <VendorReportDialog
+            open={!!attendedBreakdown}
+            onOpenChange={(o) => { if (!o) setAttendedBreakdown(null); }}
+            poId={po.id}
+            event={attendedBreakdown}
+            onSaved={reloadAmcEvents}
+          />
+        </>
       )}
 
       {/* AMC Service Event Dialog */}

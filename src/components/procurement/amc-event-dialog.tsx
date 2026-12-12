@@ -17,8 +17,8 @@ import { createClient } from "@/lib/supabase/client";
 import type { AmcEventType } from "@/types";
 import { countsTowardVisits } from "@/lib/amc-lifecycle";
 
-const EVENT_TYPE_LABELS: Record<AmcEventType, string> = {
-  breakdown:       "Breakdown / Emergency Call",
+// Breakdowns have their own form (breakdown-dialogs.tsx); this one is for scheduled visits and phone help.
+const EVENT_TYPE_LABELS: Partial<Record<AmcEventType, string>> = {
   preventive:      "Preventive Maintenance Visit",
   remote_support:  "Remote / Phone Support",
   annual_service:  "Annual Full Service",
@@ -47,7 +47,7 @@ interface Props {
 export function AmcEventDialog({
   open, onOpenChange, poId, eventNumber, visitsCovered, visitsUsed, defaultAssetId, poAssets, perAssetUsed, onSuccess
 }: Props) {
-  const [eventType, setEventType] = useState<AmcEventType>("breakdown");
+  const [eventType, setEventType] = useState<AmcEventType>("preventive");
   const [eventDate, setEventDate] = useState(new Date().toISOString().split("T")[0]);
   const [technicianName, setTechnicianName] = useState("");
   const [issueDescription, setIssueDescription] = useState("");
@@ -74,10 +74,10 @@ export function AmcEventDialog({
   const atLimit = countsAsVisit && visitsCovered !== null && usedHere >= visitsCovered;
 
   // Breakdown and remote help are calls; the other two are scheduled visits.
-  const dialogTitle = countsAsVisit ? "Log service visit" : "Log breakdown call";
+  const dialogTitle = countsAsVisit ? "Log scheduled visit" : "Log remote support call";
 
   function reset() {
-    setEventType("breakdown");
+    setEventType("preventive");
     setEventDate(new Date().toISOString().split("T")[0]);
     setTechnicianName("");
     setIssueDescription("");

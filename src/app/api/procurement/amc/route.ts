@@ -171,7 +171,31 @@ export async function GET(request: NextRequest) {
     .filter(Boolean) as AssetForAmc[];
   await attachPurchasePos(supabase, linkedAssets);
 
-  const data = hidesAmcAmounts(dbUser.role) ? amcRows.map(withoutAmounts) : amcRows;
+  // Breakdowns still needing someone: no vendor report yet, cover to confirm, or not covered
+  // (a separate bill is due). A failure here, such as the columns not existing yet, only
+  // hides the chips; it must never take the list down.
+  const poIds = (amcRows as Array<{ id: string }>).map((r) => r.id);
+  const openBreakdowns = new Map<string, unknown[]>();
+  if (poIds.length) {
+    const { data: bds, error: bdError } = await supabase
+      .from("amc_service_events")
+      .select("id, po_id, event_date, issue_description, cover_status, asset:facility_assets!amc_service_events_asset_id_fkey(asset_code, name)")
+      .in("po_id", poIds)
+      .eq("event_type", "breakdown")
+      .is("voided_at", null)
+      .or("cover_status.is.null,cover_status.neq.covered")
+      .order("event_date", { ascending: false });
+    if (!bdError) {
+      for (const b of bds ?? []) {
+        const list = openBreakdowns.get(b.po_id) ?? [];
+        list.push(b);
+        openBreakdowns.set(b.po_id, list);
+      }
+    }
+  }
+  const withBreakdowns = amcRows.map((r) => ({ ...r, breakdowns: openBreakdowns.get((r as { id: string }).id) ?? [] }));
+
+  const data = hidesAmcAmounts(dbUser.role) ? withBreakdowns.map(withoutAmounts) : withBreakdowns;
   return NextResponse.json({ data, budget: budgetSummary, terminated_count: terminatedCount });
 }
 
