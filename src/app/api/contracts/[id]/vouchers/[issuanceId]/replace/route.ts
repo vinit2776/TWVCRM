@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import {
   createUnifiVoucher,
@@ -14,13 +14,17 @@ import {
 import { voucherValidUntil } from "@/lib/voucher-validity";
 import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
 import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
+import { checkReplacementApproval } from "@/lib/voucher-replacement-approval";
 
 /**
  * POST /api/contracts/[id]/vouchers/[issuanceId]/replace
- * Replace a voucher after OTP verification. Pool vouchers are swapped for another
- * pool code; UniFi vouchers are re-issued on the controller (this is also how a
- * voucher that hit the one-year cap is renewed for a longer contract).
- * Body: { otp_id: string, otp_code: string, revoke_reason: string }
+ * Replace a voucher once an Admin or Manager has approved the request (see
+ * replace-request). Pool vouchers are swapped for another pool code; UniFi vouchers
+ * are re-issued on the controller (this is also how a voucher that hit the one-year
+ * cap is renewed for a longer contract).
+ * Body: { approval_id: string, revoke_reason: string }
+ * The approval is claimed first so it can be used once; if the replacement fails the
+ * claim is released so the requester can retry without asking again.
  */
 export async function POST(
   request: NextRequest,
@@ -34,47 +38,58 @@ export async function POST(
   if (denied) return denied;
 
   const body = await request.json();
-  const { otp_id, otp_code, revoke_reason } = body as {
-    otp_id: string;
-    otp_code: string;
+  const { approval_id, revoke_reason } = body as {
+    approval_id: string;
     revoke_reason: string;
   };
 
-  if (!otp_id || !otp_code) {
-    return NextResponse.json({ error: "OTP verification required" }, { status: 400 });
+  if (!approval_id) {
+    return NextResponse.json({ error: "Approval required" }, { status: 400 });
   }
 
   if (!revoke_reason) {
     return NextResponse.json({ error: "Revoke reason is required" }, { status: 400 });
   }
 
-  // Step 1: Verify OTP
-  const otpRes = await fetch(new URL("/api/admin/otp", request.url), {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      cookie: request.headers.get("cookie") || "",
-    },
-    body: JSON.stringify({ otp_id, otp_code }),
-  });
+  const { data: me } = await supabase.from("users").select("id").eq("auth_id", user.id).single();
+  if (!me) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
-  const otpResult = await otpRes.json();
+  // Step 1: Check the approval and claim it (single use)
+  const admin = createAdminClient();
+  const { data: approval } = await admin
+    .from("approval_requests")
+    .select("approval_type, entity_id, requested_by, status, expires_at, consumed_at")
+    .eq("id", approval_id)
+    .maybeSingle();
+  const check = checkReplacementApproval(approval, { userId: me.id, issuanceId });
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 });
 
-  if (!otpRes.ok || !otpResult.valid) {
-    return NextResponse.json(
-      { error: otpResult.reason || "OTP verification failed" },
-      { status: 400 }
-    );
+  const { data: claimed } = await admin
+    .from("approval_requests")
+    .update({ consumed_at: new Date().toISOString() })
+    .eq("id", approval_id)
+    .eq("status", "approved")
+    .is("consumed_at", null)
+    .select("id")
+    .maybeSingle();
+  if (!claimed) {
+    return NextResponse.json({ error: "This approval has already been used" }, { status: 409 });
   }
 
-  // Verify reference_id matches this issuance
-  if (otpResult.reference_id !== issuanceId) {
-    return NextResponse.json(
-      { error: "OTP reference does not match this issuance" },
-      { status: 400 }
-    );
+  const response = await replaceApprovedVoucher(supabase, user.id, id, issuanceId, revoke_reason);
+  if (response.status >= 400) {
+    await admin.from("approval_requests").update({ consumed_at: null }).eq("id", approval_id);
   }
+  return response;
+}
 
+async function replaceApprovedVoucher(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  authUserId: string,
+  id: string,
+  issuanceId: string,
+  revoke_reason: string
+): Promise<NextResponse> {
   // Step 2: Fetch the existing issuance
   const { data: oldIssuance, error: fetchError } = await supabase
     .from("voucher_issuances")
@@ -124,7 +139,7 @@ export async function POST(
     const { data: dbUser } = await supabase
       .from("users")
       .select("id")
-      .eq("auth_id", user.id)
+      .eq("auth_id", authUserId)
       .single();
 
     // New voucher first: if UniFi refuses, the customer's current code is untouched.
@@ -255,7 +270,7 @@ export async function POST(
   const { data: dbUser } = await supabase
     .from("users")
     .select("id")
-    .eq("auth_id", user.id)
+    .eq("auth_id", authUserId)
     .single();
 
   // Step 4: Revoke old issuance

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -9,12 +9,11 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Loader2, ShieldCheck, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Loader2, ShieldCheck, CheckCircle2, AlertTriangle, Clock, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { OTP_EXPIRY_MINUTES } from "@/lib/constants";
+import { VOUCHER_REPLACEMENT_EXPIRY_HOURS } from "@/lib/voucher-replacement-approval";
 
 interface VoucherReplaceDialogProps {
   open: boolean;
@@ -27,7 +26,23 @@ interface VoucherReplaceDialogProps {
   onSuccess: () => void;
 }
 
-type Step = "confirm" | "otp" | "success";
+type Step = "confirm" | "waiting" | "approved" | "rejected" | "expired" | "success";
+
+interface ReplacementRequest {
+  id: string;
+  status: string;
+  reason: string | null;
+  rejection_reason: string | null;
+  consumed_at: string | null;
+  actor?: { full_name: string; role: string } | { full_name: string; role: string }[] | null;
+}
+
+const POLL_MS = 10_000;
+
+function actorOf(req: ReplacementRequest | null) {
+  const a = req?.actor;
+  return Array.isArray(a) ? a[0] : a;
+}
 
 export function VoucherReplaceDialog({
   open,
@@ -41,24 +56,67 @@ export function VoucherReplaceDialog({
 }: VoucherReplaceDialogProps) {
   const [step, setStep] = useState<Step>("confirm");
   const [reason, setReason] = useState("");
-  const [otpId, setOtpId] = useState("");
-  const [otpCode, setOtpCode] = useState("");
+  const [request, setRequest] = useState<ReplacementRequest | null>(null);
   const [loading, setLoading] = useState(false);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [newVoucherCode, setNewVoucherCode] = useState("");
-  const [sentToCount, setSentToCount] = useState(0);
-  // Shown beside the Verify & Replace button rather than in a toast.
+  // Shown beside the Replace button rather than in a toast.
   const [replaceError, setReplaceError] = useState<string | null>(null);
+  const baseUrl = `/api/contracts/${contractId}/vouchers/${issuanceId}`;
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  const applyRequest = useCallback((req: ReplacementRequest | null) => {
+    setRequest(req);
+    if (!req) return;
+    if (req.status === "pending") setStep("waiting");
+    else if (req.status === "approved" && !req.consumed_at) setStep("approved");
+    else if (req.status === "rejected") setStep("rejected");
+    else if (req.status === "expired") setStep("expired");
+    if (req.reason) setReason((r) => r || req.reason || "");
+  }, []);
+
+  const fetchRequest = useCallback(async () => {
+    try {
+      const res = await fetch(`${baseUrl}/replace-request`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return (json.data ?? null) as ReplacementRequest | null;
+    } catch {
+      return null;
+    }
+  }, [baseUrl]);
+
+  // On open, pick up where the user left off (a request already waiting or approved).
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      const req = await fetchRequest();
+      if (cancelled || !req) return;
+      // An old rejected/expired/used request is history, not the current state.
+      if (req.status === "pending" || (req.status === "approved" && !req.consumed_at)) applyRequest(req);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, fetchRequest, applyRequest]);
+
+  // While waiting, check for the decision.
+  useEffect(() => {
+    if (!open || step !== "waiting") return;
+    const t = setInterval(async () => {
+      const req = await fetchRequest();
+      if (req && stepRef.current === "waiting") applyRequest(req);
+    }, POLL_MS);
+    return () => clearInterval(t);
+  }, [open, step, fetchRequest, applyRequest]);
 
   const resetState = () => {
     setStep("confirm");
     setReason("");
-    setOtpId("");
-    setOtpCode("");
+    setRequest(null);
     setLoading(false);
-    setExpiresAt(null);
     setNewVoucherCode("");
-    setSentToCount(0);
     setReplaceError(null);
   };
 
@@ -67,67 +125,45 @@ export function VoucherReplaceDialog({
     onOpenChange(isOpen);
   };
 
-  // Step 1: Request OTP
-  const handleRequestOTP = async () => {
+  // Step 1: ask Admins and Managers to approve
+  const handleRequestApproval = async () => {
     if (!reason.trim()) {
       toast.error("Please enter a reason for replacement");
       return;
     }
-
     setLoading(true);
     try {
-      const res = await fetch("/api/admin/otp", {
+      const res = await fetch(`${baseUrl}/replace-request`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reference_id: issuanceId,
-          purpose: "voucher_replacement",
-        }),
+        body: JSON.stringify({ reason: reason.trim() }),
       });
-
       const json = await res.json();
-
       if (res.ok) {
-        setOtpId(json.otp_id);
-        setExpiresAt(json.expires_at);
-        setSentToCount(json.sent_to_count);
-        setStep("otp");
-        toast.success(`OTP sent to ${json.sent_to_count} admin/manager(s)`);
+        applyRequest(json.data as ReplacementRequest);
+        toast.success(json.reused ? "A request is already open for this voucher" : "Approval requested from Admins and Managers");
       } else {
-        toast.error(json.error || "Failed to generate OTP");
+        toast.error(json.error || "Failed to request approval");
       }
     } catch {
-      toast.error("Failed to request OTP");
+      toast.error("Failed to request approval");
     } finally {
       setLoading(false);
     }
   };
 
-  // Step 2: Verify OTP & Replace
-  const handleVerifyAndReplace = async () => {
-    if (otpCode.length !== 6) {
-      setReplaceError("Enter a 6-digit OTP code.");
-      return;
-    }
-
+  // Step 3: approved, so complete the replacement (uses the approval once)
+  const handleReplace = async () => {
+    if (!request) return;
     setLoading(true);
     setReplaceError(null);
     try {
-      const res = await fetch(
-        `/api/contracts/${contractId}/vouchers/${issuanceId}/replace`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            otp_id: otpId,
-            otp_code: otpCode,
-            revoke_reason: reason,
-          }),
-        }
-      );
-
+      const res = await fetch(`${baseUrl}/replace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approval_id: request.id, revoke_reason: reason.trim() }),
+      });
       const json = await res.json();
-
       if (res.ok) {
         setNewVoucherCode(json.new_voucher_code || "");
         setStep("success");
@@ -143,15 +179,7 @@ export function VoucherReplaceDialog({
     }
   };
 
-  // Compute time remaining for OTP
-  const getTimeRemaining = () => {
-    if (!expiresAt) return "";
-    const diff = new Date(expiresAt).getTime() - Date.now();
-    if (diff <= 0) return "Expired";
-    const mins = Math.floor(diff / 60000);
-    const secs = Math.floor((diff % 60000) / 1000);
-    return `${mins}:${String(secs).padStart(2, "0")}`;
-  };
+  const actor = actorOf(request);
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -163,12 +191,15 @@ export function VoucherReplaceDialog({
           </DialogTitle>
           <DialogDescription>
             {step === "confirm" && "This will revoke the current voucher and issue a new one."}
-            {step === "otp" && "Enter the OTP sent to admin/manager users."}
+            {step === "waiting" && "Waiting for an Admin or Manager to approve."}
+            {step === "approved" && "Approved. You can now complete the replacement."}
+            {step === "rejected" && "This request was rejected."}
+            {step === "expired" && "This request expired without a decision."}
             {step === "success" && "Voucher has been replaced successfully."}
           </DialogDescription>
         </DialogHeader>
 
-        {/* Step 1: Confirm & Enter Reason */}
+        {/* Step 1: Confirm & enter reason */}
         {step === "confirm" && (
           <div className="space-y-4">
             <div className="rounded-md border p-3 bg-muted/50 text-sm space-y-1">
@@ -195,9 +226,12 @@ export function VoucherReplaceDialog({
               />
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              An OTP will be emailed to all admin and manager users for authorization.
+            <div className="flex items-start gap-2 text-xs text-muted-foreground">
+              <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>
+                An <strong>Admin</strong> or <strong>Manager</strong> must approve this. They are notified in the CRM and by email,
+                and approve it on the Approvals page. If it is urgent, ask one of them to open Approvals.
+              </span>
             </div>
 
             <div className="flex justify-end gap-2">
@@ -205,7 +239,7 @@ export function VoucherReplaceDialog({
                 Cancel
               </Button>
               <Button
-                onClick={handleRequestOTP}
+                onClick={handleRequestApproval}
                 disabled={loading || !reason.trim()}
                 className="bg-orange-600 hover:bg-orange-700 text-white"
               >
@@ -215,38 +249,42 @@ export function VoucherReplaceDialog({
                     Requesting...
                   </>
                 ) : (
-                  "Request OTP"
+                  "Request approval"
                 )}
               </Button>
             </div>
           </div>
         )}
 
-        {/* Step 2: Enter OTP */}
-        {step === "otp" && (
+        {/* Step 2: Waiting for the decision */}
+        {step === "waiting" && (
           <div className="space-y-4">
-            <div className="text-center text-sm text-muted-foreground">
-              OTP has been sent to <strong>{sentToCount}</strong> admin/manager user{sentToCount !== 1 ? "s" : ""}.
-              <br />
-              Expires in <strong>{OTP_EXPIRY_MINUTES} minutes</strong>
-              {expiresAt && (
-                <span className="ml-1 text-xs">({getTimeRemaining()} remaining)</span>
-              )}
+            <div className="flex items-start gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <Clock className="h-4 w-4 mt-0.5 shrink-0" />
+              <div className="space-y-1">
+                <p className="font-medium">Waiting for approval</p>
+                <p className="text-xs">
+                  Any Admin or Manager can approve. If nobody has acted, ask one of them to open <strong>Approvals</strong> in the CRM.
+                  The request expires after {VOUCHER_REPLACEMENT_EXPIRY_HOURS} hours. You can close this window; reopen it later to continue.
+                </p>
+              </div>
             </div>
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => handleClose(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
 
-            <div className="space-y-2">
-              <Label htmlFor="otp">Enter 6-Digit OTP</Label>
-              <Input
-                id="otp"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="000000"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                className="text-center text-2xl font-mono tracking-[0.3em] h-14"
-                autoFocus
-              />
+        {/* Step 3: Approved */}
+        {step === "approved" && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-900">
+              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+              <p>
+                Approved{actor ? <> by <strong>{actor.full_name}</strong> ({actor.role})</> : null}. This approval can be used once.
+              </p>
             </div>
 
             {replaceError && (
@@ -254,28 +292,63 @@ export function VoucherReplaceDialog({
             )}
 
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setStep("confirm")}>
-                Back
+              <Button variant="outline" onClick={() => handleClose(false)}>
+                Later
               </Button>
               <Button
-                onClick={handleVerifyAndReplace}
-                disabled={loading || otpCode.length !== 6}
+                onClick={handleReplace}
+                disabled={loading}
                 className="bg-orange-600 hover:bg-orange-700 text-white"
               >
                 {loading ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Verifying...
+                    Replacing...
                   </>
                 ) : (
-                  "Verify & Replace"
+                  "Replace voucher now"
                 )}
               </Button>
             </div>
           </div>
         )}
 
-        {/* Step 3: Success */}
+        {/* Rejected / expired */}
+        {(step === "rejected" || step === "expired") && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+              <XCircle className="h-4 w-4 mt-0.5 shrink-0" />
+              <div>
+                {step === "rejected" ? (
+                  <>
+                    <p>
+                      Rejected{actor ? <> by <strong>{actor.full_name}</strong></> : null}.
+                    </p>
+                    {request?.rejection_reason && <p className="text-xs mt-1">Reason: {request.rejection_reason}</p>}
+                  </>
+                ) : (
+                  <p>No Admin or Manager acted within {VOUCHER_REPLACEMENT_EXPIRY_HOURS} hours.</p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => handleClose(false)}>
+                Close
+              </Button>
+              <Button
+                onClick={() => {
+                  setRequest(null);
+                  setStep("confirm");
+                }}
+                className="bg-orange-600 hover:bg-orange-700 text-white"
+              >
+                Raise a new request
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Success */}
         {step === "success" && (
           <div className="space-y-4">
             <div className="text-center space-y-3">

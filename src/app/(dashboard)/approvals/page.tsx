@@ -92,6 +92,7 @@ const TYPE_LABELS: Record<string, string> = {
   escalation_reduction: "Escalation Reduction",
   escalation_waiver:    "Escalation Waiver",
   unifi_adhoc_voucher:  "WiFi Voucher",
+  voucher_replacement:  "Voucher Replacement",
 };
 
 const ESCALATION_APPROVAL_TYPES = ["escalation_reduction", "escalation_waiver"];
@@ -721,7 +722,7 @@ export default function ApprovalsPage() {
         const json = await historyRes.json();
         const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
         const resolved = ((json.data || []) as ApprovalRequest[]).filter(
-          r => (r.approval_type === "comp_request" || ESCALATION_APPROVAL_TYPES.includes(r.approval_type))
+          r => (r.approval_type === "comp_request" || r.approval_type === "voucher_replacement" || ESCALATION_APPROVAL_TYPES.includes(r.approval_type))
             && r.status !== "pending"
             && new Date(r.created_at) > cutoff
             && (isApprover || r.requested_by === userId)
