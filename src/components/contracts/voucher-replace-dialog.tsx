@@ -92,7 +92,7 @@ export function VoucherReplaceDialog({
         setExpiresAt(json.expires_at);
         setSentToCount(json.sent_to_count);
         setStep("otp");
-        toast.success(json.reused ? "OTP already sent and still valid" : `OTP sent to ${json.sent_to_count} admin/manager(s)`);
+        toast.success(`OTP sent to ${json.sent_to_count} admin/manager(s)`);
       } else {
         toast.error(json.error || "Failed to generate OTP");
       }
@@ -197,7 +197,7 @@ export function VoucherReplaceDialog({
 
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <AlertTriangle className="h-3.5 w-3.5" />
-              Approval needed: an OTP will be emailed and texted to all Admin and Manager users. Contact an Admin or Manager to get the code, otherwise the replacement cannot go ahead.
+              An OTP will be emailed to all admin and manager users for authorization.
             </div>
 
             <div className="flex justify-end gap-2">
@@ -225,15 +225,8 @@ export function VoucherReplaceDialog({
         {/* Step 2: Enter OTP */}
         {step === "otp" && (
           <div className="space-y-4">
-            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              You cannot see this code. Ask an <strong>Admin</strong> or <strong>Manager</strong> for it. They received it by email and SMS and will share it if they approve the replacement.
-            </div>
             <div className="text-center text-sm text-muted-foreground">
-              {sentToCount === 0 ? (
-                "An OTP was already sent for this request and is still valid."
-              ) : (
-                <>OTP has been sent to <strong>{sentToCount}</strong> admin/manager user{sentToCount !== 1 ? "s" : ""}.</>
-              )}
+              OTP has been sent to <strong>{sentToCount}</strong> admin/manager user{sentToCount !== 1 ? "s" : ""}.
               <br />
               Expires in <strong>{OTP_EXPIRY_MINUTES} minutes</strong>
               {expiresAt && (
