@@ -2933,6 +2933,8 @@ export interface VendorBill {
   withdrawn_reason?: string | null;
   bill_number: string;
   company_id: string;
+  /** A breakdown the AMC does not cover that this repair bill pays. */
+  amc_event_id?: string | null;
   po_id?: string;
   variance_amount?: number | null;
   variance_percent?: number | null;

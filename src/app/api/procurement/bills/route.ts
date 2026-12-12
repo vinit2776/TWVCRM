@@ -1,6 +1,6 @@
 import { invoiceCheckRecordSchema } from "@/lib/procurement/invoice-check";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
-import { DEAD_BILL_STATUSES_FILTER } from "@/lib/constants";
+import { DEAD_BILL_STATUSES_FILTER, isDeadBillStatus } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { sendPushToProcurementRoles } from "@/lib/push";
@@ -45,6 +45,8 @@ const createBillSchema = z.object({
   replaces_bill_id: z.string().uuid().nullish(),
   // An approved task spend with no PO that this bill pays.
   task_spend_pr_id: z.string().uuid().nullish(),
+  // A breakdown the AMC does not cover: this is the vendor's separate repair bill for it.
+  amc_event_id: z.string().uuid().nullish(),
   // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
   // an amount or date that looks off) even though later cycles on an
   // approved AMC contract would otherwise auto-approve.
@@ -244,6 +246,38 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // A repair bill: a standalone bill for a breakdown the contract does not cover. It carries no
+  // service report and sits outside the contract's cycle cap and per-cycle ceiling.
+  let repairCompanyId: string | null = null;
+  if (parsed.data.amc_event_id) {
+    if (parsed.data.po_id || parsed.data.task_spend_pr_id || parsed.data.service_report_id) {
+      return NextResponse.json({ error: "A repair bill is not tied to the order, a service report or a task spend" }, { status: 400 });
+    }
+    const { data: ev } = await supabase
+      .from("amc_service_events")
+      .select("id, event_type, cover_status, voided_at, purchase_orders(vendor_id, company_id)")
+      .eq("id", parsed.data.amc_event_id)
+      .maybeSingle();
+    const evPo = ev?.purchase_orders as unknown as { vendor_id: string; company_id: string } | null;
+    if (!ev || !evPo || ev.event_type !== "breakdown" || ev.voided_at) {
+      return NextResponse.json({ error: "That is not a live breakdown" }, { status: 400 });
+    }
+    if (ev.cover_status !== "not_covered") {
+      return NextResponse.json({ error: "Only a breakdown the AMC does not cover can take a repair bill" }, { status: 422 });
+    }
+    if (evPo.vendor_id !== parsed.data.vendor_id) {
+      return NextResponse.json({ error: "A repair bill must come from the contract's vendor" }, { status: 422 });
+    }
+    const { data: existing } = await supabase
+      .from("vendor_bills")
+      .select("id, approval_status")
+      .eq("amc_event_id", parsed.data.amc_event_id);
+    if ((existing ?? []).some((x) => !isDeadBillStatus(x.approval_status))) {
+      return NextResponse.json({ error: "This breakdown already has a repair bill" }, { status: 409 });
+    }
+    repairCompanyId = evPo.company_id;
+  }
+
   // ── PO validation ──────────────────────────────────────────────────────────
   let poTotalAmount: number | null = null;
   let toleranceFacts: ToleranceFacts | null = null;
@@ -257,7 +291,7 @@ export async function POST(request: NextRequest) {
   // Company: inherited from the PO when one is linked (cross-checked against
   // any company_id the client also sent), otherwise taken directly from the
   // request — enforced by the schema refine() above.
-  let billCompanyId = parsed.data.company_id ?? null;
+  let billCompanyId = repairCompanyId ?? parsed.data.company_id ?? null;
   if (parsed.data.po_id) {
     const { data: po } = await supabase
       .from("purchase_orders")
@@ -552,6 +586,7 @@ export async function POST(request: NextRequest) {
       service_report_id: parsed.data.service_report_id ?? null,
       replaces_bill_id: parsed.data.replaces_bill_id ?? null,
       task_spend_pr_id: parsed.data.task_spend_pr_id ?? null,
+      amc_event_id: parsed.data.amc_event_id ?? null,
       amount_paid: 0,
       payment_status: "unpaid",
       created_by: dbUser.id,

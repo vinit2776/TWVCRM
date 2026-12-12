@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { countsTowardVisits } from "@/lib/amc-lifecycle";
 import { countedVisitsByAsset, combinedVisitsUsed } from "@/lib/procurement/amc-lines";
 import { z } from "zod";
+import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
 
 const createEventSchema = z.object({
   event_type: z.enum(["breakdown", "preventive", "remote_support", "annual_service"]),
@@ -57,7 +58,10 @@ export async function GET(
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  return NextResponse.json({ data: events ?? [], po });
+  const repairBills = await loadRepairBills((events ?? []).filter((e) => e.event_type === "breakdown").map((e) => e.id));
+  const withBills = (events ?? []).map((e) => (repairBills.has(e.id) ? { ...e, repair_bills: repairBills.get(e.id) } : e));
+
+  return NextResponse.json({ data: withBills, po });
 }
 
 /**

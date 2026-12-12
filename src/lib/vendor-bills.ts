@@ -27,6 +27,8 @@ export interface CreateVendorBillInput extends Partial<ToleranceFacts> {
   replaces_bill_id?: string | null;
   /** Approved task spend with no PO this bill pays (migration 00799). Only passed when set. */
   task_spend_pr_id?: string | null;
+  /** Breakdown the AMC does not cover that this bill pays (migration 00819). Only passed when set. */
+  amc_event_id?: string | null;
   electricity_bill_id?: string | null;
   // Electricity-provider bills only (migration 00587). Never passed for any other bill, so ordinary
   // bills never reference these columns and keep working whether or not the migration has run.
@@ -92,6 +94,7 @@ export async function createVendorBill(
       approval_status: "pending",
       replaces_bill_id: input.replaces_bill_id ?? null,
       ...(input.task_spend_pr_id ? { task_spend_pr_id: input.task_spend_pr_id } : {}),
+      ...(input.amc_event_id ? { amc_event_id: input.amc_event_id } : {}),
       created_by: input.created_by,
     })
     .select("id, bill_number")

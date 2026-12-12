@@ -9,6 +9,7 @@ import { ServiceReportDialog } from "@/components/procurement/service-report-dia
 import { RaiseBreakdownDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
 import type { BreakdownRow } from "@/components/procurement/breakdown-list";
 import { breakdownCounts } from "@/lib/procurement/amc-breakdown";
+import { repairStage } from "@/lib/procurement/amc-repair-bill";
 import { countedVisitsByAsset } from "@/lib/procurement/amc-lines";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import type { AmcReportState } from "@/lib/procurement/amc-report-state";
@@ -60,13 +61,18 @@ export function ReportStateChip({ row }: { row: ReportRow }) {
 
 /** One chip per kind of open breakdown, separate from the scheduled report line. */
 export function BreakdownChips({ row }: { row: ReportRow }) {
-  const c = breakdownCounts((row.breakdowns ?? []).map((b) => ({ event_type: "breakdown", cover_status: b.cover_status })));
+  const all = row.breakdowns ?? [];
+  const c = breakdownCounts(all.map((b) => ({ event_type: "breakdown", cover_status: b.cover_status })));
+  const notCovered = all.filter((b) => b.cover_status === "not_covered");
+  const toBill = notCovered.filter((b) => repairStage(b.repair_bills) === "needed").length;
+  const inProgress = notCovered.length - toBill;
   const chip = (cls: string, text: string) => <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${cls}`}>{text}</span>;
   return (
     <>
       {c.open > 0 && chip("bg-amber-100 text-amber-700", `${c.open} breakdown: waiting for vendor report`)}
       {c.check > 0 && chip("bg-amber-100 text-amber-700", `${c.check} breakdown: confirm cover`)}
-      {c.notCovered > 0 && chip("bg-purple-100 text-purple-700", `${c.notCovered} not covered: separate bill`)}
+      {toBill > 0 && chip("bg-purple-100 text-purple-700", `${toBill} not covered: repair bill needed`)}
+      {inProgress > 0 && chip("bg-blue-100 text-blue-700", `${inProgress} repair bill in progress`)}
     </>
   );
 }
