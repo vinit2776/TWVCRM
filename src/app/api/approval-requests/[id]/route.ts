@@ -7,6 +7,7 @@ import { createUnifiVoucher, getUnifiHotspotSsid, siteConfigFromLocation, buildV
 import { issueAdhocRuijieVoucher, siteConfigFromLocation as ruijieSiteConfigFromLocation } from "@/lib/ruijie";
 import { resend, EMAIL_FROM } from "@/lib/mailer";
 import { createNotification } from "@/lib/in-app-notifications";
+import { VOUCHER_REPLACEMENT_APPROVAL_TYPE, VOUCHER_REPLACEMENT_ENTITY_TYPE } from "@/lib/voucher-replacement-approval";
 
 /**
  * PATCH /api/approval-requests/[id]
@@ -467,6 +468,26 @@ export async function PATCH(
     }
   }
 
+  // ── Voucher replacement ──────────────────────────────────────────────────
+  // Approving only unlocks the replacement; the requester completes it from the
+  // voucher dialog (replace route), which consumes this approval once.
+  if (approvalReq.approval_type === VOUCHER_REPLACEMENT_APPROVAL_TYPE) {
+    const meta = (approvalReq.metadata || {}) as Record<string, unknown>;
+    const ref = String(approvalReq.entity_reference ?? meta.contract_number ?? "contract");
+    const seat = meta.seat_number != null ? ` seat ${meta.seat_number}` : "";
+    await createNotification({
+      userId: approvalReq.requested_by,
+      type: action === "approve" ? "voucher_replacement_approved" : "voucher_replacement_rejected",
+      title: action === "approve" ? `Voucher replacement approved — ${ref}${seat}` : `Voucher replacement rejected — ${ref}${seat}`,
+      body: action === "approve"
+        ? `${dbUser.full_name} approved it. Open the contract and complete the replacement.`
+        : `${dbUser.full_name} rejected it: ${body.rejection_reason.trim()}`,
+      url: `/contracts/${String(meta.contract_id ?? "")}`,
+      entityType: VOUCHER_REPLACEMENT_ENTITY_TYPE,
+      entityId: approvalReq.entity_id,
+    }).catch((err) => console.error("[voucher-replacement] notify requester failed:", err instanceof Error ? err.message : err));
+  }
+
   // Audit
   logAudit(admin, {
     entityType: "approval_request",
@@ -493,7 +514,11 @@ export async function PATCH(
             ? "Voucher issued successfully."
             : "Approved, but voucher issuance encountered an error — check server logs."
           : "Request rejected."
-        : approvalReq.approval_type === "comp_request"
+        : approvalReq.approval_type === VOUCHER_REPLACEMENT_APPROVAL_TYPE
+          ? action === "approve"
+            ? "Approved. The requester can now complete the replacement."
+            : "Rejected. The requester has been notified."
+          : approvalReq.approval_type === "comp_request"
           ? action === "approve"
             ? "Complimentary approved — booking has been zeroed and marked as waived."
             : "Comp request rejected. The floor manager has been notified."

@@ -718,6 +718,68 @@ export function ApprovalBell() {
                       </div>
                     </div>
 
+                  ) : a.approval_type === "voucher_replacement" ? (
+                    /* ── Voucher replacement ── */
+                    <div className="space-y-2">
+                      <div className="text-xs text-muted-foreground space-y-0.5">
+                        <p>
+                          <span className="font-medium text-foreground">
+                            {(a.requester as { full_name?: string } | null)?.full_name || "Unknown"}
+                          </span>
+                          {" "}asks to replace the voucher for seat{" "}
+                          <span className="font-medium text-foreground">{String(meta.seat_number ?? "?")}</span>
+                          {" "}on{" "}
+                          <span className="font-medium text-foreground font-mono">{a.entity_reference ?? String(meta.contract_number ?? "")}</span>
+                        </p>
+                        {meta.seat_occupant_email != null && (
+                          <p>Occupant: <span className="font-medium text-foreground">{String(meta.seat_occupant_email)}</span></p>
+                        )}
+                        {a.reason && <p className="italic">&ldquo;{a.reason}&rdquo;</p>}
+                      </div>
+
+                      {isRejecting && (
+                        <Input
+                          autoFocus
+                          value={rejectionReason}
+                          onChange={(e) => setRejectionReason(e.target.value)}
+                          placeholder="Reason for rejection..."
+                          className="h-7 text-xs"
+                        />
+                      )}
+
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm" className="flex-1 h-7 text-xs bg-green-600 hover:bg-green-700"
+                          disabled={actingOnId === a.id}
+                          onClick={() => handleAction(a.id, "approve")}
+                        >
+                          {actingOnId === a.id
+                            ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                            : <CheckCircle2 className="h-3 w-3 mr-1" />}
+                          Approve
+                        </Button>
+                        {isRejecting ? (
+                          <Button
+                            size="sm" variant="destructive" className="flex-1 h-7 text-xs"
+                            disabled={actingOnId === a.id || !rejectionReason.trim()}
+                            onClick={() => handleAction(a.id, "reject")}
+                          >
+                            {actingOnId === a.id
+                              ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                              : <XCircle className="h-3 w-3 mr-1" />}
+                            Confirm Reject
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm" variant="outline" className="flex-1 h-7 text-xs text-destructive hover:text-destructive"
+                            onClick={() => { setRejectingId(a.id); setRejectionReason(""); }}
+                          >
+                            <XCircle className="h-3 w-3 mr-1" />Reject
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
                   ) : (
                     /* ── Contract escalation (existing) ── */
                     <div className="space-y-2">

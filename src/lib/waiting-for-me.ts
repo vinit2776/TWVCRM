@@ -106,6 +106,11 @@ export async function loadWaitingForMe(
               return mk("approval_request", "Comp booking", r.id, `Comp request · ${str(r.entity_reference, str(meta.booking_number, "booking"))}`, `${str(meta.requested_by_name, "Someone")} · ${str(meta.space_name)}`, "/approvals", r.requested_at ?? r.created_at, true);
             if (t === "escalation_reduction" || t === "escalation_waiver")
               return mk("approval_request", "Escalation change", r.id, `${t === "escalation_waiver" ? "Escalation waiver" : "Escalation reduction"} · ${str(meta.parent_contract_number, "contract")}`, `${meta.parent_escalation_percentage ?? "?"}% → ${meta.proposed_escalation_percentage ?? "?"}%`, "/approvals", r.requested_at ?? r.created_at, true);
+            if (t === "voucher_replacement")
+              return mk("approval_request", "Voucher replacement", r.id, `Voucher replacement · ${str(r.entity_reference, str(meta.contract_number, "contract"))} seat ${meta.seat_number ?? "?"}`, `${str(meta.requested_by_name, "Someone")} · ${str(meta.seat_occupant_email)}`, "/approvals", r.requested_at ?? r.created_at, true, {
+                approve: patch(`/api/approval-requests/${r.id}`, { action: "approve" }),
+                reject: { request: patch(`/api/approval-requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
+              });
             return mk("approval_request", "WiFi voucher", r.id, "WiFi voucher request", `${str(meta.requested_by_name, "Someone")} · ${str(meta.location_name)}`, "/vouchers", r.requested_at ?? r.created_at, true);
           }),
     ),
