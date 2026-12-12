@@ -3,6 +3,7 @@ import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
 import { eligibleApprovers } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 import type { WaitingDecision, WaitingForMe, WaitingItem } from "@/lib/waiting-for-me-types";
+import { VOUCHER_REPLACEMENT_LATE_AFTER_MS } from "@/lib/voucher-replacement-approval";
 
 /**
  * "What is waiting for me": one list, filtered to what the signed-in person can
@@ -69,6 +70,7 @@ export async function loadWaitingForMe(
     created_at: unknown,
     inline = false,
     decision?: WaitingDecision,
+    lateAfterMs?: number,
   ): WaitingItem => ({
     id: `${k}-${String(id)}`,
     kind: k,
@@ -79,6 +81,7 @@ export async function loadWaitingForMe(
     created_at: str(created_at, new Date().toISOString()),
     inline,
     ...(decision ? { decision } : {}),
+    ...(lateAfterMs ? { late_after_ms: lateAfterMs } : {}),
   });
 
   const threshold = await getApprovalThreshold(admin).catch(() => Number.POSITIVE_INFINITY);
@@ -110,7 +113,7 @@ export async function loadWaitingForMe(
               return mk("approval_request", "Voucher replacement", r.id, `Voucher replacement · ${str(r.entity_reference, str(meta.contract_number, "contract"))} seat ${meta.seat_number ?? "?"}`, `${str(meta.requested_by_name, "Someone")} · ${str(meta.seat_occupant_email)}`, "/approvals", r.requested_at ?? r.created_at, true, {
                 approve: patch(`/api/approval-requests/${r.id}`, { action: "approve" }),
                 reject: { request: patch(`/api/approval-requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
-              });
+              }, VOUCHER_REPLACEMENT_LATE_AFTER_MS);
             return mk("approval_request", "WiFi voucher", r.id, "WiFi voucher request", `${str(meta.requested_by_name, "Someone")} · ${str(meta.location_name)}`, "/vouchers", r.requested_at ?? r.created_at, true);
           }),
     ),
