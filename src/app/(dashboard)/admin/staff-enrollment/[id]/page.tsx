@@ -86,7 +86,7 @@ export default function StaffEnrollmentDetailPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // While some device has not taken it, keep the page fresh (the 15-minute cron retries in the background).
+  // While some device has not taken it, keep the page fresh (the 5-minute cron retries in the background).
   const open = !!data && data.stage === "partial";
   useEffect(() => {
     if (!open) return;
@@ -206,7 +206,7 @@ export default function StaffEnrollmentDetailPage() {
             <div className="font-medium">{pending.length} of {data.targets.length} device(s) have not taken it yet</div>
             <p className="text-sm text-muted-foreground">
               {failing.length > 0
-                ? "The CRM retries every 15 minutes on its own. Check the router and power at the site, or press retry."
+                ? "The CRM retries every 5 minutes on its own. Check the router and power at the site, or press retry."
                 : "Waiting for the next push."}
             </p>
             <Button onClick={push} disabled={pushing}>{pushing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCw className="h-4 w-4 mr-2" />} Retry pending devices</Button>

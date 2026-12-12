@@ -3,7 +3,7 @@
  * so the hook, the bell, the sidebar and the approvals page can all share it.
  */
 
-/** An approval is late once it has waited this long. */
+/** An approval is late once it has waited this long, unless its kind sets a shorter deadline. */
 export const LATE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 /** One request the approvals page can send to decide an item without leaving the list. */
@@ -48,6 +48,8 @@ export interface WaitingItem {
   inline: boolean;
   /** Present when this can be approved from the list. */
   decision?: WaitingDecision;
+  /** A shorter deadline for kinds where someone is blocked waiting (default: one day). */
+  late_after_ms?: number;
 }
 
 export interface WaitingForMe {
@@ -56,7 +58,16 @@ export interface WaitingForMe {
   failed_kinds: string[];
 }
 
-export function isLate(item: Pick<WaitingItem, "created_at">, now = Date.now()): boolean {
+export function isLate(item: Pick<WaitingItem, "created_at" | "late_after_ms">, now = Date.now()): boolean {
   const t = new Date(item.created_at).getTime();
-  return Number.isFinite(t) && now - t > LATE_AFTER_MS;
+  return Number.isFinite(t) && now - t > (item.late_after_ms ?? LATE_AFTER_MS);
+}
+
+/** "12 min", "3 h" or "2 d": how long something has been waiting, for the nudge. */
+export function formatWaited(ms: number): string {
+  const mins = Math.max(0, Math.floor(ms / 60000));
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} h`;
+  return `${Math.floor(hours / 24)} d`;
 }
