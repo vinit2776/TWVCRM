@@ -169,8 +169,12 @@ export async function POST(request: NextRequest) {
     statementId: string | null;
     confidence: "exact" | "unmatched";
   } {
-    if (v.against_voucher) {
-      const m = byNumber.get(v.against_voucher);
+    // A receipt may clear several invoices; the bridge sends the first in
+    // against_voucher and all of them ("|"-separated) in custom_fields.
+    const extra = v.custom_fields?.against_vouchers;
+    const refs = [v.against_voucher, ...(typeof extra === "string" ? extra.split("|") : [])];
+    for (const ref of refs) {
+      const m = ref ? byNumber.get(ref) : undefined;
       if (m) return { statementId: m.id, confidence: "exact" };
     }
     return { statementId: null, confidence: "unmatched" };

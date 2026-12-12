@@ -214,7 +214,7 @@ export default function NewStaffEnrollmentPage() {
                   </label>
                 ))}
                 <p className="text-xs text-muted-foreground">
-                  A device that is offline now is retried every 15 minutes. Unticked devices are left out. A device added to the system later receives this person automatically.
+                  A device that is offline now is retried every 5 minutes. Unticked devices are left out. A device added to the system later receives this person automatically.
                 </p>
                 {chosen.length > 0 && (
                   <div className="rounded-md border bg-muted/30 p-2.5 text-xs">
