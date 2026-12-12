@@ -56,7 +56,7 @@ export function RemoteFingerprintPanel({
         json.deviceError
           ? `Cannot read the device right now: ${json.deviceError}`
           : json.liveCheckAvailable === false
-          ? "The device does not report fingerprints live. Confirmation can take up to 15 minutes."
+          ? "The device does not report fingerprints live. Confirmation can take up to 5 minutes."
           : null
       );
     } catch {
