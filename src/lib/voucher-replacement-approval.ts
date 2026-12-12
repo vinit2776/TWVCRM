@@ -7,6 +7,8 @@
 export const VOUCHER_REPLACEMENT_APPROVAL_TYPE = "voucher_replacement";
 export const VOUCHER_REPLACEMENT_ENTITY_TYPE = "voucher_issuance";
 export const VOUCHER_REPLACEMENT_EXPIRY_HOURS = 24;
+/** A rep is blocked waiting, so an unactioned request nudges approvers after an hour. */
+export const VOUCHER_REPLACEMENT_LATE_AFTER_MS = 60 * 60 * 1000;
 
 export interface ApprovalRow {
   approval_type: string;
