@@ -34,10 +34,12 @@ interface ReplacementRequest {
   reason: string | null;
   rejection_reason: string | null;
   consumed_at: string | null;
+  acted_at?: string | null;
   actor?: { full_name: string; role: string } | { full_name: string; role: string }[] | null;
 }
 
 const POLL_MS = 10_000;
+const REJECTION_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function actorOf(req: ReplacementRequest | null) {
   const a = req?.actor;
@@ -93,8 +95,11 @@ export function VoucherReplaceDialog({
     void (async () => {
       const req = await fetchRequest();
       if (cancelled || !req) return;
-      // An old rejected/expired/used request is history, not the current state.
-      if (req.status === "pending" || (req.status === "approved" && !req.consumed_at)) applyRequest(req);
+      // Open requests resume. A recent rejection is shown once so the requester sees why;
+      // older rejected/expired/used requests are history, not the current state.
+      const recentlyRejected =
+        req.status === "rejected" && !!req.acted_at && Date.now() - new Date(req.acted_at).getTime() < REJECTION_VISIBLE_MS;
+      if (req.status === "pending" || (req.status === "approved" && !req.consumed_at) || recentlyRejected) applyRequest(req);
     })();
     return () => {
       cancelled = true;
