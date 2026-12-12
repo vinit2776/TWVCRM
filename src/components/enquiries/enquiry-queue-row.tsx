@@ -269,7 +269,7 @@ export function EnquiryQueueRow({ item, onNavigate, compact = false }: Props) {
             className="inline-flex items-center gap-1 rounded-md border border-primary/40 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/5 transition-colors"
           >
             <Phone className="h-3 w-3" />
-            Call back
+            Start discovery
           </button>
 
           <button
