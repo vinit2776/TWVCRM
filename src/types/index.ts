@@ -1568,7 +1568,7 @@ export interface Booking {
   aggregator_booking_id?: string;
   /** Set when a booking aggregator pays for the room after the event. */
   booking_aggregator_id?: string | null;
-  booking_aggregator?: { id: string; name: string; billing_email: string } | null;
+  booking_aggregator?: { id: string; name: string; billing_email: string; payment_due_days?: number } | null;
   // Number of attendees collected at booking time — used to determine how
   // many WiFi vouchers to issue (1 voucher supports 2 device logins).
   num_attendees?: number | null;

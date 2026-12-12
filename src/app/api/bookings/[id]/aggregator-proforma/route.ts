@@ -21,7 +21,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   if (req.nextUrl.searchParams.get("preview") !== "1") {
     const statement = await findAggregatorStatement(admin, id);
-    return NextResponse.json({ data: { sent_at: statement?.emailed_at ?? null, payment_status: statement?.payment_status ?? null } });
+    return NextResponse.json({ data: { sent_at: statement?.emailed_at ?? null, payment_status: statement?.payment_status ?? null, due_date: statement?.due_date ?? null } });
   }
   const input = aggregatorPdfInput(booking, 0);
   const doc = await generateBookingPiPdf(input);

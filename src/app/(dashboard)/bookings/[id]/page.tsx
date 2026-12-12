@@ -50,9 +50,9 @@ import { BookingPaymentSummary } from "@/components/bookings/booking-payment-sum
 import { BookingPiSentBanner } from "@/components/bookings/booking-pi-sent-banner";
 import {
   AggregatorBookingPanel,
-  WaiveExtrasDialog, AggregatorCheckoutDialog, sendAggregatorProforma, type AggregatorPanelData,
+  WaiveExtrasDialog, AggregatorCheckoutDialog, AggregatorCheckoutProgress, sendAggregatorProforma, type AggregatorPanelData, type CheckoutStage,
 } from "@/components/bookings/aggregator-booking-panel";
-import { attendeeExtrasDue, canOverrideAggregator, minutesPastEnd, payerShares, type ExtraDues } from "@/lib/aggregator-booking";
+import { aggregatorPiDueDate, attendeeExtrasDue, canOverrideAggregator, minutesPastEnd, payerShares, type ExtraDues } from "@/lib/aggregator-booking";
 import { PaymentLinkStrip } from "@/components/bookings/payment-link-strip";
 import { BookingEmailDialog } from "@/components/bookings/booking-email-dialog";
 import { CorrectPaymentMethodDialog } from "@/components/bookings/correct-payment-method-dialog";
@@ -134,6 +134,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const resumeCheckoutRef = useRef(false);
   const [extraDues, setExtraDues] = useState<ExtraDues | null>(null);
   const [lateWaived, setLateWaived] = useState(false);
+  const [checkoutStage, setCheckoutStage] = useState<CheckoutStage | null>(null);
   const [waiveOpen, setWaiveOpen] = useState(false);
   const [markCompDialogOpen, setMarkCompDialogOpen] = useState(false);
   const [logChargeOpen, setLogChargeOpen] = useState(false);
@@ -434,6 +435,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       if (unpaid) body.unpaid_extras = unpaid;
     }
 
+    const aggregatorCheckout = action === "check_out" && !!booking?.booking_aggregator_id;
+    if (aggregatorCheckout) setCheckoutStage("checkout");
     setActionLoading(true);
     const res = await fetch(`/api/bookings/${id}`, {
       method: "PATCH",
@@ -449,7 +452,14 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         "Marked as no-show"
       );
       // The popup's tick: send once the booking is really checked out, then refresh.
-      if (action === "check_out" && sendProforma) await sendAggregatorProforma(id);
+      if (aggregatorCheckout) {
+        if (sendProforma) {
+          setCheckoutStage("sending");
+          setCheckoutStage((await sendAggregatorProforma(id)) ? "done" : "failed");
+        } else {
+          setCheckoutStage("notsent");
+        }
+      } else if (action === "check_out" && sendProforma) await sendAggregatorProforma(id);
       fetchBooking();
 
       // On check-in, send floor manager alert
@@ -512,7 +522,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           }
         }
 
-        setFeedbackDialogOpen(true);
+        // An aggregator checkout opens it when the progress box is closed.
+        if (!aggregatorCheckout) setFeedbackDialogOpen(true);
       }
     } else if (res.status === 402) {
       // Payment required — open collect-payment dialog
@@ -525,6 +536,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       }
     } else {
       const err = await res.json().catch(() => null);
+      setCheckoutStage(null);
       toast.error(err?.error || "Action failed");
       // Something is still owed: show the popup with the current figures.
       if (err?.unpaid_extras) {
@@ -893,6 +905,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     bookingId: booking.id,
     aggregatorName: booking.booking_aggregator?.name ?? "the booking aggregator",
     billingEmail: booking.booking_aggregator?.billing_email ?? "",
+    dueDays: Number(booking.booking_aggregator?.payment_due_days) || 7,
     attendeeName: booking.guest_name || "the attendee",
     roomShare: payerShares(booking, bookingAddons).aggregator,
     extrasDue: attendeeExtrasDue(booking, bookingAddons, existingPayments, Number(extraDues?.waived_amount) || 0),
@@ -1242,6 +1255,14 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               openExtras();
             } : undefined}
             onConfirm={(send, unpaid) => handleStatusAction("check_out", send, unpaid)}
+          />
+          <AggregatorCheckoutProgress
+            stage={checkoutStage}
+            attendeeName={aggregatorData.attendeeName}
+            email={aggregatorData.billingEmail}
+            amount={aggregatorData.roomShare}
+            dueDate={aggregatorPiDueDate(aggregatorData.dueDays)}
+            onClose={() => { setCheckoutStage(null); setFeedbackDialogOpen(true); }}
           />
           <WaiveExtrasDialog
             open={waiveOpen}
