@@ -63,6 +63,7 @@ import {
   Zap,
   MessageCircleQuestion,
   MessageCircle,
+  Scale,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUiStore } from "@/stores/ui-store";
@@ -158,6 +159,7 @@ const navSections: NavSection[] = [
       { href: "/accounting/deposit-review", label: "Deposit Review", icon: ShieldCheck, roles: ["admin", "accounts"] },
       { href: "/accounting", label: "Acc Payables",             icon: Calculator,  roles: [...LEGACY_ROLES, "accounts"] },
       { href: "/accounting/inbox", label: "Tally Inbox",         icon: Inbox,       roles: ["admin", "manager", "accounts", "office_admin"], badge: "payments_to_verify" },
+      { href: "/accounting/tally-reconciliation", label: "Tally Reconciliation", icon: Scale, roles: ["admin", "manager", "accounts", "office_admin"] },
       { href: "/finance/gateway-activity", label: "Gateway Activity",   icon: Landmark,    roles: ["admin", "accounts", "viewer"] },
       { href: "/petty-cash",               label: "Petty Cash",          icon: Wallet,      roles: null },
     ],
