@@ -52,6 +52,25 @@ function reapplyError(previous, employeeId, reappliedAlready) {
   return null;
 }
 
+// "Apply again" for the same date skips the filing deadline (the first request was on
+// time; the rejection may land after the window shut) — but only for this many days
+// after the rejection. Past that the normal rules apply, so a rejection from months ago
+// can't become a way back into a closed payroll month.
+const REFILE_WAIVER_DAYS = 14;
+function refilingWaiverApplies(previous, date, today) {
+  if (!previous || previous.date !== date || !previous.decided_at) return false;
+  const decided = new Date(`${String(previous.decided_at).slice(0, 10)}T00:00:00Z`);
+  const now = new Date(`${today}T00:00:00Z`);
+  if (Number.isNaN(decided.getTime()) || Number.isNaN(now.getTime())) return false;
+  return (now - decided) / 86400000 <= REFILE_WAIVER_DAYS;
+}
+
+// The database enforces one follow-up per rejection with a unique index on
+// previous_request_id; a double-submitted "Apply again" loses the race with this error.
+function isDuplicateFollowUp(err) {
+  return /UNIQUE constraint failed: \w+\.previous_request_id/.test(String(err && err.message));
+}
+
 // Appended to the employee's in-app notification so they see why without opening the page.
 function decisionNoteSuffix(note, decidedBy) {
   if (!note) return '';
@@ -59,6 +78,6 @@ function decisionNoteSuffix(note, decidedBy) {
 }
 
 module.exports = {
-  NOTE_MIN_LENGTH, NOTE_MAX_LENGTH, REQUEST_TABLES,
-  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix,
+  NOTE_MIN_LENGTH, NOTE_MAX_LENGTH, REQUEST_TABLES, REFILE_WAIVER_DAYS,
+  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, isDuplicateFollowUp,
 };
