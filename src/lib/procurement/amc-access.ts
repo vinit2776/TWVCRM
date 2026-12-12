@@ -16,3 +16,10 @@ export function withoutAmounts<T extends object>(row: T): T {
   for (const key of ["total_ordered_amount", "unit_cost_per_cycle"]) if (key in out) out[key] = null;
   return out as T;
 }
+
+/** Who may confirm whether the AMC covers a breakdown the floor manager was unsure about. */
+export const COVER_DECIDER_ROLES = ["admin", "manager", "office_admin"] as const;
+
+export function canDecideCover(role: string | null | undefined): boolean {
+  return !!role && (COVER_DECIDER_ROLES as readonly string[]).includes(role);
+}

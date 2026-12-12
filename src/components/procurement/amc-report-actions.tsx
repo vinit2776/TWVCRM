@@ -6,6 +6,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AmcEventDialog } from "@/components/procurement/amc-event-dialog";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
+import { RaiseBreakdownDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
+import type { BreakdownRow } from "@/components/procurement/breakdown-list";
+import { breakdownCounts } from "@/lib/procurement/amc-breakdown";
 import { countedVisitsByAsset } from "@/lib/procurement/amc-lines";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import type { AmcReportState } from "@/lib/procurement/amc-report-state";
@@ -25,6 +28,8 @@ export interface ReportRow {
   amc_visits_used: number;
   service_reports: Array<{ id: string; cycle_number: number; service_date: string | null; period_to: string | null; report_file_url: string | null }>;
   report_state: AmcReportState | null;
+  /** Breakdowns still needing someone; covered and closed ones are left out. */
+  breakdowns?: BreakdownRow[];
 }
 
 /** The one line that says what a contract needs next. */
@@ -53,6 +58,19 @@ export function ReportStateChip({ row }: { row: ReportRow }) {
   return <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${tone[colour]}`}>{label}</span>;
 }
 
+/** One chip per kind of open breakdown, separate from the scheduled report line. */
+export function BreakdownChips({ row }: { row: ReportRow }) {
+  const c = breakdownCounts((row.breakdowns ?? []).map((b) => ({ event_type: "breakdown", cover_status: b.cover_status })));
+  const chip = (cls: string, text: string) => <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${cls}`}>{text}</span>;
+  return (
+    <>
+      {c.open > 0 && chip("bg-amber-100 text-amber-700", `${c.open} breakdown: waiting for vendor report`)}
+      {c.check > 0 && chip("bg-amber-100 text-amber-700", `${c.check} breakdown: confirm cover`)}
+      {c.notCovered > 0 && chip("bg-purple-100 text-purple-700", `${c.notCovered} not covered: separate bill`)}
+    </>
+  );
+}
+
 interface Props {
   row: ReportRow;
   canRecord: boolean;
@@ -67,6 +85,8 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
   const [reportOpen, setReportOpen] = useState(false);
   const [events, setEvents] = useState<Array<{ asset_id: string | null; event_type: string }> | null>(null);
   const [callOpen, setCallOpen] = useState(false);
+  const [raiseOpen, setRaiseOpen] = useState(false);
+  const [attendedEvent, setAttendedEvent] = useState<{ id: string; issue_description: string; event_date: string } | null>(null);
   const [loadingCall, setLoadingCall] = useState(false);
 
   const next = row.report_state?.next;
@@ -94,11 +114,16 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
           <Upload className="h-4 w-4 mr-1" /> Upload report #{next.cycle}
         </Button>
       )}
-      {showCallButton && row.report_state && (
-        <Button size="sm" variant="outline" onClick={openCall} disabled={loadingCall}>
-          {loadingCall ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Wrench className="h-4 w-4 mr-1" />}
-          Log visit or call
+      {canRecord && row.report_state && (
+        <Button size="sm" variant="outline" onClick={() => setRaiseOpen(true)}>
+          <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
         </Button>
+      )}
+      {showCallButton && row.report_state && (
+        <button type="button" className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-60" onClick={openCall} disabled={loadingCall}>
+          {loadingCall && <Loader2 className="h-3 w-3 animate-spin" />}
+          Log a scheduled visit
+        </button>
       )}
       {row.service_reports.filter((r) => r.report_file_url).map((r) => (
         <a key={r.id} href={r.report_file_url!} target="_blank" rel="noopener noreferrer"
@@ -108,6 +133,17 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
       ))}
 
       <ServiceReportDialog open={reportOpen} onOpenChange={setReportOpen} po={row} reports={row.service_reports} onSaved={onChanged} />
+      <RaiseBreakdownDialog
+        open={raiseOpen}
+        onOpenChange={setRaiseOpen}
+        poId={row.id}
+        poNumber={row.po_number}
+        assets={assets}
+        defaultAssetId={defaultAssetId}
+        onSaved={onChanged}
+        onAttended={setAttendedEvent}
+      />
+      <VendorReportDialog open={!!attendedEvent} onOpenChange={(o) => { if (!o) setAttendedEvent(null); }} poId={row.id} event={attendedEvent} onSaved={onChanged} />
       {events && (
         <AmcEventDialog
           open={callOpen}
