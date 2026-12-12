@@ -156,9 +156,9 @@ function VisitsBar({ used, covered }: { used: number; covered: number | null }) 
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
+      <div className="flex items-center justify-between gap-3 text-xs">
         <span className="text-muted-foreground">{used} / {covered} preventive visits used</span>
-        <span className={pct >= 100 ? "text-red-600 font-medium" : "text-muted-foreground"}>{pct}%</span>
+        <span className={"shrink-0 " + (pct >= 100 ? "text-red-600 font-medium" : "text-muted-foreground")}>{pct}%</span>
       </div>
       <div className="h-1.5 bg-muted rounded-full overflow-hidden">
         <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
