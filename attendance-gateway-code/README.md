@@ -152,9 +152,21 @@ protected by `CRON_SECRET`:
 - `/internal/auto-checkout`, 19:00, 21:00 and 23:45 IST: safety runs for the auto
   punch-out (see below). Hobby cron can't run often enough to give it its timing.
 - `/internal/daily-report/morning`, 10:00 IST: emails who has punched in,
-  who is late, who isn't in yet and who is on leave.
-- `/internal/daily-report/evening`, 19:00 IST: emails who punched out, who
-  left before their shift ended, who is still in and who was absent.
+  who is late (with how many times this month), who isn't in yet (with how many
+  working days running), whose later shift hasn't started, and who is on leave and
+  when they're back.
+- `/internal/daily-report/evening`, 19:00 IST: emails attendance against the
+  month's average, average hours, overtime (approved or not requested), who is
+  still in past their shift, who left early, who was absent with no leave, the
+  day's field trips, and who is on leave.
+
+Both emails colour each person by status, list the people who need someone to act
+first (a pale pink row for absent with no leave, and for past shift end with no
+overtime request), fold everyone with a normal day into one line of names, and end
+with the branch split and the requests waiting for approval. Overtime uses the same
+rule as the Overtime page (span past the shift, whole quarter-hours, never from an
+auto or corrected check-out); someone still in at 19:00 without an approved request
+is flagged rather than counted as overtime.
 
 The reports go to the recipients set at `/admin/settings` (Daily report recipients),
 through Resend; nothing is sent while the Resend API key there is empty. Each is a
