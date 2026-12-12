@@ -39,14 +39,16 @@ export function ReportStateChip({ row }: { row: ReportRow }) {
     green: "bg-green-100 text-green-700",
     gray: "bg-gray-100 text-gray-600",
   };
+  const cap = unit.charAt(0).toUpperCase() + unit.slice(1);
+  const cycleTag = s.next ? `${cap} ${s.next.cycle}${s.next.total ? ` of ${s.next.total}` : ""} · ` : "";
   const [colour, label]: [keyof typeof tone, string] =
-    s.next && s.next.overdueDays > 0 ? ["red", `Report overdue ${s.next.overdueDays}d (${unit} ${s.next.cycle})`]
-    : s.next?.started ? ["amber", s.next.to ? `Report due by ${formatDate(s.next.to)}` : "Report due"]
+    s.next && s.next.overdueDays > 0 ? ["red", `${cycleTag}report overdue ${s.next.overdueDays}d`]
+    : s.next?.started ? ["amber", s.next.to ? `${cycleTag}report due by ${formatDate(s.next.to)}` : `${cycleTag}report due`]
     : s.bill === "rejected" ? ["red", "Invoice rejected"]
     : s.invoiceDue ? ["amber", "Invoice due"]
     : s.bill === "approval" ? ["blue", "Invoice awaiting approval"]
     : s.bill === "payment" ? ["blue", "With Accounts"]
-    : s.next?.from ? ["gray", `Next report from ${formatDate(s.next.from)}`]
+    : s.next?.from ? ["gray", `${cycleTag}report from ${formatDate(s.next.from)}`]
     : ["green", "All reports in"];
   return <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${tone[colour]}`}>{label}</span>;
 }
@@ -89,7 +91,7 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
     <div className="flex flex-col items-end gap-1.5" onClick={(e) => e.stopPropagation()}>
       {canRecord && next && (
         <Button size="sm" variant={next.started ? "default" : "outline"} onClick={() => setReportOpen(true)}>
-          <Upload className="h-4 w-4 mr-1" /> Upload report
+          <Upload className="h-4 w-4 mr-1" /> Upload report #{next.cycle}
         </Button>
       )}
       {showCallButton && row.report_state && (
