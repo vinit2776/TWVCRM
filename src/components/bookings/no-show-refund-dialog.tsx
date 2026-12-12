@@ -224,7 +224,7 @@ export function NoShowRefundDialog({
 
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              An OTP will be emailed to all admin and manager users with the booking details and cancellation note.
+              Approval needed: an OTP will be emailed and texted to all Admin and Manager users. Contact an Admin or Manager to get the code, otherwise the refund cannot go ahead.
             </div>
 
             <div className="flex justify-end gap-2">
@@ -247,6 +247,9 @@ export function NoShowRefundDialog({
         {/* Step 2: Enter OTP */}
         {step === "otp" && (
           <div className="space-y-4">
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              You cannot see this code. Ask an <strong>Admin</strong> or <strong>Manager</strong> for it. They received it by email and SMS and will share it if they approve the refund.
+            </div>
             <div className="text-center text-sm text-muted-foreground">
               {sentToCount === 0 ? (
                 "An OTP was already sent for this request and is still valid."
