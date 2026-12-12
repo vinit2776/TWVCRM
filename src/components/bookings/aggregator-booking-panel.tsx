@@ -95,10 +95,11 @@ export function AggregatorBookingPanel({
           <Button variant="outline" size="sm" className="bg-white" asChild>
             <a href={`/api/bookings/${data.bookingId}/aggregator-proforma?preview=1`} target="_blank" rel="noreferrer">Preview proforma</a>
           </Button>
-          {status === "checked_out" && sentAt !== undefined && (
+          {/* When the proforma is missing, the red banner below carries Send now. */}
+          {status === "checked_out" && !!sentAt && (
             <Button size="sm" onClick={send} disabled={sending}>
               {sending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-              {sentAt ? "Send again" : "Send proforma"}
+              Send again
             </Button>
           )}
         </div>
