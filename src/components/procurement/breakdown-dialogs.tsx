@@ -8,23 +8,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { FileAttachment, FileDropzone } from "@/components/procurement/file-picker";
-import { createClient } from "@/lib/supabase/client";
+// Same bucket as the service reports: created by a migration, so it exists in every environment.
+import { FileAttachment, FileDropzone, uploadFile } from "@/components/procurement/file-picker";
 import type { CoverStatus } from "@/lib/procurement/amc-breakdown";
 
 export interface BreakdownAsset { id: string; name: string; asset_code: string }
 
 const today = () => new Date().toISOString().slice(0, 10);
-
-/** Same bucket and prefix as the other AMC job cards. */
-async function uploadJobCard(file: File): Promise<string> {
-  const supabase = createClient();
-  const ext = file.name.split(".").pop() ?? "pdf";
-  const path = `amc-reports/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-  const { error } = await supabase.storage.from("procurement-docs").upload(path, file);
-  if (error) throw new Error(error.message);
-  return supabase.storage.from("procurement-docs").getPublicUrl(path).data.publicUrl;
-}
 
 async function postJson(url: string, body: unknown): Promise<{ ok: boolean; json: Record<string, unknown> }> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -103,7 +93,7 @@ export function VendorReportDialog({ open, onOpenChange, poId, event, onSaved }:
     setSaving(true);
     try {
       let url: string;
-      try { url = await uploadJobCard(file); } catch (err) {
+      try { url = await uploadFile(file, "service-reports"); } catch (err) {
         toast.error(`File upload failed: ${err instanceof Error ? err.message : "Unknown error"}`);
         return;
       }
