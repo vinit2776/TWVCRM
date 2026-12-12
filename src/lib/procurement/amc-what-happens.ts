@@ -74,7 +74,7 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
     changes: "A new bill is created and linked to the breakdown.",
     untouched: "The AMC cycle invoices and the scheduled service report.",
     message: "The people who approve procurement bills get a notification.",
-    undo: "Whether an approved or paid bill can be reversed has not been checked yet.",
+    undo: "Only an admin can undo it, one step at a time: reverse the payment, then un-approve, then withdraw the bill. A withdrawn repair bill frees the breakdown for a new one. A payment whose TDS is already on a challan, or a closed cycle, blocks this until an admin sorts that first.",
     receipt: "Repair bill created. It now waits for approval.",
   },
 };
