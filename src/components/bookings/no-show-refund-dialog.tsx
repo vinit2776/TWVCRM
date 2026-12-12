@@ -88,7 +88,7 @@ export function NoShowRefundDialog({
         setExpiresAt(json.expires_at);
         setSentToCount(json.sent_to_count);
         setStep("otp");
-        toast.success(`OTP sent to ${json.sent_to_count} admin/manager(s)`);
+        toast.success(json.reused ? "OTP already sent and still valid" : `OTP sent to ${json.sent_to_count} admin/manager(s)`);
       } else {
         toast.error(json.error || "Failed to generate OTP");
       }
@@ -248,7 +248,11 @@ export function NoShowRefundDialog({
         {step === "otp" && (
           <div className="space-y-4">
             <div className="text-center text-sm text-muted-foreground">
-              OTP has been sent to <strong>{sentToCount}</strong> admin/manager user{sentToCount !== 1 ? "s" : ""}.
+              {sentToCount === 0 ? (
+                "An OTP was already sent for this request and is still valid."
+              ) : (
+                <>OTP has been sent to <strong>{sentToCount}</strong> admin/manager user{sentToCount !== 1 ? "s" : ""}.</>
+              )}
               <br />
               Expires in <strong>{OTP_EXPIRY_MINUTES} minutes</strong>
               {expiresAt && (
