@@ -12,7 +12,7 @@
 import http from "http";
 import { log } from "./logger";
 import { Config } from "./config";
-import { classifyVoucherKind, extractAgainstRefs } from "./voucher-parse";
+import { classifyVoucherKind, extractAgainstRefs, extractPartyAmount } from "./voucher-parse";
 
 // Tally responses are parsed by direct tag extraction (see tag() / matchAll below)
 // rather than a full XML parser — simpler and avoids a dependency we don't need.
@@ -1020,6 +1020,8 @@ export class TallyClient {
       const typeName = firstTag(block, "VOUCHERTYPENAME").toLowerCase();
       const kind = classifyVoucherKind(typeName);
 
+      const partyName = firstTag(block, "PARTYLEDGERNAME") || firstTag(block, "PARTYNAME") || null;
+      const partyAmount = extractPartyAmount(block, partyName);
       const amtRaw = firstTag(block, "AMOUNT")
         || firstTag(block, "INVOICETOTAL")
         || firstTag(block, "GROSSAMOUNT");
@@ -1053,10 +1055,10 @@ export class TallyClient {
         voucher_kind:      kind,
         voucher_series:    firstTag(block, "VOUCHERTYPENAME") || null,
         invoice_number:    firstTag(block, "VOUCHERNUMBER") || null,
-        party_name:        firstTag(block, "PARTYLEDGERNAME") || firstTag(block, "PARTYNAME") || null,
+        party_name:        partyName,
         party_gstin:       firstTag(block, "PARTYGSTIN") || firstTag(block, "CONSIGNEEGSTIN") || null,
         voucher_date:      isoDate,
-        voucher_amount:    Number.isFinite(amount) ? Math.abs(amount) : null,
+        voucher_amount:    partyAmount ?? (Number.isFinite(amount) ? Math.abs(amount) : null),
         irn:               firstTag(block, "IRN") || null,
         against_voucher:   againstVoucher || null,
         custom_fields:     customFields,

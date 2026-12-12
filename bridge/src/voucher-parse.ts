@@ -38,3 +38,24 @@ export function extractAgainstRefs(voucherXml: string): string[] {
   }
   return refs;
 }
+
+/**
+ * The voucher's headline amount: the party ledger's own entry (absolute
+ * value). The first <AMOUNT> in a sales voucher is the pre-tax item line, so
+ * using it would make every invoice look short by its GST. Returns null when
+ * the party entry can't be found, so the caller can fall back.
+ */
+export function extractPartyAmount(voucherXml: string, partyName: string | null): number | null {
+  if (!partyName) return null;
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const want = norm(partyName);
+  for (const m of voucherXml.matchAll(/<(ALL)?LEDGERENTRIES\.LIST>([\s\S]*?)<\/(?:ALL)?LEDGERENTRIES\.LIST>/gi)) {
+    const entry = m[2];
+    const name = entry.match(/<LEDGERNAME>([\s\S]*?)<\/LEDGERNAME>/i)?.[1];
+    if (!name || norm(name) !== want) continue;
+    const amt = entry.match(/<AMOUNT>([\s\S]*?)<\/AMOUNT>/i)?.[1];
+    const n = amt ? Number(amt.replace(/[^\d.-]/g, "")) : NaN;
+    if (Number.isFinite(n)) return Math.abs(n);
+  }
+  return null;
+}
