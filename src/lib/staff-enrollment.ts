@@ -14,7 +14,7 @@ import { deviceCaps, pinPlan } from "@/lib/device-capabilities";
 /** Head-office roles that can run staff enrollment. */
 export const STAFF_ENROLL_ROLES = ["admin", "manager", "office_admin", "it_manager", "it_technician"] as const;
 
-/** Cron attempts before a device is left 'failed' for a person to look at. 24 x 15 min = 6 h. */
+/** Cron attempts before a device is left 'failed' for a person to look at. 24 x 5 min = 2 h. */
 export const MAX_AUTO_ATTEMPTS = 24;
 
 // ── Stage ─────────────────────────────────────────────────────────────────────
