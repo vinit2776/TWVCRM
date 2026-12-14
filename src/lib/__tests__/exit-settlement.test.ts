@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { clearanceBlockers, computeClearance, maskAccount, validateBankDetails } from "../exit-settlement";
+import { clearanceBlockers, computeClearance, maskAccount, senderMayNotApprove, validateBankDetails } from "../exit-settlement";
 
 describe("computeClearance", () => {
   it("refunds the deposit left after charges", () => {
@@ -46,4 +46,14 @@ describe("validateBankDetails", () => {
     expect(maskAccount("123456789012")).toBe("••••9012");
     expect(maskAccount(null)).toBe("");
   });
+});
+
+describe("senderMayNotApprove", () => {
+  const s = (refund: number, transfer: number) => ({ refund_amount: refund, transfer_amount: transfer, cleared_by: "u1" });
+  it("stops the sender approving a refund", () => expect(senderMayNotApprove(s(5000, 0), "u1")).toBe(true));
+  it("stops the sender approving a move to another customer", () => expect(senderMayNotApprove(s(0, 5000), "u1")).toBe(true));
+  it("lets another admin approve", () => expect(senderMayNotApprove(s(5000, 0), "u2")).toBe(false));
+  it("lets the sender approve when nothing leaves (owed / nil)", () => expect(senderMayNotApprove(s(0, 0), "u1")).toBe(false));
+  it("reads numeric strings from the database", () =>
+    expect(senderMayNotApprove({ refund_amount: "100.00", transfer_amount: "0", cleared_by: "u1" }, "u1")).toBe(true));
 });

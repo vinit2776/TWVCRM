@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { SETTLEMENT_VIEW_ROLES } from "@/lib/exit-settlement";
+import { SETTLEMENT_VIEW_ROLES, senderMayNotApprove } from "@/lib/exit-settlement";
 import { customerLabel, normalizeSettlement } from "@/lib/exit-settlement-server";
 
 /**
@@ -68,7 +68,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       ].sort((x, y) => x.at.localeCompare(y.at)),
       checks,
       transfer_to_name: receiver ? customerLabel(receiver) : null,
-      needs_other_admin: settlement.transfer_amount > 0 && settlement.cleared_by === me.id,
+      needs_other_admin: senderMayNotApprove(settlement, me.id),
       self_cleared: !!settlement.cleared_by && settlement.cleared_by === settlement.approved_by,
     },
   });

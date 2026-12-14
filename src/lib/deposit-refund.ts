@@ -45,6 +45,7 @@ export function depositRefundErrorMessage(code: string | undefined): string {
     case "nothing_to_refund": return "No part of the deposit has been paid, so there is nothing to refund.";
     case "refund_not_found": return "Refund not found.";
     case "not_pending": return "This refund is no longer awaiting approval.";
+    case "same_person": return "You asked for this refund, so another admin has to approve it.";
     case "not_approved": return "Only an approved refund can be marked paid.";
     default: return "Could not complete the refund step.";
   }

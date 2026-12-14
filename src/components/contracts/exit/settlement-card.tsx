@@ -131,9 +131,9 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
             <p className="font-medium">Clear these first.</p>
             {view.unpaidInvoices.map((i) => (
               <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
-                <span>Unpaid invoice {i.reference ?? ""} · {formatCurrency(i.balance_due)}</span>
+                <span>Unpaid {i.adhoc ? "ad-hoc " : ""}invoice {i.reference ?? ""} · {formatCurrency(i.balance_due)}</span>
                 <span className="flex items-center gap-2">
-                  <Link href={`/billing?contract_id=${i.contract_id}`} className="underline">Record payment</Link>
+                  <Link href={i.adhoc ? `/billing?statement=${i.id}` : `/billing?contract_id=${i.contract_id}`} className="underline">Record payment</Link>
                   {i.deposit_pending > 0 ? (
                     <Link href={`/contracts/${i.contract_id}`} className="underline">{formatCurrency(i.deposit_pending)} of deposit awaiting approval</Link>
                   ) : canUseDeposit && view.depositPool > 0 && (

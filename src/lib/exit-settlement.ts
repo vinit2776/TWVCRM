@@ -25,6 +25,19 @@ export const SETTLEMENT_VIEW_ROLES = ["admin", "manager", "sales_rep", "accounts
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/**
+ * Money leaves the customer (a refund, or a move to another customer), so the
+ * person who sent it for approval can't approve it too. Mirrors the check in
+ * approve_exit_settlement (00821). Nothing leaving (owed / nil) needs no second person.
+ */
+export function senderMayNotApprove(
+  s: { refund_amount: number | string | null; transfer_amount: number | string | null; cleared_by: string | null },
+  userId: string | null | undefined,
+): boolean {
+  const moves = Number(s.refund_amount ?? 0) > 0 || Number(s.transfer_amount ?? 0) > 0;
+  return moves && !!userId && s.cleared_by === userId;
+}
+
 export interface Clearance {
   outcome: "refund" | "owed" | "nil";
   retained: number;

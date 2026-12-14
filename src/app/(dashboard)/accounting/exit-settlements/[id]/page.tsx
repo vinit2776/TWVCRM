@@ -144,7 +144,7 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
                 </div>
               )}
               {s.status === "pending_approval" && isAdmin && data.needs_other_admin && (
-                <p className="pt-2 text-xs text-amber-700">You sent this and it moves money to another customer, so another admin has to approve it.</p>
+                <p className="pt-2 text-xs text-amber-700">You sent this for approval, so another admin has to approve it. Ask another admin to open this page; it is in their Waiting for me list.</p>
               )}
               {s.status === "pending_approval" && !isAdmin && (
                 <p className="pt-3 text-xs text-muted-foreground">Waiting for the admin to approve. Payment opens after that.</p>
