@@ -382,6 +382,7 @@ export type TimelineEventKind =
   | "gst_uploaded"
   | "gst_sent"
   | "state_changed"
+  | "gst_replaced"
   | "voided";
 
 export interface TimelineEvent {
@@ -389,6 +390,8 @@ export interface TimelineEvent {
   at: string; // ISO timestamp
   label: string; // human-readable one-line summary
   details: Record<string, unknown>; // structured context (amount, mode, etc.)
+  /** Optional second line shown in full under the label (e.g. a replace reason). */
+  note?: string | null;
 }
 
 export interface InboxRow {
