@@ -1,3 +1,6 @@
+import { canOverrideAggregator, parseUnpaidExtras, AGGREGATOR_PRICE_MESSAGE, type UnpaidExtras } from "@/lib/aggregator-booking";
+import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
+import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
@@ -5,8 +8,9 @@ import { messaging } from "@/lib/whatsapp";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { executeBookingCancellationSideEffects } from "@/lib/booking-cancel";
 import { maybeCreateBookingGstTask } from "@/lib/booking-gst-task";
+import { syncBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { daysPastBooking } from "@/lib/process-registry";
-import { checkInPaymentState } from "@/lib/booking-payment-rules";
+import { checkInPaymentState, roundToRupee } from "@/lib/booking-payment-rules";
 import { noteProvisionalCheckIn } from "@/lib/booking-payment-server";
 import { deleteUserFromDevice } from "@/lib/cosec";
 import { computeVoucherSeatCap } from "@/lib/booking-vouchers";
@@ -14,7 +18,7 @@ import { getCachedSettings } from "@/lib/app-settings-cache";
 
 export const maxDuration = 30;
 
-const BOOKING_SELECT = "*, space:spaces!bookings_space_id_fkey(id, name, capacity, hourly_rate, location_id, workspace_type, cosec_device_id), location:locations!bookings_location_id_fkey(id, name, code, address, city, state, wifi_voucher_mode), contract:contracts!bookings_contract_id_fkey(id, contract_number, lead_id), lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, id_proof_path), facilities:booking_facilities(*)";
+const BOOKING_SELECT = "*, space:spaces!bookings_space_id_fkey(id, name, capacity, hourly_rate, location_id, workspace_type, cosec_device_id), location:locations!bookings_location_id_fkey(id, name, code, address, city, state, wifi_voucher_mode), contract:contracts!bookings_contract_id_fkey(id, contract_number, lead_id), lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, id_proof_path), facilities:booking_facilities(*), pi_sender:users!bookings_pi_sent_by_fkey(full_name), booking_aggregator:booking_aggregators!bookings_booking_aggregator_id_fkey(id, name, billing_email, payment_due_days)";
 
 /** Actual duration in hours between two real timestamps, to the minute
  *  (two decimals — the quantity column is DECIMAL(10,2)). Billed exactly:
@@ -277,7 +281,7 @@ async function computeBookingTotalsWithAddons(
     0
   );
 
-  const totalWithGst = parseFloat((newSubtotal + baseGstAmount + addonTotal).toFixed(2));
+  const totalWithGst = roundToRupee(newSubtotal + baseGstAmount + addonTotal);
   return {
     total_amount: newSubtotal,
     gst_amount: baseGstAmount,
@@ -497,6 +501,10 @@ export async function PATCH(
     // add-on charges already attached. The previous version dropped
     // add-ons from total_amount_with_gst on a rate edit; this preserves
     // them so the Collect Payment dialog and receipts stay correct.
+    if (booking.booking_aggregator_id && newTotal < Number(booking.total_amount) && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
+
     const totals = await computeBookingTotalsWithAddons(
       supabase, id, newTotal, Number(booking.gst_rate ?? 0)
     );
@@ -545,6 +553,9 @@ export async function PATCH(
     const [reh, rem] = new_end_time.split(":").map(Number);
     const newDuration = (reh * 60 + rem - rsh * 60 - rsm) / 60;
     const newTotal = Number(booking.hourly_rate) * newDuration;
+    if (booking.booking_aggregator_id && newTotal < Number(booking.total_amount) && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
 
     // Keep GST in sync with the recalculated subtotal AND include any
     // existing add-ons in the grand total (same addon-aware helper as
@@ -587,6 +598,13 @@ export async function PATCH(
   if (body.action === "extend") {
     if (booking.status !== "checked_in") {
       return NextResponse.json({ error: "Can only extend checked-in bookings" }, { status: 400 });
+    }
+    // Extending would raise the room charge, which the aggregator pays.
+    if (booking.booking_aggregator_id) {
+      return NextResponse.json(
+        { error: "Add extended time as an extra instead: the attendee pays for it, not the booking aggregator." },
+        { status: 400 },
+      );
     }
     const { new_end_time } = body;
     if (!new_end_time) {
@@ -669,6 +687,8 @@ export async function PATCH(
 
   // Set when a walk-in checks in on a UPI payment accounts haven't verified yet.
   let provisionalCheckIn = false;
+  // Set when an attendee is checked out still owing for extras.
+  let leftUnpaid: (UnpaidExtras & { due: number }) | null = null;
 
   // Status transitions
   if (body.status) {
@@ -726,7 +746,8 @@ export async function PATCH(
         // may not look at the bank for hours. That is a provisional check-in:
         // it is logged, and the GST invoice still waits for verification
         // because only a verified payment marks the booking paid.
-        if (booking.customer_type === "walk_in") {
+        // Aggregator bookings are billed after the event, so nothing is due here.
+        if (booking.customer_type === "walk_in" && !booking.booking_aggregator_id) {
           const { data: bookingPayments } = await supabase
             .from("booking_payments")
             .select("amount, status, payment_mode, payment_reference, screenshot_path")
@@ -735,7 +756,32 @@ export async function PATCH(
           const grandTotal = Number(booking.total_amount_with_gst || booking.total_amount);
           const paymentState = checkInPaymentState(grandTotal, bookingPayments || []);
 
-          if (!paymentState.covered) {
+          // Manager override: lets an admin/manager check a guest in with the
+          // balance still due (e.g. payment channel down). Reason is mandatory
+          // and audit-logged; the balance stays outstanding and is chased at
+          // checkout. This replaces staff faking a cash payment to get past the gate.
+          const overrideReason = typeof body.payment_override_reason === "string"
+            ? body.payment_override_reason.trim()
+            : "";
+          const canOverride = ["admin", "manager"].includes(dbUser.role);
+          if (!paymentState.covered && overrideReason) {
+            if (!canOverride) {
+              return NextResponse.json({ error: "Only an admin or manager can override the payment check" }, { status: 403 });
+            }
+            if (overrideReason.length < 10) {
+              return NextResponse.json({ error: "Override reason must be at least 10 characters" }, { status: 400 });
+            }
+            logAudit(supabase, {
+              entityType: "booking",
+              entityId: id,
+              action: "update",
+              performedBy: dbUser.id,
+              changes: {
+                checkin_payment_override: { old: null, new: overrideReason },
+                balance_due_at_checkin: { old: null, new: Math.max(0, grandTotal - paymentState.verified - paymentState.provisional) },
+              },
+            });
+          } else if (!paymentState.covered) {
             return NextResponse.json({
               error: "Payment required before check-in",
               payment_required: true,
@@ -756,6 +802,20 @@ export async function PATCH(
       case "checked_out": {
         if (booking.status !== "checked_in") {
           return NextResponse.json({ error: "Can only check out checked-in bookings" }, { status: 400 });
+        }
+        // Extras are collected before the attendee leaves. Leaving them unpaid is
+        // allowed, but only with a reason that goes on record.
+        const due = await unpaidExtrasAtCheckout(createAdminClient(), id);
+        if (due > 0) {
+          const reason = parseUnpaidExtras(body.unpaid_extras);
+          if (!reason) {
+            return NextResponse.json({
+              error: `₹${due} for extras is still to be collected. Collect it, or check out as unpaid and say why.`,
+              unpaid_extras: true,
+              balance_due: due,
+            }, { status: 409 });
+          }
+          leftUnpaid = { ...reason, due };
         }
         const now = new Date();
         updates.status = "checked_out";
@@ -941,7 +1001,7 @@ export async function PATCH(
           bookingDate: booking.booking_date,
           startTime: booking.start_time,
           endTime: booking.end_time,
-        });
+        }, { prepaid: { trigger: "cancel", actorId: dbUser.id } });
         break;
       }
 
@@ -972,7 +1032,7 @@ export async function PATCH(
           bookingDate: booking.booking_date,
           startTime: booking.start_time,
           endTime: booking.end_time,
-        }, { skipWaitlistOffer: true });
+        }, { skipWaitlistOffer: true, prepaid: { trigger: "no_show", actorId: dbUser.id } });
         break;
       }
 
@@ -1009,11 +1069,52 @@ export async function PATCH(
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // A rate, extension or reschedule that changed the total must reach the PI's
+  // Receivables statement, or it keeps chasing the old amount.
+  if ("total_amount" in updates || "total_amount_with_gst" in updates) {
+    await syncBookingPiStatement(createAdminClient(), id);
+  }
+
   // Create a Tally Inbox task when the booking is checked out AND already
   // paid. Must run after the update above commits — maybeCreateBookingGstTask
   // re-reads booking.status from the DB, so firing it any earlier would see
   // the pre-checkout status and silently no-op every time. The helper is
   // idempotent (UNIQUE ON booking_id) and fire-and-forget.
+  if (body.status === "checked_out" && booking.booking_aggregator_id && body.late_charge_waived === true) {
+    logAudit(supabase, {
+      entityType: "booking", entityId: id, action: "update", performedBy: dbUser.id,
+      changes: { late_charge_waived: { old: null, new: true } },
+    });
+  }
+  if (leftUnpaid) {
+    const why = `${leftUnpaid.reason}: ${leftUnpaid.note}`;
+    const text = `₹${leftUnpaid.due} unpaid for extras. ${why}`;
+    const adminClient = createAdminClient();
+    const { error: dueError } = await adminClient.from("booking_extra_dues").upsert(
+      { booking_id: id, unpaid_reason: why, unpaid_at: new Date().toISOString(), unpaid_by: dbUser.id },
+      { onConflict: "booking_id" },
+    );
+    if (dueError) console.error(`[booking] unpaid extras not recorded for ${id}:`, dueError.message);
+    logAudit(supabase, {
+      entityType: "booking", entityId: id, action: "update", performedBy: dbUser.id,
+      changes: { checkout_unpaid_extras: { old: null, new: text } },
+    });
+    // The person who let them go follows it up; admins and managers see it too.
+    const { data: bosses } = await adminClient
+      .from("users").select("id").in("role", ["admin", "manager"]).eq("is_active", true);
+    await createNotificationsForUsers(
+      [...new Set([dbUser.id, ...(bosses ?? []).map((u: { id: string }) => u.id)])],
+      {
+        type: "booking_extras_unpaid",
+        title: `Extras unpaid on ${booking.booking_number}`,
+        body: `${text} (checked out by ${dbUser.full_name ?? "staff"})`,
+        url: `/bookings/${id}`,
+        entityType: "booking",
+        entityId: id,
+      },
+    );
+  }
+
   if (body.status === "checked_out") {
     void (async () => {
       try {

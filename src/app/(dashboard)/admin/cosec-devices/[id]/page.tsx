@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
+import { capabilityPayload, matchPreset, readerLabel, READER_PRESETS, type ReaderPreset } from "@/lib/device-capabilities";
 import {
   Wifi, WifiOff, Loader2, ArrowLeft, ShieldCheck, ShieldOff,
   Fingerprint, CreditCard, Clock, DoorOpen, RefreshCw,
@@ -44,6 +45,8 @@ interface Device {
   id: string; device_code: string; label: string; device_ip: string; device_port: number;
   is_enabled: boolean; device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  supports_pin?: boolean;
   last_ping_at: string | null; last_ping_success: boolean | null;
   last_polled_at: string | null; last_seq_number: number;
   location: { name: string };
@@ -540,14 +543,14 @@ export default function CosecDeviceDetailPage() {
       : "Device set to Business Centre — temporary booking-based PIN access only");
   }
 
-  async function handleSetBiometricCapability(supports: boolean) {
-    if (!device || device.supports_biometric === supports) return;
-    const { error } = await supabase.from("cosec_devices").update({ supports_biometric: supports }).eq("id", id);
+  async function handleSetReaderPreset(preset: ReaderPreset) {
+    if (!device || matchPreset(device) === preset) return;
+    const flags = READER_PRESETS[preset];
+    const payload = capabilityPayload(flags, device);
+    const { error } = await supabase.from("cosec_devices").update(payload).eq("id", id);
     if (error) { toast.error("Failed to update reader capability"); return; }
-    setDevice(d => d ? { ...d, supports_biometric: supports } : d);
-    toast.success(supports
-      ? "Reader capability set to Biometric + NFC"
-      : "Reader capability set to NFC Card Only — biometric step will be skipped in onboarding");
+    setDevice(d => d ? { ...d, ...payload } : d);
+    toast.success(`Reader capability set to ${readerLabel(flags)}`);
   }
 
   async function handleOpenDoor() {
@@ -564,7 +567,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/block-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 
@@ -573,7 +576,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/restore-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 
@@ -679,20 +682,24 @@ export default function CosecDeviceDetailPage() {
                   Business Centre
                 </button>
               </span>
-              {/* Reader capability segmented control */}
-              <span className="inline-flex rounded-md border text-xs overflow-hidden select-none" title="Biometric + NFC: fingerprint scanner present. NFC Card Only: no fingerprint scanner.">
-                <button
-                  onClick={() => handleSetBiometricCapability(true)}
-                  className={`px-2.5 py-1 transition-colors ${device.supports_biometric ? "bg-green-600 text-white font-medium" : "bg-white text-muted-foreground hover:bg-green-50 hover:text-green-700"}`}
-                >
-                  Biometric + NFC
-                </button>
-                <button
-                  onClick={() => handleSetBiometricCapability(false)}
-                  className={`px-2.5 py-1 border-l transition-colors ${!device.supports_biometric ? "bg-slate-600 text-white font-medium" : "bg-white text-muted-foreground hover:bg-slate-50 hover:text-slate-700"}`}
-                >
-                  NFC Card Only
-                </button>
+              {/* Reader capability presets. Fine-grained switches are in Edit device. */}
+              <span className="inline-flex rounded-md border text-xs overflow-hidden select-none" title="Quick presets. Use Edit on the devices list for the individual switches (fingerprint, cards, keypad).">
+                {([
+                  ["biometric_nfc", "Biometric + NFC", "bg-green-600"],
+                  ["nfc_only", "NFC Card Only", "bg-slate-600"],
+                  ["biometric_only", "Biometric Only", "bg-blue-600"],
+                ] as [ReaderPreset, string, string][]).map(([key, label, activeBg], i) => (
+                  <button
+                    key={key}
+                    onClick={() => handleSetReaderPreset(key)}
+                    className={`px-2.5 py-1 transition-colors ${i > 0 ? "border-l" : ""} ${matchPreset(device) === key ? `${activeBg} text-white font-medium` : "bg-white text-muted-foreground hover:bg-slate-50 hover:text-slate-700"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {matchPreset(device) === null && (
+                  <span className="px-2.5 py-1 border-l bg-amber-50 text-amber-800 font-medium">{readerLabel(device)}</span>
+                )}
               </span>
             </h1>
             <p className="text-sm text-muted-foreground mt-1">

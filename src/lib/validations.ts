@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ACCOUNTING_HEADS } from "@/lib/constants";
+import { ACCOUNTING_HEADS, CASE_PEOPLE_MAX } from "@/lib/constants";
+import { looksMaskedAadhaar } from "@/lib/case-pii";
 import { PROPOSAL_MAX_NOTICE_MONTHS, PROPOSAL_MAX_TENURE_MONTHS, validateCommitmentTerms } from "@/lib/proposal-terms";
 
 export function zodErrorResponse<T>(error: z.ZodError<T>): { error: string; details: Record<string, string[] | undefined> } {
@@ -9,6 +10,12 @@ export function zodErrorResponse<T>(error: z.ZodError<T>): { error: string; deta
     .join("; ") || "Invalid request";
   return { error: message, details: fieldErrors };
 }
+
+// The first location (migration 00006) has the hand-written id
+// 00000000-0000-0000-0000-000000000001, which .uuid() rejects because it
+// carries no RFC version digit. Location ids are checked for shape only, so
+// records at that location can still be saved.
+const locationId = z.guid("Invalid location ID");
 
 // ==========================================
 // Lead Validations
@@ -40,6 +47,8 @@ export const createLeadSchema = z.object({
     "google_ads",
     "direct_walkin",
     "whatsapp",
+    "website",
+    "inbound_call",
     "referral",
     "cold_call",
     "aggregator",
@@ -62,7 +71,7 @@ export const createLeadSchema = z.object({
     .optional(),
   seat_capacity: z.number().int().positive().optional(),
   preferred_location: z.string().optional(),
-  location_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
+  location_id: locationId.optional().or(z.literal("")).transform(v => v || undefined),
   pan_number: z.string().optional(),
   gst_number: z.string().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/, "Invalid GST number format (e.g. 33AAAAA0000A1Z5)").optional().or(z.literal("")).transform(v => v || undefined),
   working_hours: z.string().optional(),
@@ -109,7 +118,7 @@ export const importLeadSchema = z.object({
     "proposal_sent", "negotiating", "won", "lost", "junk",
   ]).default("new"),
   source: z.enum([
-    "meta_ads", "google_ads", "direct_walkin", "whatsapp", "referral", "cold_call", "aggregator",
+    "meta_ads", "google_ads", "direct_walkin", "whatsapp", "website", "inbound_call", "referral", "cold_call", "aggregator",
   ]).default("meta_ads"),
   industry: z.string().optional(),
   no_of_employees: z.number().int().positive().optional(),
@@ -166,8 +175,13 @@ export const createActivitySchema = z.object({
   meeting_location: z.string().optional(),
   meeting_start_at: z.string().optional(),
   meeting_end_at: z.string().optional(),
+  /** Who will host the tour; reminded 2 hours before, along with whoever booked it. */
+  tour_host_id: z.string().uuid().optional(),
   follow_up_date: z.string().optional(),
   follow_up_notes: z.string().optional(),
+  /** Set by the one-tap actions: this contact deals with the follow-ups already open on the lead,
+   *  so they are marked done and the new next step (if any) is the only one left. Never stored. */
+  closes_open_follow_ups: z.boolean().optional(),
 }).refine((v) => !v.follow_up_date || !!v.follow_up_notes?.trim(), {
   // The Follow-ups due list shows this as the "next action"; without it the person
   // picking the lead up has to open every lead to find out what the follow-up is for.
@@ -190,6 +204,8 @@ export const createTaskSchema = z.object({
   assigned_to: z.string().uuid().optional(),
   due_date: z.string().optional(),
   tags: z.array(z.string()),
+  /** What the person who finished a hand-over job wants the giver to know. */
+  completion_note: z.string().trim().max(1000).optional(),
 });
 
 export const updateTaskSchema = createTaskSchema.partial();
@@ -210,12 +226,23 @@ export const lineItemSchema = z.object({
   escalates: z.boolean().optional(),
 });
 
+export const proposalAddonSchema = z.object({
+  description: z.string().trim().min(1, "Add-on description is required").max(200),
+  amount: z.number().positive("Add-on amount must be more than zero"),
+});
+
 const proposalBaseSchema = z.object({
   lead_id: z.string().uuid("Invalid lead ID"),
-  location_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
+  location_id: locationId.optional().or(z.literal("")).transform(v => v || undefined),
   title: z.string().min(1, "Title is required"),
   description: z.string().optional(),
   items: z.array(lineItemSchema).min(1, "At least one line item is required"),
+  // Monthly add-ons: outside the subtotal, the deposit and any escalation.
+  recurring_addons: z.array(proposalAddonSchema).max(20).optional(),
+  // The agreed annual escalation on the monthly fee; 10 unless negotiated.
+  escalation_percentage: z.number().min(0).max(100).optional(),
+  // Months between in-term fee steps (11 or 12); null/absent = escalate at renewal only.
+  escalation_cycle_months: z.union([z.literal(11), z.literal(12)]).nullable().optional(),
   tax_percentage: z.number().min(0).max(100),
   discount_percentage: z.number().min(0).max(100),
   valid_until: z.string().optional(),
@@ -242,6 +269,13 @@ const proposalBaseSchema = z.object({
 export const createProposalSchema = proposalBaseSchema.superRefine((d, ctx) => {
   const error = validateCommitmentTerms(d);
   if (error) ctx.addIssue({ code: "custom", message: error, path: ["lock_in_months"] });
+  if (d.escalation_cycle_months && d.items.some((i) => i.escalates === false)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "An escalation cycle can't be used when a line is marked fixed (for example maintenance). Turn the cycle off, or make every line escalate.",
+      path: ["escalation_cycle_months"],
+    });
+  }
 });
 
 // Cross-field commitment rules are re-checked in PATCH /api/proposals/[id]
@@ -263,6 +297,9 @@ export const createInvoiceSchema = z.object({
   /** Bill the end client directly on a case that is billed to an aggregator. */
   bill_client_override: z.boolean().optional(),
   proposal_id: z.string().uuid().optional(),
+  // Which live contract this invoice belongs on. Optional: one live contract
+  // attaches by itself, several must be chosen (see decideAttachment()).
+  contract_id: z.string().uuid().optional(),
   title: z.string().min(1, "Title is required"),
   // Security deposits are never billed through an ad-hoc invoice — they go
   // through the proposal deposit link instead (GST-exempt, tracked against
@@ -290,7 +327,7 @@ export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 export const createContractSchema = z.object({
   lead_id: z.string().uuid("Invalid lead ID"),
   proposal_id: z.string().uuid("A linked accepted proposal is required"),
-  location_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
+  location_id: locationId.optional().or(z.literal("")).transform(v => v || undefined),
   billing_cycle: z.enum(["monthly", "quarterly", "half_yearly", "yearly"]),
   tenure_months: z.number().int().positive("Tenure must be positive"),
   start_date: z.string().min(1, "Start date is required"),
@@ -307,6 +344,7 @@ export const createContractSchema = z.object({
   complimentary_services: z.string().optional(),
   security_deposit_months: z.number().min(0).default(3.0),
   escalation_percentage: z.number().min(0).max(100).default(10.0),
+  escalation_cycle_months: z.union([z.literal(11), z.literal(12)]).nullable().optional(),
   notice_period_months: z.number().min(0).default(2.0),
   lock_in_months: z.number().min(1).max(PROPOSAL_MAX_TENURE_MONTHS).optional().nullable(),
   member_signatory_name: z.string().min(1, "Signatory name is required"),
@@ -400,7 +438,7 @@ const operatingDaySchema = z.object({
 
 export const createSpaceSchema = z.object({
   name: z.string().min(1, "Name is required"),
-  location_id: z.string().uuid("Invalid location ID"),
+  location_id: locationId,
   capacity: z.number().int().positive("Capacity must be positive"),
   pricing_model: z.enum(["hourly", "daily"]).default("hourly"),
   // Hourly rate: required for hourly-priced spaces, can be 0 for daily-priced.
@@ -453,6 +491,8 @@ export const createBookingSchema = z.object({
   hourly_rate: z.number().min(0).optional(),
   settle_charge_ids: z.array(z.string().uuid()).optional(),
   aggregator_booking_id: z.string().optional(),
+  // Billed to a booking aggregator after the event; the person attending is the guest.
+  booking_aggregator_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
   purpose: z.string().optional(),
   loi_number: z.string().optional(),
   access_provided_by: z.string().optional(),
@@ -481,7 +521,27 @@ export const createBookingSchema = z.object({
 .refine(data => {
   if (data.contract_facility_id_override && !data.facility_override_reason) return false;
   return true;
-}, { message: "A reason is required when overriding the facility quota", path: ["facility_override_reason"] });
+}, { message: "A reason is required when overriding the facility quota", path: ["facility_override_reason"] })
+.refine(data => !data.booking_aggregator_id || data.customer_type === "walk_in",
+  { message: "A booking aggregator booking cannot be for a contract", path: ["booking_aggregator_id"] })
+.refine(data => !data.booking_aggregator_id || !!data.guest_name?.trim(),
+  { message: "Attendee name is required", path: ["guest_name"] })
+.refine(data => !data.booking_aggregator_id || (data.guest_phone ?? "").replace(/\D/g, "").length >= 10,
+  { message: "Attendee mobile number is required", path: ["guest_phone"] })
+.refine(data => !data.booking_aggregator_id || !!data.aggregator_booking_id?.trim(),
+  { message: "The aggregator's booking ID is required", path: ["aggregator_booking_id"] });
+
+export const bookingAggregatorSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120),
+  company_name: z.string().trim().min(1, "Company name is required").max(200),
+  billing_email: z.string().trim().email("Enter a valid billing email"),
+  contact_mobile: z.string().trim().refine(v => v.replace(/\D/g, "").length >= 10, "Enter a 10-digit mobile number"),
+  gst_number: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/, "Invalid GST number format").optional().or(z.literal("")).transform(v => v || null),
+  billing_address: z.string().trim().min(1, "Billing address is required").max(500),
+  billing_state: z.string().trim().min(1, "State is required").max(80),
+  payment_due_days: z.coerce.number().int().min(0).max(90),
+  is_active: z.boolean(),
+});
 
 export type CreateBookingInput = z.input<typeof createBookingSchema>;
 
@@ -710,12 +770,12 @@ const caseFieldsSchema = z.object({
   case_source: z.enum(["aggregator", "direct"]),
   aggregator_id: z.string().uuid("Invalid aggregator ID").optional().or(z.literal("")).transform(v => v || undefined),
   aggregator_contact_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
-  location_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
+  location_id: locationId.optional().or(z.literal("")).transform(v => v || undefined),
   purpose: z.enum(["gst_registration", "mca_registration", "branch_office", "mail_handling", "business_address"]),
   is_renewal: z.boolean(),
   parent_case_id: z.string().uuid().optional().or(z.literal("")).transform(v => v || undefined),
   client_name: z.string().min(1, "Client name is required"),
-  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"]),
+  client_entity_type: z.enum(["individual", "proprietorship", "partnership", "llp", "pvt_ltd", "public_ltd", "trust", "society", "huf", "other"], { message: "Select the entity type" }),
   client_company_name: z.string().optional(),
   client_gst_number: z.string().max(20).optional(),
   client_pan_number: z.string().max(15).optional(),
@@ -729,9 +789,20 @@ const caseFieldsSchema = z.object({
   represented_by_name: z.string().optional(),
   represented_by_designation: z.string().optional(),
   represented_by_id_type: z.enum(["pan", "aadhaar"]).optional(),
-  represented_by_id_number: z.string().optional(),
+  // The API shows a stored Aadhaar masked; a masked value coming back in a
+  // save must never overwrite the real number.
+  represented_by_id_number: z
+    .string()
+    .refine((v) => !looksMaskedAadhaar(v), "Enter the full number — a masked value cannot be saved")
+    .optional(),
   rate: z.number().positive("Rate must be positive").optional(),
-  tenure_months: z.number().int().positive(),
+  tenure_months: z.number({ error: "Choose the term" }).int().positive("Choose the term"),
+  // Extra days on top of whole months (11 months 29 days).
+  tenure_extra_days: z.number().int().min(0).max(30).optional(),
+  // How the agreement shows the licence fee; unset means the amount.
+  agreement_fee_display: z.enum(["amount", "invoice"]).optional(),
+  // Required on new cases by the create route; older cases choose before signing.
+  agreement_print_format: z.enum(["a4", "stamp", "estamp"]).optional(),
   start_date: z.string().optional(),
   // Agreed increase applied to the license fee on renewal. Rendered into the
   // agreement's renewal clause and applied by renewalRate(); 0 renews flat.
@@ -752,10 +823,8 @@ export const createCaseSchema = caseFieldsSchema
   .extend({
     case_source: z.enum(["aggregator", "direct"]).default("aggregator"),
     is_renewal: z.boolean().default(false),
-    tenure_months: z.number().int().positive().default(12),
     security_deposit: z.number().min(0).default(0),
     tags: z.array(z.string()).default([]),
-    billing_mode: z.enum(["proforma_first", "gst_direct"]).default("proforma_first"),
   })
   .refine((data) => data.case_source !== "aggregator" || !!data.aggregator_id, {
     message: "aggregator_id is required for aggregator-referred cases",
@@ -764,6 +833,13 @@ export const createCaseSchema = caseFieldsSchema
   .refine((data) => data.case_source !== "direct" || !!data.aggregator_id === false, {
     message: "Direct-client cases must not have an aggregator_id",
     path: ["aggregator_id"],
+  })
+  // No default: the invoice type decides whether a direct client is sent a
+  // proforma or a GST invoice, so it must be chosen on purpose. Aggregator
+  // cases follow their aggregator's setting and may omit it.
+  .refine((data) => data.case_source !== "direct" || !!data.billing_mode, {
+    message: "Choose an invoice type",
+    path: ["billing_mode"],
   })
   .refine((data) => data.case_source !== "direct" || data.rate !== undefined, {
     message: "Rate must be entered manually for direct-client cases (no rate card to pull from)",
@@ -810,8 +886,25 @@ export const transitionCaseStatusSchema = z.object({
     "intake_received", "docs_requested", "docs_received", "under_review",
     "compliance_check", "internal_approved", "sent_for_client_approval",
     "client_approved", "signing_in_progress", "executed",
-    "invoiced", "active", "renewal_due", "grace_period", "renewed", "lapsed",
+    "invoiced", "paid", "active", "renewal_due", "grace_period", "renewed", "lapsed",
   ]),
   notes: z.string().optional(),
+  payment_override_reason: z.string().trim().max(500).optional(),
 });
 export type TransitionCaseStatusInput = z.infer<typeof transitionCaseStatusSchema>;
+
+// ==========================================
+// Case people (partners, directors, trustees)
+// ==========================================
+export const casePeopleSchema = z.object({
+  people: z.array(z.object({
+    id: z.string().uuid().optional(),
+    full_name: z.string().trim().min(1, "Each person needs a name").max(200),
+    // Deliberately lenient: a wrongly formed PAN warns on screen and still saves.
+    pan: z.string().trim().max(20).optional().transform((v) => v?.toUpperCase() || null),
+    // Hard rule, not a warning: a full Aadhaar number must never be stored.
+    aadhaar_last4: z.string().trim().regex(/^(\d{4})?$/, "Enter only the last 4 digits of the Aadhaar number").optional().transform((v) => v || null),
+    is_signatory: z.boolean().default(false),
+  })).max(CASE_PEOPLE_MAX),
+});
+export type CasePersonInput = z.input<typeof casePeopleSchema>["people"][number];

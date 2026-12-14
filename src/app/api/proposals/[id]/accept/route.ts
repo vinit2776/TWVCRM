@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS, RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
 import { logEmailActivity, logWhatsAppActivity } from "@/lib/audit";
+import { hasLiveInstalments } from "@/lib/deposit-instalment-server";
+import { maskPhone } from "@/lib/utils";
 
 export const maxDuration = 30;
 
@@ -38,6 +42,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can accept a proposal");
+  if (denied) return denied;
 
   const { data: dbUser } = await supabase
     .from("users").select("id, full_name").eq("auth_id", user.id).single();
@@ -90,10 +96,13 @@ export async function POST(
 
   const depositAmount = Number(proposal.security_deposit_amount || 0);
   const depositMonths = Number(proposal.security_deposit_months || 0);
-  const hasDeposit = depositAmount > 0 && proposal.deposit_payment_status === "pending";
+  // A deposit already being collected in parts has its own links; accepting must
+  // not mint (or email) a whole-deposit link beside them.
+  const depositInParts = await hasLiveInstalments(createAdminClient(), id);
+  const hasDeposit = depositAmount > 0 && proposal.deposit_payment_status === "pending" && !depositInParts;
 
   // ── 1. Mark proposal accepted ─────────────────────────────────────────────
-  await supabase.from("proposals").update({
+  await createAdminClient(user.id).from("proposals").update({
     status: "accepted",
     accepted_at: new Date().toISOString(),
   }).eq("id", id);
@@ -151,7 +160,7 @@ export async function POST(
           const linkData = await rzpRes.json();
           depositLinkUrl = linkData.short_url;
           depositLinkId = linkData.id;
-          await supabase.from("proposals").update({
+          await createAdminClient(user.id).from("proposals").update({
             deposit_razorpay_link_id: depositLinkId,
             deposit_razorpay_link_url: depositLinkUrl,
           }).eq("id", id);
@@ -209,7 +218,9 @@ export async function POST(
           <div style="background:#f0faf5;border-left:4px solid #015E65;padding:14px 18px;margin:16px 0;border-radius:0 6px 6px 0;">
             <p style="color:#015E65;font-size:13px;font-weight:600;margin:0 0 6px;">Proposal Summary</p>
             <p style="color:#333;font-size:13px;margin:0 0 4px;">Proposal: <strong>${proposal.proposal_number}</strong></p>
-            <p style="color:#333;font-size:13px;margin:0 0 4px;">Monthly Rental: <strong>₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month + GST</strong></p>
+            <p style="color:#333;font-size:13px;margin:0 0 4px;">Monthly Rental (excl. GST): <strong>₹${(Number(proposal.subtotal) - Number(proposal.discount_amount || 0)).toLocaleString("en-IN")}/month</strong></p>
+            <p style="color:#333;font-size:13px;margin:0 0 4px;">GST (${Number(proposal.tax_percentage)}%): <strong>₹${Number(proposal.tax_amount).toLocaleString("en-IN")}/month</strong></p>
+            <p style="color:#333;font-size:13px;margin:0 0 4px;">Total Monthly (incl. GST): <strong>₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month</strong></p>
             ${hasDeposit ? `<p style="color:#333;font-size:13px;margin:0;">Security Deposit: <strong>₹${depositAmount.toLocaleString("en-IN")}</strong> (${depositMonths} month${depositMonths > 1 ? "s" : ""}, fully refundable)</p>` : ""}
           </div>
 
@@ -288,8 +299,8 @@ export async function POST(
             ? `Booking confirmation & deposit link sent`
             : `Booking confirmation sent`,
           description: hasDeposit && depositLinkUrl
-            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${customerPhone}. Payment link: ${depositLinkUrl}`
-            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${customerPhone}.`,
+            ? `Booking confirmed for ${proposal.proposal_number}. Security deposit of ₹${amountFormatted} requested via WhatsApp to ${maskPhone(customerPhone)}. Payment link: ${depositLinkUrl}`
+            : `Booking confirmation for ${proposal.proposal_number} sent via WhatsApp to ${maskPhone(customerPhone)}.`,
           createdBy: dbUser.id,
         });
       }

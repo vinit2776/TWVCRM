@@ -212,6 +212,9 @@ export interface QueryStats {
    *  that can't verify (see canReviewPaymentReport). Drives the Tally Inbox
    *  "To verify" tab count and the sidebar badge. */
   to_verify: number;
+  /** The part of `to_verify` that hangs off a walk-in booking — the Tally
+   *  Inbox Bookings → "All open" count adds these to its own rows. */
+  to_verify_bookings: number;
 }
 
 /**
@@ -223,7 +226,7 @@ export interface QueryStats {
  */
 export interface QueryPaymentReport {
   id: string;
-  status: "reported" | "verified" | "rejected";
+  status: "reported" | "verified" | "rejected" | "withdrawn";
   /** 'invoice' settles a statement; 'deposit' settles a proposal deposit. */
   target_kind: "invoice" | "deposit" | "booking";
   amount: number;

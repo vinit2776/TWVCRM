@@ -507,7 +507,9 @@ export default function TeamPage() {
       body: JSON.stringify({ is_active: !isActive }),
     });
     if (res.ok) {
-      toast.success(isActive ? "User suspended" : "User activated");
+      const result = await res.json().catch(() => null);
+      if (result?.warning) toast.warning(result.warning, { duration: 15000 });
+      else toast.success(isActive ? "User suspended" : "User activated");
       fetchUsers();
     } else {
       toast.error("Failed to update user status");

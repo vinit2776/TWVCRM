@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { resolveDepositContractForStatement } from "@/lib/deposit-adjustment-contract";
 
 /**
  * POST /api/billing-statements/[id]/deposit-adjustment — request a deposit
@@ -38,6 +39,7 @@ export async function POST(
   const body = await request.json();
   const amount = Number(body.amount);
   const notifyCustomer = body.notify_customer === true;
+  const notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2000) : null;
 
   if (!amount || amount <= 0) {
     return NextResponse.json({ error: "Amount must be positive" }, { status: 400 });
@@ -52,8 +54,18 @@ export async function POST(
   if (!statement) return NextResponse.json({ error: "Statement not found" }, { status: 404 });
 
   const admin = createAdminClient();
+  // An ad-hoc invoice has no contract; the request is filed under the
+  // customer's contract so approval and reversal work as for any other.
+  const contractId = await resolveDepositContractForStatement(admin, statement);
+  if (!contractId) {
+    return NextResponse.json(
+      { error: "This invoice's customer has no contract, so there is no deposit to adjust against." },
+      { status: 422 }
+    );
+  }
+
   const { data: rpcResult, error: rpcError } = await admin.rpc("request_deposit_adjustment", {
-    p_contract_id: statement.contract_id,
+    p_contract_id: contractId,
     p_billing_statement_id: statementId,
     p_amount: amount,
     p_requested_by: dbUser.id,
@@ -70,6 +82,14 @@ export async function POST(
     );
   }
 
+  if (notes) {
+    const { error: notesError } = await admin
+      .from("deposit_adjustments")
+      .update({ notes })
+      .eq("id", result.adjustment_id);
+    if (notesError) console.error("[deposit-adjustment] saving notes failed:", notesError.message);
+  }
+
   await logAudit(admin, {
     entityType: "deposit_adjustment",
     entityId: result.adjustment_id,
@@ -78,7 +98,7 @@ export async function POST(
     changes: {
       amount: { old: null, new: amount },
       billing_statement_id: { old: null, new: statementId },
-      contract_id: { old: null, new: statement.contract_id },
+      contract_id: { old: null, new: contractId },
     },
   });
 

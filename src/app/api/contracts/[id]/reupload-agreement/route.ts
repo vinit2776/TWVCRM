@@ -138,7 +138,7 @@ export async function POST(
     return NextResponse.json({ error: docError?.message || "Failed to create document record" }, { status: 500 });
   }
 
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({ signed_document_id: docRecord.id })
     .eq("id", contractId)

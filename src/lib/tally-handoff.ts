@@ -171,6 +171,8 @@ export interface InboxAggregator {
 /** Owner of a per-case Virtual Office statement (prepaid aggregator or direct
  *  client) — no contract or proposal exists, always gst_direct (no PI). */
 export interface InboxCase {
+  /** The billing profile's address for the aggregator's invoices, if it names one. */
+  billing_profile?: { invoice_email: string | null } | null;
   id: string;
   case_number: string;
   /** Who this case's invoice actually bills. 'aggregator' means the referral
@@ -200,6 +202,16 @@ export function formatAddressLine(
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
+/** The note the person who raised this statement left for accounts, or null when
+ *  there is none. The auto-filled default ("Reimbursement billing for PR-…") is not
+ *  a message, so it is ignored. */
+export function accountsNoteFor(row: Pick<InboxRow, "statement_notes" | "invoice">): string | null {
+  const note = row.statement_notes?.trim();
+  if (!note || /^Reimbursement billing for\s/i.test(note)) return null;
+  if (note === row.invoice?.internal_notes?.trim()) return null; // already shown as the invoice's own note
+  return note;
+}
+
 /** Formats a lead's billing address for display — same shape as voBillParty's
  *  address, so accounts sees one consistent format regardless of whether the
  *  invoice bills a lead, a case client, or an aggregator. */
@@ -224,7 +236,7 @@ export function voBillParty(source: {
     if (billToAggregator) {
       return {
         name: billToAggregator.name,
-        email: billToAggregator.primary_email,
+        email: source.case.billing_profile?.invoice_email || billToAggregator.primary_email,
         phone: billToAggregator.primary_phone,
         gstin: billToAggregator.gst_number,
         address: formatAddressLine(
@@ -301,6 +313,8 @@ export interface InboxPayment {
   settled: boolean | null;
   settled_at: string | null;
   settlement_utr: string | null;
+  /** Set when this payment is a share of one larger receipt, to book as one bank entry. */
+  receipt_amount?: number | null;
 }
 
 export interface InboxTaxBreakup {
@@ -368,6 +382,7 @@ export type TimelineEventKind =
   | "gst_uploaded"
   | "gst_sent"
   | "state_changed"
+  | "gst_replaced"
   | "voided";
 
 export interface TimelineEvent {
@@ -375,6 +390,8 @@ export interface TimelineEvent {
   at: string; // ISO timestamp
   label: string; // human-readable one-line summary
   details: Record<string, unknown>; // structured context (amount, mode, etc.)
+  /** Optional second line shown in full under the label (e.g. a replace reason). */
+  note?: string | null;
 }
 
 export interface InboxRow {
@@ -385,6 +402,10 @@ export interface InboxRow {
    *  time. When set, accounts must put it on the Tally invoice — some customers
    *  require it for their own invoice processing. */
   po_number: string | null;
+  /** billing_statements.notes — the internal note the creator left for accounts (never printed on the invoice). */
+  statement_notes?: string | null;
+  /** When the statement was raised; the date shown on one-off invoices that have no billing cycle. */
+  statement_created_at?: string | null;
   period_start: string | null;
   period_end: string | null;
   payment_status: string;
@@ -412,6 +433,12 @@ export interface InboxRow {
    *  credit-note upload flow (see upload-credit-note/route.ts). */
   lifecycle_stage: string | null;
   tally_credit_note_number: string | null;
+  /** Set when an admin/manager has asked for this GST invoice to be cancelled.
+   *  Accounts must issue a credit note in Tally and upload it; until then the
+   *  row is a credit-note task, not a payment or send task. */
+  cancellation_requested_at: string | null;
+  cancellation_reason: string | null;
+  cancellation_requested_by_name: string | null;
   contract: InboxContract | null;
   proposal: InboxProposal | null;
   invoice: InboxInvoice | null;
@@ -450,6 +477,10 @@ export interface InboxRow {
   total_paid: number;                // sum of payments_received amounts
   /** ISO timestamp of the last time the GST invoice email was successfully sent. */
   gst_invoice_sent_at: string | null;
+  /** When the invoice first reached the customer by any route, even if the
+   *  workflow state still says "ready to send". Optional: single-row callers
+   *  outside the inbox don't need it. */
+  delivered_at?: string | null;
 }
 
 // -----------------------------------------------------------------------------
@@ -461,6 +492,8 @@ export interface InboxRow {
 export type BookingHandoffState = "gst_to_issue" | "ready_to_send" | "complete";
 
 export interface BookingPaymentConfirmation {
+  /** Which buyer of an aggregator booking paid; "customer" otherwise. */
+  payer?: string;
   id: string;
   amount: number;
   payment_mode: string;
@@ -534,6 +567,10 @@ export interface BookingInboxRow {
   payment_confirmations: BookingPaymentConfirmation[];
   is_voided: boolean;
   void_reason: string | null;
+  /** A supplement invoices an extra raised after the main GST invoice was issued. */
+  task_kind: "main" | "supplement";
+  /** Why an unissued task is waiting (an unpaid extra), or null when it can go ahead. */
+  held_reason: string | null;
 }
 
 export interface InboxStats {
@@ -588,4 +625,17 @@ export interface ExtractResponse {
    *  extracted text. Null when the statement has no PO number to check, or the
    *  PDF's text couldn't be parsed at all (e.g. a scanned image). */
   po_number_found: boolean | null;
+  /** Whether a VO case invoice mentions its case number; null = not applicable or unreadable. */
+  case_number_found?: boolean | null;
+  /** Calendar months (YYYY-MM) the PDF says it bills; empty when it names no period. */
+  invoice_period_months?: string[];
+  /** False when nothing could be read from the file (image, or scanned PDF), so
+   *  name / GSTIN / period could not be checked and accounts must confirm by eye. */
+  text_readable?: boolean;
+  /** Whether the file reads as a tax invoice at all; null = could not tell. */
+  is_tax_invoice?: boolean | null;
+  /** Customer's name found on the invoice; null = could not tell. */
+  party_name_found?: boolean | null;
+  /** Customer's CRM GSTIN printed on the invoice; null = could not tell. */
+  party_gstin_found?: boolean | null;
 }

@@ -30,6 +30,7 @@ import { SlaRiskWidget } from "@/components/dashboard/widgets/sla-risk-widget";
 import { MemberHealthWidget } from "@/components/dashboard/widgets/member-health-widget";
 import { LeadFunnelWidget } from "@/components/dashboard/widgets/lead-funnel-widget";
 import { ScheduleWidget } from "@/components/dashboard/widgets/schedule-widget";
+import { ArrivalsCard } from "@/components/tours/arrivals-card";
 import { SourceRoiWidget } from "@/components/dashboard/widgets/source-roi-widget";
 import { AggregatorPerformanceWidget } from "@/components/dashboard/widgets/aggregator-performance-widget";
 import { ProcurementSpendWidget } from "@/components/dashboard/widgets/procurement-spend-widget";
@@ -43,6 +44,8 @@ import { NetworkWidget } from "@/components/network/network-widget";
 import { WeekInReviewWidget } from "@/components/dashboard/widgets/week-in-review-widget";
 import { QuickChargeWidget } from "@/components/dashboard/widgets/quick-charge-widget";
 import { AccountsOverviewWidget } from "@/components/dashboard/widgets/accounts-overview-widget";
+import { AccountsWorkQueueWidget } from "@/components/dashboard/widgets/accounts-work-queue-widget";
+import { ItWorkQueueWidget } from "@/components/dashboard/widgets/it-work-queue-widget";
 
 import Link from "next/link";
 import { Zap } from "lucide-react";
@@ -232,6 +235,8 @@ export default function DashboardPage() {
         return <MemberHealthWidget key="member_health" />;
       case "lead_funnel":
         return <LeadFunnelWidget key="lead_funnel" locationFilter={locationFilter} />;
+      case "arrivals":
+        return <ArrivalsCard key="arrivals" />;
       case "schedule":
         return <ScheduleWidget key="schedule" locationFilter={locationFilter} />;
       case "source_roi":
@@ -256,13 +261,17 @@ export default function DashboardPage() {
         return <QuickChargeWidget key="quick_charge" />;
       case "accounts_overview":
         return <AccountsOverviewWidget key="accounts_overview" />;
+      case "accounts_work_queue":
+        return <AccountsWorkQueueWidget key="accounts_work_queue" />;
+      case "it_work_queue":
+        return <ItWorkQueueWidget key="it_work_queue" />;
       default:
         return null;
     }
   }
 
   // live_enquiries and kpi_stats always render full-width outside the grid
-  const FULL_WIDTH: WidgetId[] = ["pending_actions", "live_enquiries", "kpi_stats", "week_in_review", "accounts_overview", "sales", "procurement_po", "facility", "meter_telemetry"];
+  const FULL_WIDTH: WidgetId[] = ["pending_actions", "live_enquiries", "kpi_stats", "week_in_review", "accounts_overview", "accounts_work_queue", "it_work_queue", "sales", "procurement_po", "facility", "meter_telemetry"];
   const topWidgets = widgetIds.filter((id) => FULL_WIDTH.includes(id));
   const gridWidgets = widgetIds.filter((id) => !FULL_WIDTH.includes(id));
 

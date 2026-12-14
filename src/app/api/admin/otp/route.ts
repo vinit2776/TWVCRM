@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM } from "@/lib/mailer";
-import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS } from "@/lib/constants";
+import {
+  OTP_EXPIRY_MINUTES,
+  OTP_MAX_ATTEMPTS,
+  OTP_REQUEST_LIMIT,
+  OTP_REQUEST_WINDOW_MINUTES,
+} from "@/lib/constants";
 import { dltSms } from "@/lib/whatsapp";
 
 /**
@@ -35,6 +40,51 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
+  const resolvedPurpose = purpose || "voucher_replacement";
+
+  // Reuse: if this user already has a live, unused OTP for the same reference and
+  // purpose, hand it back instead of notifying every admin/manager again. Covers
+  // double-clicks, dialog reopen and "didn't get it, press again".
+  const nowIso = new Date().toISOString();
+  const { data: existing } = await supabase
+    .from("admin_otp")
+    .select("id, expires_at, attempts")
+    .eq("requested_by", dbUser.id)
+    .eq("reference_id", reference_id)
+    .eq("purpose", resolvedPurpose)
+    .eq("is_used", false)
+    .gt("expires_at", nowIso)
+    .lt("attempts", OTP_MAX_ATTEMPTS)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (existing) {
+    return NextResponse.json({
+      otp_id: existing.id,
+      expires_at: existing.expires_at,
+      reused: true,
+      sent_to_count: 0,
+      sms_sent_to_count: 0,
+      message: "An OTP was already sent for this request and is still valid. Check your email or SMS.",
+    });
+  }
+
+  // Rate limit: each new OTP emails + SMSes every admin/manager.
+  const windowStart = new Date(Date.now() - OTP_REQUEST_WINDOW_MINUTES * 60 * 1000).toISOString();
+  const { count: recentCount } = await supabase
+    .from("admin_otp")
+    .select("id", { count: "exact", head: true })
+    .eq("requested_by", dbUser.id)
+    .gte("created_at", windowStart);
+
+  if ((recentCount ?? 0) >= OTP_REQUEST_LIMIT) {
+    return NextResponse.json(
+      { error: `Too many OTP requests. Please wait up to ${OTP_REQUEST_WINDOW_MINUTES} minutes before requesting another.` },
+      { status: 429 }
+    );
+  }
+
   // Generate 6-digit OTP
   const otpCode = String(Math.floor(100000 + Math.random() * 900000));
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
@@ -44,7 +94,7 @@ export async function POST(request: NextRequest) {
     .from("admin_otp")
     .insert({
       otp_code: otpCode,
-      purpose: purpose || "voucher_replacement",
+      purpose: resolvedPurpose,
       reference_id,
       requested_by: dbUser.id,
       expires_at: expiresAt,

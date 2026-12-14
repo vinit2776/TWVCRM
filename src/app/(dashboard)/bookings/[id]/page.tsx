@@ -1,5 +1,6 @@
 "use client";
 
+import { amountLeftToCollect, isCancelledPayment } from "@/lib/booking-payment-rules";
 import { use, useState, useEffect, useCallback, useRef } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -34,14 +35,26 @@ const SharePaymentLinkDialog = dynamic(() => import("@/components/bookings/share
 const PostCheckoutChecklistDialog = dynamic(() => import("@/components/bookings/post-checkout-checklist-dialog").then(m => m.PostCheckoutChecklistDialog), { ssr: false });
 const CancelBookingDialog    = dynamic(() => import("@/components/bookings/cancel-booking-dialog").then(m => m.CancelBookingDialog),         { ssr: false });
 const MarkComplimentaryDialog = dynamic(() => import("@/components/bookings/mark-complimentary-dialog").then(m => m.MarkComplimentaryDialog), { ssr: false });
+const SendPiDialog = dynamic(() => import("@/components/bookings/send-pi-dialog").then(m => m.SendPiDialog), { ssr: false });
 const GetPaymentChooser      = dynamic(() => import("@/components/bookings/get-payment-chooser").then(m => m.GetPaymentChooser),             { ssr: false });
 import { NextActionBanner, NextActionTarget, computeNextActionTarget } from "@/components/bookings/next-action-banner";
 import { OvertimeChargeBanner } from "@/components/bookings/overtime-charge-banner";
 import { TransactionSummary, type TxnAddon } from "@/components/bookings/transaction-summary";
+import { checkInPaymentState } from "@/lib/booking-payment-rules";
+import { BookingStepTracker } from "@/components/bookings/booking-step-tracker";
+import { CheckinOverrideDialog } from "@/components/bookings/checkin-override-dialog";
 const AddUsageChargeDialog   = dynamic(() => import("@/components/billing/add-usage-charge-dialog").then(m => m.AddUsageChargeDialog),     { ssr: false });
 const WaiverRequestDialog    = dynamic(() => import("@/components/bookings/waiver-request-dialog").then(m => m.WaiverRequestDialog),       { ssr: false });
 import { BookingAddonsSection } from "@/components/bookings/booking-addons-section";
 import { BookingPaymentSummary } from "@/components/bookings/booking-payment-summary";
+import { BookingPiSentBanner } from "@/components/bookings/booking-pi-sent-banner";
+import {
+  AggregatorBookingPanel,
+  WaiveExtrasDialog, AggregatorCheckoutDialog, AggregatorCheckoutProgress, sendAggregatorProforma, type AggregatorPanelData, type CheckoutStage,
+} from "@/components/bookings/aggregator-booking-panel";
+import { aggregatorPiDueDate, attendeeExtrasDue, canOverrideAggregator, minutesPastEnd, payerShares, type ExtraDues } from "@/lib/aggregator-booking";
+import { PaymentLinkStrip } from "@/components/bookings/payment-link-strip";
+import { BookingEmailDialog } from "@/components/bookings/booking-email-dialog";
 import { CorrectPaymentMethodDialog } from "@/components/bookings/correct-payment-method-dialog";
 import { CustomerHistoryCard } from "@/components/bookings/customer-history-card";
 import { BookingNotesTemplates } from "@/components/bookings/booking-notes-templates";
@@ -112,7 +125,17 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [deferDialogOpen, setDeferDialogOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [getPaymentChooserOpen, setGetPaymentChooserOpen] = useState(false);
+  const [sendPiOpen, setSendPiOpen] = useState(false);
+  const [resendConfirmOpen, setResendConfirmOpen] = useState(false);
+  const [resendPinOpen, setResendPinOpen] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [aggregatorCheckoutOpen, setAggregatorCheckoutOpen] = useState(false);
+  // Adding an extra from the checkout popup brings the popup back afterwards.
+  const resumeCheckoutRef = useRef(false);
+  const [extraDues, setExtraDues] = useState<ExtraDues | null>(null);
+  const [lateWaived, setLateWaived] = useState(false);
+  const [checkoutStage, setCheckoutStage] = useState<CheckoutStage | null>(null);
+  const [waiveOpen, setWaiveOpen] = useState(false);
   const [markCompDialogOpen, setMarkCompDialogOpen] = useState(false);
   const [logChargeOpen, setLogChargeOpen] = useState(false);
   const [waiverOpen, setWaiverOpen] = useState(false);
@@ -176,6 +199,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   // True once accounts has uploaded the GST invoice — payment methods are then frozen.
   const [paymentMethodLocked, setPaymentMethodLocked] = useState(false);
   const [correctingPayment, setCorrectingPayment] = useState<BookingPayment | null>(null);
+  const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
   const [upiId, setUpiId] = useState("");
   const [upiQrCodePath, setUpiQrCodePath] = useState("");
   const [zoomedScreenshotUrl, setZoomedScreenshotUrl] = useState<string | null>(null);
@@ -382,6 +406,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     return () => clearInterval(interval);
   }, [booking?.payment_status, booking?.razorpay_payment_link_id, id]); // `booking` removed — prevented interval from restarting on every poll
 
+  // Why extras are unpaid, and any waive off. Re-read whenever the booking is.
+  useEffect(() => {
+    if (!booking?.booking_aggregator_id) return;
+    fetch(`/api/bookings/${id}/extras-waiver`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setExtraDues(j?.data ?? null))
+      .catch(() => {});
+  }, [id, booking]);
+
   // Auto-open collect payment dialog if redirected from booking creation
   useEffect(() => {
     if (searchParams.get("collect_payment") === "true" && !loading && booking) {
@@ -389,13 +422,21 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     }
   }, [searchParams, loading, booking]);
 
-  const handleStatusAction = async (action: string) => {
-    const body: Record<string, string> = {};
+  const handleStatusAction = async (action: string, sendProforma = false, unpaid?: { reason: string; note: string }) => {
+    const body: Record<string, unknown> = {};
     if (action === "check_in") body.status = "checked_in";
     if (action === "check_out") body.status = "checked_out";
     if (action === "cancel") body.status = "cancelled";
     if (action === "no_show") body.status = "no_show";
+    if (action === "check_out" && booking?.booking_aggregator_id) {
+      // Late time was already settled in the checkout popup.
+      body.skip_overtime = true;
+      if (lateWaived) body.late_charge_waived = true;
+      if (unpaid) body.unpaid_extras = unpaid;
+    }
 
+    const aggregatorCheckout = action === "check_out" && !!booking?.booking_aggregator_id;
+    if (aggregatorCheckout) setCheckoutStage("checkout");
     setActionLoading(true);
     const res = await fetch(`/api/bookings/${id}`, {
       method: "PATCH",
@@ -410,6 +451,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         action === "cancel" ? "Booking cancelled" :
         "Marked as no-show"
       );
+      // The popup's tick: send once the booking is really checked out, then refresh.
+      if (aggregatorCheckout) {
+        if (sendProforma) {
+          setCheckoutStage("sending");
+          setCheckoutStage((await sendAggregatorProforma(id)) ? "done" : "failed");
+        } else {
+          setCheckoutStage("notsent");
+        }
+      } else if (action === "check_out" && sendProforma) await sendAggregatorProforma(id);
       fetchBooking();
 
       // On check-in, send floor manager alert
@@ -472,7 +522,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           }
         }
 
-        setFeedbackDialogOpen(true);
+        // An aggregator checkout opens it when the progress box is closed.
+        if (!aggregatorCheckout) setFeedbackDialogOpen(true);
       }
     } else if (res.status === 402) {
       // Payment required — open collect-payment dialog
@@ -485,7 +536,13 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       }
     } else {
       const err = await res.json().catch(() => null);
+      setCheckoutStage(null);
       toast.error(err?.error || "Action failed");
+      // Something is still owed: show the popup with the current figures.
+      if (err?.unpaid_extras) {
+        await fetchBooking();
+        setAggregatorCheckoutOpen(true);
+      }
     }
     setActionLoading(false);
   };
@@ -506,20 +563,6 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       body: JSON.stringify({ type: "confirmation" }),
     }).catch(() => {});
   }, [fetchBooking, id]);
-
-  const handleResendEmail = async () => {
-    const res = await fetch(`/api/bookings/${id}/email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "confirmation" }),
-    });
-    if (res.ok) {
-      toast.success("Confirmation email sent");
-    } else {
-      const err = await res.json().catch(() => null);
-      toast.error(err?.error || "Failed to send email");
-    }
-  };
 
   const handleCopyFeedbackLink = () => {
     if (!booking?.feedback_token) { toast.error("No feedback token"); return; }
@@ -819,6 +862,16 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   // Computed once per render from the same logic the textual banner uses
   // so the two stay in sync. Exactly one region lights up at a time.
   const nextActionTarget = computeNextActionTarget(booking, existingPayments, compRequest);
+  // Walk-ins can't be checked in until fully paid (enforced server-side with
+  // a 402). Swap the Check In button for the payment step so the one primary
+  // button always is the next thing staff must do, instead of failing on click.
+  const walkInBalanceDue = (() => {
+    if (booking.status !== "confirmed" || booking.customer_type !== "walk_in" || booking.booking_aggregator_id) return 0;
+    if (["paid", "waived", "prepaid", "posted_to_bill"].includes(booking.payment_status)) return 0;
+    const grandTotal = Number(booking.total_amount_with_gst) || Number(booking.total_amount);
+    const state = checkInPaymentState(grandTotal, existingPayments);
+    return state.covered ? 0 : Math.max(0, grandTotal - state.verified - state.provisional);
+  })();
 
   // A booking from an earlier day that was never checked in/out. It is closed
   // out (billed as booked, lapse recorded) instead of being checked in "now".
@@ -847,9 +900,56 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     p.status === "verified" && ["cash", "upi", "card"].includes(p.payment_mode) && !p.razorpay_payment_id &&
     (userRole === "admin" || userRole === "accounts" || userRole === "manager" || (!!user?.id && p.created_by === user.id)),
   ) ?? null;
+  // Booked by a booking aggregator: the room is theirs to pay, extras are the attendee's.
+  const aggregatorData: AggregatorPanelData | null = booking.booking_aggregator_id ? {
+    bookingId: booking.id,
+    aggregatorName: booking.booking_aggregator?.name ?? "the booking aggregator",
+    billingEmail: booking.booking_aggregator?.billing_email ?? "",
+    dueDays: Number(booking.booking_aggregator?.payment_due_days) || 7,
+    attendeeName: booking.guest_name || "the attendee",
+    roomShare: payerShares(booking, bookingAddons).aggregator,
+    extrasDue: attendeeExtrasDue(booking, bookingAddons, existingPayments, Number(extraDues?.waived_amount) || 0),
+    dues: extraDues,
+    extras: bookingAddons.map((a) => ({ description: a.description || "Extra charge", total: Number(a.total_with_gst) })),
+  } : null;
   const isTerminalStatus = ["cancelled", "checked_out", "no_show", "closed"].includes(booking.status);
   const isPaid = booking.payment_status === "paid";
   const canEditPricing = !isTerminalStatus && !isPaid && !hasVerifiedPayment;
+  // A walk-in or guest booking takes an extra found after checkout as a line on the
+  // booking itself (it reopens the balance); contract holders still use the monthly invoice.
+  const extrasAfterCheckout = booking.status === "checked_out"
+    && booking.customer_type !== "contract_holder" && !booking.contract_id;
+  const openExtras = () => {
+    setShowAddonsSection(true);
+    setAddonOpenSignal(Date.now());
+  };
+  // The attendee pays for extras on their own, so a payment already taken does
+  // not stop another being added while they are still here.
+  const attendeeStillHere = !!aggregatorData && booking.status === "checked_in" && booking.payment_status !== "waived";
+  const canAddExtras = canEditPricing || extrasAfterCheckout || attendeeStillHere;
+  const pastEnd = aggregatorData && booking.status === "checked_in"
+    ? minutesPastEnd(booking.booking_date, booking.end_time) : 0;
+  const lateToDecide = pastEnd > 15 && !lateWaived && !bookingAddons.some((a) => a.addon_type === "extended_time") ? pastEnd : 0;
+  const addLateCharge = () => {
+    const rate = Number(booking.hourly_rate) || 0;
+    // A day pass has no hourly rate: pick "Extended hour" from the catalogue instead.
+    if (booking.pricing_model !== "daily" && rate > 0) {
+      setAddonPrefill({
+        addon_type: "extended_time",
+        description: "Extended time",
+        quantity: Math.ceil(pastEnd / 60),
+        unit_price: rate,
+        unit_label: "hr",
+        gst_rate: Number(booking.gst_rate ?? 18),
+      });
+    }
+    resumeCheckoutRef.current = true;
+    openExtras();
+  };
+  const collectFromCheckout = () => {
+    resumeCheckoutRef.current = true;
+    setPaymentDialogOpen(true);
+  };
   const lockReason = isTerminalStatus
     ? `Locked — booking is ${booking.status}`
     : isPaid
@@ -872,9 +972,13 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               <Badge variant="secondary" className={BOOKING_STATUS_COLORS[booking.status]}>
                 {BOOKING_STATUS_LABELS[booking.status]}
               </Badge>
-              <Badge variant="outline" className={BOOKING_CUSTOMER_TYPE_COLORS[booking.customer_type]}>
-                {BOOKING_CUSTOMER_TYPE_LABELS[booking.customer_type]}
-              </Badge>
+              {aggregatorData ? (
+                <Badge variant="outline" className="bg-orange-100 text-orange-800">Aggregator · {aggregatorData.aggregatorName}</Badge>
+              ) : (
+                <Badge variant="outline" className={BOOKING_CUSTOMER_TYPE_COLORS[booking.customer_type]}>
+                  {BOOKING_CUSTOMER_TYPE_LABELS[booking.customer_type]}
+                </Badge>
+              )}
               {needsCloseOut && (
                 <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-200">
                   Needs closing · {closeOut.allowed ? closeOut.daysLate : 0}d past
@@ -890,7 +994,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   <Repeat className="h-3 w-3 mr-1" />Recurring
                 </Badge>
               )}
-              {booking.reschedule_count && booking.reschedule_count > 0 && (
+              {(booking.reschedule_count ?? 0) > 0 && (
                 <Badge variant="outline" className="bg-amber-50 text-amber-700 text-[10px]">
                   Rescheduled x{booking.reschedule_count}
                 </Badge>
@@ -912,17 +1016,28 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                 <Button size="sm" onClick={() => setCloseOutDialogOpen(true)} disabled={actionLoading}>
                   <CheckCircle2 className="mr-1 h-4 w-4" />Close out
                 </Button>
+              ) : walkInBalanceDue > 0 ? (
+                <Button size="sm" onClick={() => setGetPaymentChooserOpen(true)}>
+                  <IndianRupee className="mr-1 h-4 w-4" />Collect {formatCurrency(walkInBalanceDue)} to check in
+                </Button>
               ) : (
                 <Button size="sm" onClick={() => handleStatusAction("check_in")} disabled={actionLoading}>
                   <LogIn className="mr-1 h-4 w-4" />Check In
                 </Button>
               )}
+              {!needsCloseOut && walkInBalanceDue > 0 && (userRole === "admin" || userRole === "manager") && (
+                <Button variant="outline" size="sm" onClick={() => setOverrideDialogOpen(true)}>
+                  Check in with balance due
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={() => setRescheduleDialogOpen(true)}>
                 <Calendar className="mr-1 h-4 w-4" />Reschedule
               </Button>
-              <Button variant="outline" size="sm" onClick={handleResendEmail}>
-                <Mail className="mr-1 h-4 w-4" />Resend Email
-              </Button>
+              {!aggregatorData && (
+                <Button variant="outline" size="sm" onClick={() => setResendConfirmOpen(true)}>
+                  <Mail className="mr-1 h-4 w-4" />Resend Email
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={() => handleStatusAction("no_show")} disabled={actionLoading}>
                 No Show
               </Button>
@@ -938,7 +1053,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   dialog shows a clear explanation when the booking is
                   already paid (forces refund flow first). Hidden when
                   the booking is already waived. */}
-              {booking.payment_status !== "waived" &&
+              {(!aggregatorData || userRole === "admin" || userRole === "manager") && booking.payment_status !== "waived" &&
                (userRole === "admin" || userRole === "manager" || userRole === "floor_manager") && (
                 <Button
                   variant="outline"
@@ -968,25 +1083,30 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   <CheckCircle2 className="mr-1 h-4 w-4" />Close out
                 </Button>
               )}
-              <Button size="sm" variant={needsCloseOut ? "outline" : "default"} onClick={() => handleStatusAction("check_out")} disabled={actionLoading}>
+              <Button size="sm" variant={needsCloseOut ? "outline" : "default"} onClick={() => (aggregatorData ? setAggregatorCheckoutOpen(true) : handleStatusAction("check_out"))} disabled={actionLoading}>
                 <LogOut className="mr-1 h-4 w-4" />Check Out
               </Button>
-              <Button variant="outline" size="sm" onClick={() => setExtendDialogOpen(true)}>
-                <Timer className="mr-1 h-4 w-4" />Extend
-              </Button>
+              {!aggregatorData && (
+                <Button variant="outline" size="sm" onClick={() => setExtendDialogOpen(true)}>
+                  <Timer className="mr-1 h-4 w-4" />Extend
+                </Button>
+              )}
               {/* Defer remaining time — partial-checkout carry-forward.
                   Floor manager+ only (server enforces); we still show the
                   button to all staff so juniors can flag the request,
-                  and the API gate fires on submit. */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setDeferDialogOpen(true)}
-                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                title="Customer leaving early — issue a credit for unused hours"
-              >
-                <Coins className="mr-1 h-4 w-4" />Defer
-              </Button>
+                  and the API gate fires on submit. Not offered on aggregator
+                  bookings (the server refuses those too). */}
+              {!aggregatorData && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDeferDialogOpen(true)}
+                  className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                  title="Customer leaving early — issue a credit for unused hours"
+                >
+                  <Coins className="mr-1 h-4 w-4" />Defer
+                </Button>
+              )}
             </>
           )}
           {/* Single "Collect Payment" entry — pops a chooser asking
@@ -996,7 +1116,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               Visible whenever payment is due regardless of customer
               type — contract holders can also collect at counter or
               via link if they choose to. */}
-          {booking.payment_status !== "paid"
+          {walkInBalanceDue === 0
+            && !aggregatorData
+            && booking.payment_status !== "paid"
             && booking.payment_status !== "waived"
             && booking.payment_status !== "prepaid"
             && booking.payment_status !== "posted_to_bill" && (
@@ -1069,8 +1191,20 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               mirrors the in-session "Add charge" so staff see one
               consistent verb across the whole booking lifecycle —
               the underlying ledger differs but the intent is the same. */}
+          {aggregatorData && aggregatorData.extrasDue > 0 && ["checked_in", "checked_out"].includes(booking.status) && (
+            <>
+              <Button size="sm" onClick={() => setPaymentDialogOpen(true)}>
+                Collect {formatCurrency(aggregatorData.extrasDue)}
+              </Button>
+              {booking.status === "checked_out" && (
+                <Button variant="outline" size="sm" onClick={() => setWaiveOpen(true)}>
+                  {canOverrideAggregator(userRole) ? "Waive off" : "Ask to waive off"}
+                </Button>
+              )}
+            </>
+          )}
           {(booking.status === "checked_out" || booking.status === "no_show") && (
-            <Button variant="outline" size="sm" onClick={() => setLogChargeOpen(true)}>
+            <Button variant="outline" size="sm" onClick={() => (extrasAfterCheckout ? openExtras() : setLogChargeOpen(true))}>
               <Plus className="mr-1 h-4 w-4" />Add Charge
             </Button>
           )}
@@ -1097,7 +1231,65 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           Shows a junior staff member what to do next so they don't have
           to memorise the state machine. Veterans can ignore it; the
           action buttons remain. */}
-      <NextActionBanner booking={booking} existingPayments={existingPayments} compRequest={compRequest} />
+      {aggregatorData ? (
+        // The counter-payment steps below don't apply when an aggregator pays later.
+        <>
+          <AggregatorBookingPanel
+            data={aggregatorData}
+            status={booking.status}
+            complimentary={booking.payment_status === "waived"}
+            onCollectExtras={() => setPaymentDialogOpen(true)}
+            onSent={fetchBooking}
+          />
+          <AggregatorCheckoutDialog
+            open={aggregatorCheckoutOpen}
+            onOpenChange={setAggregatorCheckoutOpen}
+            data={aggregatorData}
+            complimentary={booking.payment_status === "waived"}
+            lateMinutes={lateToDecide}
+            onLateCharge={addLateCharge}
+            onNoLateCharge={() => setLateWaived(true)}
+            onCollectExtras={collectFromCheckout}
+            onAddCharges={canAddExtras && booking.space_id ? () => {
+              resumeCheckoutRef.current = true;
+              openExtras();
+            } : undefined}
+            onConfirm={(send, unpaid) => handleStatusAction("check_out", send, unpaid)}
+          />
+          <AggregatorCheckoutProgress
+            stage={checkoutStage}
+            attendeeName={aggregatorData.attendeeName}
+            email={aggregatorData.billingEmail}
+            amount={aggregatorData.roomShare}
+            dueDate={aggregatorPiDueDate(aggregatorData.dueDays)}
+            onClose={() => { setCheckoutStage(null); setFeedbackDialogOpen(true); }}
+          />
+          <WaiveExtrasDialog
+            open={waiveOpen}
+            onOpenChange={setWaiveOpen}
+            bookingId={booking.id}
+            due={aggregatorData.extrasDue}
+            canWaive={canOverrideAggregator(userRole)}
+            requested={extraDues?.waive_requested_reason ?? null}
+            onDone={fetchBooking}
+          />
+        </>
+      ) : (
+        <>
+          <NextActionBanner booking={booking} existingPayments={existingPayments} compRequest={compRequest} />
+          <BookingStepTracker
+            booking={booking}
+            payments={existingPayments}
+          />
+        </>
+      )}
+      <CheckinOverrideDialog
+        open={overrideDialogOpen}
+        onOpenChange={setOverrideDialogOpen}
+        bookingId={booking.id}
+        balanceDue={walkInBalanceDue}
+        onSuccess={fetchBooking}
+      />
 
       {/* Persistent overtime notice for contract holders — replaces the old
           15-second toast that offered nothing collectible (contract-holder
@@ -1115,18 +1307,51 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           the conversation immediately ("regular customer · 12 visits ·
           ₹X lifetime · clean payment record" vs "first-timer"). Used to
           live further down the page where it was easy to miss. */}
-      {(booking.booker_phone || booking.lead?.phone || booking.guest_phone) && (
+      {/* The booker phone on an aggregator booking is the aggregator's, so this history would be everyone's. */}
+      {!aggregatorData && (booking.booker_phone || booking.lead?.phone || booking.guest_phone) && (
         <CustomerHistoryCard
           phone={booking.booker_phone || booking.lead?.phone || booking.guest_phone || ""}
           leadId={booking.lead?.id}
         />
       )}
 
+      {!aggregatorData && extrasAfterCheckout && booking.payment_status === "pending"
+        && existingPayments.some((p) => p.status === "verified") && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-semibold text-amber-800">
+              Extra to collect · {formatCurrency(amountLeftToCollect(Number(booking.total_amount_with_gst) || Number(booking.total_amount), existingPayments))}
+            </div>
+            <div className="text-xs text-amber-700 mt-0.5">
+              Added after checkout. The booking was already paid; this is the balance. The GST invoice waits until it is collected, then covers everything.
+            </div>
+          </div>
+          <Button size="sm" variant="outline" className="shrink-0 bg-white/70" onClick={() => setGetPaymentChooserOpen(true)}>
+            Collect
+          </Button>
+        </div>
+      )}
+
+      {!aggregatorData && booking.pi_sent_at && (
+        <BookingPiSentBanner
+          sentAt={booking.pi_sent_at}
+          sentTo={booking.pi_sent_to ?? null}
+          sentByName={booking.pi_sender?.full_name ?? null}
+          paymentStatus={booking.payment_status}
+          onResend={() => setSendPiOpen(true)}
+        />
+      )}
+
+      {booking.razorpay_payment_link_url && booking.payment_status === "pending" && (
+        <PaymentLinkStrip url={booking.razorpay_payment_link_url} />
+      )}
+
       {/* Payment status summary — replaces the bare "posted_to_bill" pill
           with a finance-friendly banner that names the contract, the
           target invoice month, the method (when paid), free-quota math
           (when applicable), or the prepaid pack source. */}
-      <BookingPaymentSummary
+      {!aggregatorData && <BookingPaymentSummary
         booking={booking}
         variant="full"
         payments={existingPayments}
@@ -1134,7 +1359,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         loadingScreenshotId={loadingScreenshotId}
         methodLocked={paymentMethodLocked}
         onCorrectMethod={latestCorrectablePayment ? () => setCorrectingPayment(latestCorrectablePayment) : undefined}
-      />
+      />}
       {correctingPayment && (
         <CorrectPaymentMethodDialog
           open
@@ -1353,9 +1578,13 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
 
       {/* Quick Action Links */}
       <div className="flex flex-wrap gap-2">
-        <Button variant="ghost" size="sm" className="text-xs h-7" onClick={handleDownloadReceipt}>
-          <Download className="mr-1 h-3.5 w-3.5" />Download Receipt
-        </Button>
+        {/* A receipt acknowledges money received, so it only exists once a payment
+            has been verified. Before that it would show an unpaid booking as a receipt. */}
+        {existingPayments.some((p) => p.status === "verified") && (
+          <Button variant="ghost" size="sm" className="text-xs h-7" onClick={handleDownloadReceipt}>
+            <Download className="mr-1 h-3.5 w-3.5" />Download Receipt
+          </Button>
+        )}
         {booking.status === "checked_out" && (
           <>
             {booking.feedback_token && (
@@ -1400,6 +1629,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           <BookingLifecycleTimeline
             booking={booking}
             compRequest={compRequest}
+            payments={existingPayments}
             paymentReceivedAt={
               existingPayments
                 .filter((p) => p.status === "verified")
@@ -1610,14 +1840,19 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const existingPin = (booking as any).access_pin as string | null;
 
-          async function provisionPin() {
+          // Returns what actually happened, so a dialog never claims an email went when it did not.
+          async function provisionPinDetailed(to?: string, cc?: string): Promise<{ ok: boolean; message: string | null }> {
             const res = await fetch("/api/cosec/booking-access", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ booking_id: id }),
+              body: JSON.stringify({ booking_id: id, ...(to ? { to } : {}), ...(cc ? { cc } : {}) }),
             });
-            const json = res.ok ? await res.json() : null;
-            if (res.ok && json) {
+            const json = await res.json().catch(() => null);
+            if (!res.ok) return { ok: false, message: json?.error || "Failed to resend PIN" };
+            if (json?.skipped) {
+              return { ok: false, message: "No door devices are set up at this location, so no PIN was provisioned or sent." };
+            }
+            if (json) {
               // Surface per-channel delivery result
               if (json.delivery) setPinDelivery(json.delivery);
               // Refresh booking to pick up new access_pin value
@@ -1627,7 +1862,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               fetch(`/api/cosec/booking-devices?booking_id=${id}`)
                 .then(r => r.json()).then(j => setBookingDevices(j.data || [])).catch(() => {});
             }
-            return res.ok;
+            const emailStatus = json?.delivery?.email;
+            if (to && emailStatus && emailStatus !== "sent") {
+              return { ok: false, message: `The PIN was provisioned but the email to ${to} was not sent (${emailStatus}).` };
+            }
+            return { ok: true, message: null };
+          }
+
+          async function provisionPin() {
+            return (await provisionPinDetailed()).ok;
           }
 
           // Build the shareable PIN message the staff member can copy and send manually
@@ -1666,15 +1909,24 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                       <div className="flex flex-col gap-1.5 items-end">
                         <Button
                           variant="outline" size="sm"
-                          onClick={async () => {
-                            setPinDelivery(null);
-                            const ok = await provisionPin();
-                            if (ok) toast.success("Access PIN resent");
-                            else toast.error("Failed to resend PIN");
-                          }}
+                          onClick={() => setResendPinOpen(true)}
                         >
                           <Send size={13} className="mr-1.5" />Resend PIN
                         </Button>
+                        <BookingEmailDialog
+                          open={resendPinOpen}
+                          onOpenChange={setResendPinOpen}
+                          title="Resend access PIN"
+                          // The PIN's own default: the address entered for this booking, then the customer record's.
+                          savedEmail={booking.guest_email || customerEmail || null}
+                          idPrefix="pin"
+                          successMessage={(to) => `Access PIN resent. The email went to ${to}.`}
+                          onSend={async (to, cc) => {
+                            setPinDelivery(null);
+                            const result = await provisionPinDetailed(to, cc);
+                            return result.ok ? null : result.message;
+                          }}
+                        />
                         {/* Copy to share */}
                         <Button
                           variant="ghost" size="sm"
@@ -1692,8 +1944,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                       </div>
                     </div>
 
+                    {/* The PIN is not sent automatically; staff send it when it is needed. */}
+                    {(!pinDelivery || [pinDelivery.sms, pinDelivery.email, pinDelivery.whatsapp].every((s) => s === "skipped")) && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Not sent to the customer. Use Resend PIN to email and text it when it is needed.
+                      </p>
+                    )}
+
                     {/* Delivery status — shown after Resend or Generate */}
-                    {pinDelivery && (
+                    {pinDelivery && [pinDelivery.sms, pinDelivery.email, pinDelivery.whatsapp].some((s) => s !== "skipped") && (
                       <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                         <span className="text-[11px] text-muted-foreground mr-0.5">Sent via:</span>
                         <DeliveryBadge label="WhatsApp" status={pinDelivery.whatsapp} />
@@ -1974,13 +2233,18 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                 .filter((p) => p.status === "pending")
                 .reduce((sum, p) => sum + Number(p.amount), 0);
               const chargeableTotal = Number(booking.total_amount_with_gst) || Number(booking.total_amount);
-              const balanceDue = Math.max(0, chargeableTotal - verifiedTotal);
+              // Money already reported (pending verification) is not left to collect.
+              const balanceDue = Math.max(0, chargeableTotal - verifiedTotal - pendingTotal);
 
               return (
                 <>
                   {existingPayments.length > 0 && (
                     <>
                       <Separator />
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Grand Total</span>
+                        <span className="font-medium">{formatCurrency(chargeableTotal)}</span>
+                      </div>
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Amount Paid</span>
                         <span className="font-medium text-green-700">{formatCurrency(verifiedTotal)}</span>
@@ -1993,7 +2257,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                       )}
                       {balanceDue > 0 && (
                         <div className="flex justify-between">
-                          <span className="text-muted-foreground">Balance Due</span>
+                          <span className="text-muted-foreground">
+                            {pendingTotal > 0 ? "Balance to Receive" : "Balance Due"}
+                          </span>
                           <span className="font-medium text-red-600">{formatCurrency(balanceDue)}</span>
                         </div>
                       )}
@@ -2039,9 +2305,13 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                           </span>
                         </div>
                         <Badge variant="secondary" className={`text-[10px] ${BOOKING_PAYMENT_RECORD_STATUS_COLORS[p.status]}`}>
-                          {BOOKING_PAYMENT_RECORD_STATUS_LABELS[p.status]}
+                          {isCancelledPayment(p) ? "Cancelled" : BOOKING_PAYMENT_RECORD_STATUS_LABELS[p.status]}
                         </Badge>
                       </div>
+                      {/* Who cancelled / why it was rejected */}
+                      {p.status === "rejected" && p.verification_notes && (
+                        <p className="mt-1 text-[11px] text-muted-foreground">{p.verification_notes}</p>
+                      )}
                       {/* Razorpay confirmation details */}
                       {p.payment_mode === "razorpay" && (p.razorpay_payment_id || p.razorpay_order_id) && (
                         <div className="mt-1.5 pt-1.5 border-t border-muted/50 text-[11px] text-muted-foreground space-y-0.5">
@@ -2273,10 +2543,18 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           <BookingAddonsSection
             bookingId={booking.id}
             spaceId={booking.space_id}
-            canEdit={canEditPricing}
+            canEdit={canAddExtras}
             onChange={fetchBooking}
             prefill={addonPrefill}
             openSignal={addonOpenSignal}
+            onDialogClose={() => {
+              setAddonOpenSignal(0);
+              setAddonPrefill(null);
+              if (resumeCheckoutRef.current) {
+                resumeCheckoutRef.current = false;
+                setAggregatorCheckoutOpen(true);
+              }
+            }}
           />
         ) : (
           <div className="rounded-lg border bg-card p-4 flex items-center justify-between">
@@ -2287,7 +2565,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             {/* Same lock as the in-section "Add charge" — once payment is
                 collected, charges can't be added (would create a hidden
                 balance due). */}
-            {canEditPricing ? (
+            {canAddExtras ? (
               <Button
                 size="sm"
                 onClick={() => {
@@ -2330,7 +2608,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         />
         {["checked_out", "no_show"].includes(booking.status) && (
           <div className="flex justify-end">
-            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setLogChargeOpen(true)}>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => (extrasAfterCheckout ? openExtras() : setLogChargeOpen(true))}>
               <Plus className="mr-1 h-3 w-3" />Add Charge
             </Button>
           </div>
@@ -2372,11 +2650,21 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       {/* Dialogs */}
       <CollectPaymentDialog
         open={paymentDialogOpen}
-        onOpenChange={setPaymentDialogOpen}
+        onOpenChange={(open) => {
+          setPaymentDialogOpen(open);
+          if (!open && resumeCheckoutRef.current) {
+            resumeCheckoutRef.current = false;
+            setAggregatorCheckoutOpen(true);
+          }
+        }}
         bookingId={booking.id}
         bookingReference={booking.booking_number || ""}
-        totalAmount={Number(booking.total_amount_with_gst) || Number(booking.total_amount)}
-        onSuccess={handlePaymentRecorded}
+        totalAmount={aggregatorData
+          ? Math.max(0, payerShares(booking, bookingAddons).customer - (Number(extraDues?.waived_amount) || 0))
+          : Number(booking.total_amount_with_gst) || Number(booking.total_amount)}
+        payerOnly={aggregatorData ? "customer" : undefined}
+        onSuccess={aggregatorData ? fetchBooking : handlePaymentRecorded}
+        onPaymentsChanged={fetchBooking}
         upiId={upiId}
         upiQrCodePath={upiQrCodePath}
       />
@@ -2483,11 +2771,41 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         onOpenChange={setGetPaymentChooserOpen}
         amountDue={(() => {
           const grandTotal = Number(booking.total_amount_with_gst) || Number(booking.total_amount);
-          const paid = existingPayments.filter((p) => p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-          return Math.max(0, grandTotal - paid);
+          return amountLeftToCollect(grandTotal, existingPayments);
         })()}
         onPickCounter={() => setPaymentDialogOpen(true)}
         onPickLink={() => setPaymentSendDialogOpen(true)}
+        onPickPi={() => setSendPiOpen(true)}
+      />
+
+      <BookingEmailDialog
+        open={resendConfirmOpen}
+        onOpenChange={setResendConfirmOpen}
+        title="Resend booking confirmation"
+        savedEmail={customerEmail || null}
+        idPrefix="confirm"
+        successMessage={(to) => `Confirmation sent to ${to}`}
+        onSend={async (to, cc) => {
+          const res = await fetch(`/api/bookings/${booking.id}/email`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "confirmation", to, cc }),
+          });
+          if (res.ok) return null;
+          const err = await res.json().catch(() => null);
+          return err?.error || "Failed to send email";
+        }}
+      />
+
+      <SendPiDialog
+        open={sendPiOpen}
+        onOpenChange={setSendPiOpen}
+        bookingId={booking.id}
+        piNumber={booking.pi_number || `PI-${booking.booking_number || booking.id.slice(0, 8).toUpperCase()}`}
+        amountDue={amountLeftToCollect(Number(booking.total_amount_with_gst) || Number(booking.total_amount), existingPayments)}
+        customerEmail={customerEmail || null}
+        alreadySentAt={booking.pi_sent_at ?? null}
+        onSent={() => { fetchBooking(); startPaymentPoll(); }}
       />
 
       <CancelBookingDialog

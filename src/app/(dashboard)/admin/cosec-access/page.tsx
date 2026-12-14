@@ -207,7 +207,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); }
       else toast.error(result.error || "Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));
@@ -243,7 +243,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); }
       else toast.error(result.error || "Failed to restore");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));
@@ -260,10 +260,8 @@ export default function CosecAccessPage() {
       });
       const result = await res.json();
       if (result.ok) {
-        toast.success(result.sms_sent
-          ? `Access PIN sent to ${result.name} via SMS`
-          : `PIN issued for ${result.name} — no phone on file`
-        );
+        if (result.email_sent) toast.success(`Access PIN emailed to ${result.name}`);
+        else toast.warning(result.email_problem ?? `PIN issued for ${result.name} but not emailed`);
         await load();
       } else {
         toast.error(result.error || "Failed to issue PIN");

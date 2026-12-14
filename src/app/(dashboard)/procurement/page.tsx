@@ -21,14 +21,16 @@ import {
   BILL_PAYMENT_STATUS_LABELS, BILL_PAYMENT_STATUS_COLORS,
 } from "@/lib/constants";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { Company } from "@/types";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface BillRow {
-  id: string; bill_number?: string; total_amount: number; amount_paid: number;
+  id: string; bill_number?: string; total_amount: number; amount_paid: number; auto_approved?: boolean | null;
   due_date?: string; invoice_date?: string; payment_status: string; created_at: string;
   procurement_vendors?: { id: string; name: string } | null;
   purchase_orders?: { id: string; po_number: string } | null;
@@ -488,6 +490,8 @@ export default function ProcurementDashboard() {
         ) : null}
       </div>
 
+      <RecurringDueCard showManage={user?.role === "admin"} />
+
       {/* ── Department Budget Gauges (admin/manager only) ─────────────────── */}
       {canSeePrices && (
         <Card>
@@ -860,6 +864,7 @@ export default function ProcurementDashboard() {
                             <Badge variant="secondary" className={`text-xs ${BILL_PAYMENT_STATUS_COLORS[bill.payment_status] ?? ""}`}>
                               {BILL_PAYMENT_STATUS_LABELS[bill.payment_status] ?? bill.payment_status}
                             </Badge>
+                            <PreApprovedBadge bill={bill} />
                           </div>
                           <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
                             {bill.purchase_orders?.po_number && (

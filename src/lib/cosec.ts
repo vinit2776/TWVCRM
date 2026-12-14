@@ -8,6 +8,8 @@
  * API base: http://<device_ip>:<device_port>/device.cgi/<endpoint>?action=<action>&...
  */
 
+import { createHash, randomBytes } from "crypto";
+
 export interface CosecDevice {
   ip: string;
   port: number;
@@ -57,6 +59,72 @@ function basicAuth(password: string): string {
   return "Basic " + Buffer.from(`admin:${password}`).toString("base64");
 }
 
+/** Build an RFC 7616 (MD5, qop=auth) Digest header from a device's 401 challenge. */
+export function buildDigestAuth(challenge: string, password: string, method: string, url: string): string | null {
+  if (!/^\s*Digest\s/i.test(challenge)) return null;
+  const field = (name: string): string | undefined =>
+    challenge.match(new RegExp(`${name}="([^"]*)"`, "i"))?.[1] ??
+    challenge.match(new RegExp(`${name}=([^,\\s]+)`, "i"))?.[1];
+  const realm = field("realm");
+  const nonce = field("nonce");
+  if (realm === undefined || !nonce) return null;
+  const opaque = field("opaque");
+  const qop = field("qop")?.split(",").map((q) => q.trim()).includes("auth") ? "auth" : undefined;
+  const u = new URL(url);
+  const uri = u.pathname + u.search;
+  const md5 = (v: string) => createHash("md5").update(v).digest("hex");
+  const ha1 = md5(`admin:${realm}:${password}`);
+  const ha2 = md5(`${method}:${uri}`);
+  const nc = "00000001";
+  const cnonce = randomBytes(8).toString("hex");
+  const response = qop
+    ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
+    : md5(`${ha1}:${nonce}:${ha2}`);
+  // Same field order as curl: some embedded device web servers parse this header positionally.
+  const parts = [`username="admin"`, `realm="${realm}"`, `nonce="${nonce}"`, `uri="${uri}"`];
+  if (qop) parts.push(`cnonce="${cnonce}"`, `nc=${nc}`, `qop=${qop}`);
+  parts.push(`response="${response}"`);
+  if (opaque) parts.push(`opaque="${opaque}"`);
+  parts.push(`algorithm=MD5`);
+  return "Digest " + parts.join(", ");
+}
+
+/** Auth scheme each device last answered with, so repeat calls skip the probe request. */
+const authSchemeCache = new Map<string, "basic" | "digest">();
+
+/**
+ * GET a device URL. Newer firmware is Digest-only, older firmware takes Basic.
+ * With no cached scheme we probe without credentials (like curl) and answer the
+ * device's challenge; once learned, the scheme is reused.
+ */
+async function cosecFetch(device: CosecDevice, url: string, timeoutMs: number): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const key = `${device.ip}:${device.port}`;
+  const get = (authorization?: string) =>
+    fetch(url, { method: "GET", headers: authorization ? { Authorization: authorization } : {}, signal });
+
+  let challenge: string;
+  if (authSchemeCache.get(key) === "basic") {
+    const res = await get(basicAuth(device.password));
+    if (res.status !== 401) return res;
+    challenge = res.headers.get("www-authenticate") ?? "";
+  } else {
+    const probe = await get();
+    if (probe.status !== 401) return probe;
+    challenge = probe.headers.get("www-authenticate") ?? "";
+  }
+
+  const digest = buildDigestAuth(challenge, device.password, "GET", url);
+  if (digest) {
+    const res = await get(digest);
+    if (res.status !== 401) authSchemeCache.set(key, "digest");
+    return res;
+  }
+  const res = await get(basicAuth(device.password));
+  if (res.status !== 401) authSchemeCache.set(key, "basic");
+  return res;
+}
+
 function deviceUrl(device: CosecDevice, endpoint: string, params: Record<string, string | number>): string {
   const base = `http://${device.ip}:${device.port}/device.cgi/${endpoint}`;
   const qs = Object.entries(params)
@@ -68,11 +136,7 @@ function deviceUrl(device: CosecDevice, endpoint: string, params: Record<string,
 
 async function cosecGet(device: CosecDevice, endpoint: string, params: Record<string, string | number>, timeoutMs = 8000): Promise<string> {
   const url = deviceUrl(device, endpoint, params);
-  const res = await fetch(url, {
-    method: "GET",
-    headers: { Authorization: basicAuth(device.password) },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await cosecFetch(device, url, timeoutMs);
   if (!res.ok) {
     throw new Error(`COSEC HTTP ${res.status} for ${endpoint}`);
   }
@@ -258,6 +322,40 @@ export async function deleteUserFromDevice(device: CosecDevice, cosecUserId: str
   assertResponseCode(text, `deleteUser(${cosecUserId})`);
 }
 
+// ─── Remote fingerprint enrollment ────────────────────────────────────────────
+
+/** Plain-words reasons for the device's response codes on the enrollment call (Matrix Devices API guide). */
+const ENROLL_CODE_REASON: Record<string, string> = {
+  "13": "The device does not have this person's user ID",
+  "14": "The device's credential limit is reached",
+  "15": "The reader is not set up for fingerprints",
+  "16": "The device is busy, try again in a moment",
+  "17": "The device had an internal error",
+  "19": "No fingerprint credential found",
+  "22": "The device did not accept the enrollment request",
+};
+
+/**
+ * Ask a door controller to start enrolling a fingerprint for a user, so the person
+ * can place their finger on the reader (no keypad or display needed). This follows
+ * the Matrix Devices API guide's `enrolluser` call (type 2 = fingerprint); it has
+ * not yet been proven on every firmware, so a refusal surfaces the device's code.
+ * fingerCount follows the guide: 0 = one finger, 1 = two fingers, and so on.
+ */
+export async function startFingerEnrollment(device: CosecDevice, cosecUserId: string, fingerCount = 0): Promise<void> {
+  const text = await cosecGet(device, "enrolluser", {
+    action: "enroll",
+    "user-id": cosecUserId,
+    type: 2,
+    "finger-count": fingerCount,
+  });
+  const code = text.match(/Response-Code=(\d+)/i)?.[1] ?? xmlValue(text, "response-code");
+  if (code && code !== "0") {
+    const reason = ENROLL_CODE_REASON[code] ?? "The device refused the request";
+    throw new Error(`${reason} (device code ${code})`);
+  }
+}
+
 // ─── Card scanning ────────────────────────────────────────────────────────────
 
 export interface ReadCardResult {
@@ -295,11 +393,7 @@ export async function readCardFromDevice(
         // not card reading, and caused the device to return card-no=0.
       });
 
-      const res = await fetch(url, {
-        method: "GET",
-        headers: { Authorization: basicAuth(device.password) },
-        signal: AbortSignal.timeout(Math.min(3000, remaining)),
-      });
+      const res = await cosecFetch(device, url, Math.min(3000, remaining));
 
       if (res.ok) {
         const xml = await res.text();
@@ -327,6 +421,22 @@ export async function readCardFromDevice(
   throw new Error(
     "No card detected within 20 seconds. Tap the card on the reader and try again."
   );
+}
+
+/**
+ * One read of the card reader: the card tapped since the last read, or null. Never waits,
+ * so a request can return at once and the caller polls. Reading also clears the reader,
+ * so a stale tap is discarded by reading once before a window starts.
+ */
+export async function readCardOnce(device: CosecDevice, timeoutMs = 3000): Promise<ReadCardResult | null> {
+  const url = deviceUrl(device, "card-read-write", { action: "read", format: "xml" });
+  const res = await cosecFetch(device, url, timeoutMs);
+  if (!res.ok) throw new Error(`COSEC HTTP ${res.status} for card-read-write`);
+  const xml = await res.text();
+  const code = xmlValue(xml, "response-code");
+  if (code && code !== "0") return null;
+  const cardNo = xmlValue(xml, "card-no");
+  return cardNo && cardNo !== "0" ? { cardNumber: cardNo, cardType: xmlValue(xml, "Card-type") } : null;
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────
@@ -434,6 +544,18 @@ export function uuidToRefId(uuid: string, min: number, max: number): number {
   return min + (n % (max - min + 1));
 }
 
+/**
+ * Fallback employee ref IDs (50001–89999), used only when the database has no
+ * default for employees.cosec_ref_id. Starts at the hash of the employee id and
+ * steps forward so a clash on the unique column can be retried.
+ */
+export function employeeRefIdCandidates(employeeId: string, tries = 10): number[] {
+  const min = 50001;
+  const size = 89999 - min + 1;
+  const start = uuidToRefId(employeeId, min, 89999) - min;
+  return Array.from({ length: tries }, (_, k) => min + ((start + k) % size));
+}
+
 /** Generate a random 6-digit enrollment PIN */
 export function generatePin(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
@@ -513,6 +635,44 @@ export async function getUserPin(device: CosecDevice, refUserId: number): Promis
 }
 
 /** Query a COSEC device to get user info by numeric ref-user-id */
+export interface CosecUserDetails {
+  cosecUserId: string;
+  name: string | null;
+  nfcCard: string | null;
+  hasPin: boolean;
+  isActive: boolean;
+  /** Fingerprints enrolled, or null when this firmware's response has no such field. */
+  fingerCount: number | null;
+}
+
+/** Parse a `users?action=get` XML response. Returns null when the user is not on the device. */
+export function parseUserDetails(xml: string): CosecUserDetails | null {
+  // Response-Code 13 = user not found
+  if (xml.includes("<Response-Code>13</Response-Code>")) return null;
+  const userId = xmlValue(xml, "user-id").trim();
+  if (!userId) return null;
+  const card = xmlValue(xml, "card1").trim();
+  const fingers = xmlValue(xml, "no-of-finger").trim();
+  return {
+    cosecUserId: userId,
+    name: xmlValue(xml, "name").trim() || null,
+    nfcCard: card && card !== "0" ? card : null,
+    hasPin: xmlValue(xml, "user-pin").trim().length > 0,
+    isActive: xmlValue(xml, "user-active").trim() === "1",
+    fingerCount: fingers === "" ? null : parseInt(fingers, 10) || 0,
+  };
+}
+
+/**
+ * Full user record by ref id. Returns null if the user is not on the device.
+ * Unlike getUserByRefId, a network or HTTP failure (for example a rejected login)
+ * throws, so callers can tell "not on the device" from "could not ask the device".
+ */
+export async function getUserDetailsByRefId(device: CosecDevice, refUserId: number): Promise<CosecUserDetails | null> {
+  const xml = await cosecGet(device, "users", { action: "get", "ref-user-id": refUserId, format: "xml" });
+  return parseUserDetails(xml);
+}
+
 export async function getUserByRefId(device: CosecDevice, refUserId: number): Promise<CosecUserInfo | null> {
   try {
     const xml = await cosecGet(device, "users", {

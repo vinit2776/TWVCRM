@@ -20,6 +20,17 @@ export const EXIT_CHARGE_ROLES = ["admin", "manager", "sales_rep", "floor_manage
 /** Who may complete (terminate) an exit or cancel one. */
 export const EXIT_COMPLETE_ROLES = ["admin", "manager"] as const;
 
+/**
+ * How an exit can be opened on a contract in this status. "notice": the contract
+ * is still to be closed, so the exit records dates and is completed later
+ * (expired ones included). "release": it is already terminated, so the exit
+ * opens as completed and only settles the charges and the deposit.
+ */
+export function exitStartKind(status: string): "notice" | "release" | null {
+  if (["active", "renewal_in_progress", "expired"].includes(status)) return "notice";
+  return status === "terminated" ? "release" : null;
+}
+
 const DAY_MS = 86_400_000;
 const IST_OFFSET_MS = 5.5 * 3_600_000;
 
@@ -82,35 +93,14 @@ export function computeSettlement(i: SettlementInput): Settlement {
   };
 }
 
-export interface DepositContractRow {
-  security_deposit_amount: number | null;
-  deposit_payment_status: string | null;
-  deposit_payment_amount: number | null;
-  deposit_refunded_amount: number | null;
-  deposit_pool_applied_amount: number | null;
-}
-
-/** What this contract itself collected and has not yet had refunded or retained. */
-export function ownDepositRemaining(c: DepositContractRow): number {
-  const gross = c.deposit_payment_status === "paid" ? Number(c.deposit_payment_amount ?? c.security_deposit_amount ?? 0) : 0;
-  return Math.max(0, round2(gross - Number(c.deposit_refunded_amount ?? 0)));
-}
+/** Contracts whose deposit requirement still holds money back: running, or ended but not yet exited. */
+export const DEPOSIT_HOLDING_STATUSES = ["active", "renewal_in_progress", "expired"] as const;
 
 /**
- * Deposit still needed to back another live contract of the same customer.
- * Deposits are pooled per customer, so money collected on one contract can be
- * what covers another; that part must stay with the customer's remaining contracts.
+ * The deposit an exit may release: the customer's pool, less what their other
+ * contracts still require. It does not matter which contract the money was
+ * first recorded on, so renewals, top-ups and pooled deposits are included.
  */
-export function reservedForContract(c: DepositContractRow): number {
-  const required = Number(c.security_deposit_amount ?? 0);
-  const shortfall = Math.max(0, required - ownDepositRemaining(c));
-  return round2(Math.max(shortfall, Number(c.deposit_pool_applied_amount ?? 0)));
-}
-
-/**
- * The deposit an exit may settle: the customer's pool, less what other live
- * contracts rely on, and never more than this contract itself holds.
- */
-export function exitDepositAvailable(poolAvailable: number, ownRemaining: number, reservedForOthers: number): number {
-  return Math.max(0, round2(Math.min(poolAvailable - reservedForOthers, ownRemaining)));
+export function releasableDeposit(poolAvailable: number, requiredByOthers: number): number {
+  return Math.max(0, round2(poolAvailable - requiredByOthers));
 }

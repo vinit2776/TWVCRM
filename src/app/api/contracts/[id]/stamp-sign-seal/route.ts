@@ -117,7 +117,7 @@ export async function POST(
     );
   }
 
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({ signed_document_id: docRecord.id, stamp_reference: stampRef })
     .eq("id", contractId)

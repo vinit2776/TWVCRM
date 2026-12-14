@@ -1,3 +1,4 @@
+import { caseBillingOf } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -90,7 +91,7 @@ async function loadCase(caseId: string) {
 }
 
 function isPostpaid(c: CaseRow): boolean {
-  return !!c.aggregator_id && c.aggregator?.billing_method === "postpaid";
+  return caseBillingOf(c).postpaid;
 }
 
 /** Today in IST, the business's calendar day. */

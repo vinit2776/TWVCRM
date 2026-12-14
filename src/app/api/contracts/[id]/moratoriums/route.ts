@@ -3,6 +3,8 @@ import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
+import { CONTRACT_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const MAX_MORATORIUMS_PER_CONTRACT = 1;
 
@@ -49,6 +51,8 @@ export async function POST(
 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "You do not have permission to request a billing moratorium");
+  if (denied) return denied;
 
   const admin = createAdminClient();
 

@@ -25,6 +25,8 @@ interface Review {
   timeline: Array<{ action: string; changes: Record<string, { old: unknown; new: unknown }>; at: string; by: string | null }>;
   checks: Array<{ ok: boolean; warn?: boolean; label: string }>;
   self_cleared: boolean;
+  transfer_to_name: string | null;
+  needs_other_admin: boolean;
 }
 
 const MONEY = (v: unknown) => (typeof v === "number" ? formatCurrency(v) : String(v ?? ""));
@@ -106,12 +108,24 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
           <Card>
             <CardHeader className="pb-2"><CardTitle className="text-base">{s.refund_amount > 0 ? "Refund" : "Settlement"}</CardTitle></CardHeader>
             <CardContent className="space-y-1.5 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">Deposit held</span><span>{formatCurrency(s.deposit_amount)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Releasable deposit</span><span>{formatCurrency(s.deposit_amount)}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Inspection charges</span><span>− {formatCurrency(s.charges_total)}</span></div>
               <div className="flex justify-between border-t pt-2 font-medium">
                 <span>{s.owed_amount > 0 ? "Customer owes after the deposit" : "Refund to customer"}</span>
                 <span>{formatCurrency(s.owed_amount > 0 ? s.owed_amount : s.refund_amount)}</span>
               </div>
+              {s.transfer_amount > 0 && (
+                <div className="space-y-1 border-t pt-2">
+                  <div className="flex justify-between gap-3 font-medium"><span>Move to {data.transfer_to_name ?? "another customer"}</span><span>{formatCurrency(s.transfer_amount)}</span></div>
+                  <p className="text-xs text-muted-foreground">
+                    {s.transfer_reason}
+                    {s.transfer_proof_url && <> · <a href={s.transfer_proof_url} target="_blank" rel="noreferrer" className="underline">file</a></>}
+                  </p>
+                </div>
+              )}
+              {s.kept_amount > 0 && (
+                <div className="flex justify-between"><span className="text-muted-foreground">Kept for this customer</span><span>{formatCurrency(s.kept_amount)}</span></div>
+              )}
               {s.refund_amount > 0 && (
                 <div className="space-y-1 pt-2">
                   <div className="flex justify-between"><span className="text-muted-foreground">Pay to</span><span>{s.bank_account_name}</span></div>
@@ -125,9 +139,12 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
 
               {s.status === "pending_approval" && isAdmin && (
                 <div className="flex gap-2 pt-3">
-                  <Button disabled={busy} onClick={() => post("approve", {}, "Approved")}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Approve</Button>
+                  <Button disabled={busy || data.needs_other_admin} onClick={() => post("approve", {}, "Approved")}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Approve</Button>
                   <Button variant="outline" disabled={busy} onClick={() => setReturnOpen(true)}>Return for changes</Button>
                 </div>
+              )}
+              {s.status === "pending_approval" && isAdmin && data.needs_other_admin && (
+                <p className="pt-2 text-xs text-amber-700">You sent this and it moves money to another customer, so another admin has to approve it.</p>
               )}
               {s.status === "pending_approval" && !isAdmin && (
                 <p className="pt-3 text-xs text-muted-foreground">Waiting for the admin to approve. Payment opens after that.</p>

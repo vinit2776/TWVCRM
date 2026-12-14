@@ -1,3 +1,4 @@
+import { asBuyer, BUYER_VIEW_COLUMNS } from "@/lib/aggregator-booking";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
@@ -43,10 +44,11 @@ export async function POST(
   const { data: taskRow } = await adminClient
     .from("booking_gst_tasks")
     .select(`
-      id, handoff_state, tally_delivered_at, booking_id,
+      id, handoff_state, tally_delivered_at, booking_id, amount_with_gst, payer,
       booking:bookings!booking_gst_tasks_booking_id_fkey(
         id, booking_number, total_amount_with_gst,
-        guest_name, guest_email,
+        guest_name, guest_email, ${BUYER_VIEW_COLUMNS},
+        total_amount, gst_amount, booking_addons(total_with_gst),
         lead:leads!bookings_lead_id_fkey(first_name, last_name, company, email, billing_emails)
       )
     `)
@@ -60,6 +62,8 @@ export async function POST(
     handoff_state: string;
     tally_delivered_at: string | null;
     booking_id: string;
+    payer: string;
+    amount_with_gst: number | string | null;
     booking: {
       id: string;
       booking_number: string | null;
@@ -69,6 +73,8 @@ export async function POST(
       lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null } | null;
     } | null;
   };
+  // Send to this task's buyer: on an aggregator booking, the aggregator or the attendee.
+  task.booking = asBuyer(task.booking, task.payer);
 
   if (task.tally_delivered_at) {
     return NextResponse.json({ error: "Invoice already delivered." }, { status: 409 });
@@ -95,9 +101,11 @@ export async function POST(
 
   // Fix #3: Re-validate amount at send time — booking total may have changed
   // since upload, and client-side canSend check is bypassable via direct POST.
-  if (task.booking && Number(upload.invoice_amount).toFixed(2) !== Number(task.booking.total_amount_with_gst).toFixed(2)) {
+  // The task carries its own amount: a supplement is only the extra, not the booking's whole total.
+  const expectedAmount = task.amount_with_gst != null ? Number(task.amount_with_gst) : Number(task.booking?.total_amount_with_gst ?? 0);
+  if (task.booking && Math.round(Number(upload.invoice_amount)) !== Math.round(expectedAmount)) {
     return NextResponse.json(
-      { error: `Invoice amount ₹${upload.invoice_amount} no longer matches booking total ₹${task.booking.total_amount_with_gst}. Re-upload the corrected invoice.` },
+      { error: `Invoice amount ₹${upload.invoice_amount} no longer matches the amount due ₹${expectedAmount}. Re-upload the corrected invoice.` },
       { status: 409 },
     );
   }

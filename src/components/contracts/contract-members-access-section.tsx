@@ -35,6 +35,9 @@ import {
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
+import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
@@ -63,6 +66,13 @@ interface Props {
   contractId: string;
   seats: number;
   contractStatus: string;
+  /**
+   * Show the Add Member button. The People & Access panel is now the one place
+   * people are added, because adding here provisions door access and texts a
+   * PIN straight away, before IT has issued anything. Defaults to true so any
+   * other caller keeps today's behaviour.
+   */
+  allowAdd?: boolean;
 }
 
 // ── Wizard types ───────────────────────────────────────────────────────────────
@@ -83,6 +93,8 @@ interface WizardEntry {
   device_label: string;
   device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  supports_pin?: boolean;
   entity_name: string | null;
   phone: string | null;
   first_access_at: string | null;
@@ -107,6 +119,9 @@ interface PersonGroup {
   allEntries: WizardEntry[];
   // true if ANY entry-point device on this group supports biometric
   supports_biometric: boolean;
+  // cards are issued here / the door has a keypad (default true)
+  supports_card: boolean;
+  supports_pin: boolean;
 }
 
 // ── Wizard helpers ─────────────────────────────────────────────────────────────
@@ -134,7 +149,8 @@ function currentStep(group: PersonGroup, cardSkipped: boolean): number {
     !group.supports_biometric ||
     !!group.biometric_enrolled_at ||
     ["biometric_enrolled", "fully_enrolled", "card_enrolled"].includes(group.bestStatus);
-  const cardDone = !!group.nfc_card_number;
+  // Cards switched off for this door: there is no card step to wait for.
+  const cardDone = !!group.nfc_card_number || !group.supports_card;
   const accessDone = !!group.first_access_at;
 
   if (!biometricDone) return 2;
@@ -175,6 +191,8 @@ function buildWizardGroup(entityId: string, entryList: WizardEntry[]): PersonGro
     primaryEntry: primary,
     allEntries: entryList,
     supports_biometric: supportsBio,
+    supports_card: primary.supports_card ?? true,
+    supports_pin: primary.supports_pin ?? true,
   };
 }
 
@@ -193,9 +211,23 @@ const STEPS_NFC_ONLY = [
   { short: "Active" },
 ];
 
+// Fingerprint reader, cards switched off: no card step.
+const STEPS_FINGERPRINT_ONLY = [
+  { short: "Created" },
+  { short: "Fingerprint" },
+  { short: "Active" },
+];
+
 // For NFC-only, remap the 4-step numbering to 3 steps.
 // step 1 = Created, step 3 = NFC Card (shown as 2), step 4 = Active (shown as 3), step 5 = done
-function toDisplayStep(step: number, supportsBiometric: boolean): number {
+function toDisplayStep(step: number, supportsBiometric: boolean, fingerprintOnly = false): number {
+  if (fingerprintOnly) {
+    // step 1→1, 2→2, 3 or 4→3 (Active), 5→4 (all done)
+    if (step <= 1) return 1;
+    if (step === 2) return 2;
+    if (step <= 4) return 3;
+    return 4;
+  }
   if (supportsBiometric) return step;
   // step 1→1, step 3→2, step 4→3, step 5→4 (all done)
   if (step <= 1) return 1;
@@ -204,9 +236,9 @@ function toDisplayStep(step: number, supportsBiometric: boolean): number {
   return 4; // done
 }
 
-function StepBar({ active, skipped, supportsBiometric }: { active: number; skipped: boolean; supportsBiometric: boolean }) {
-  const steps = supportsBiometric ? STEPS_BIOMETRIC : STEPS_NFC_ONLY;
-  const displayActive = toDisplayStep(active, supportsBiometric);
+function StepBar({ active, skipped, supportsBiometric, fingerprintOnly = false }: { active: number; skipped: boolean; supportsBiometric: boolean; fingerprintOnly?: boolean }) {
+  const steps = fingerprintOnly ? STEPS_FINGERPRINT_ONLY : supportsBiometric ? STEPS_BIOMETRIC : STEPS_NFC_ONLY;
+  const displayActive = toDisplayStep(active, supportsBiometric, fingerprintOnly);
   return (
     <div className="flex items-center gap-0 mt-3">
       {steps.map((step, i) => {
@@ -214,7 +246,7 @@ function StepBar({ active, skipped, supportsBiometric }: { active: number; skipp
         const done = stepNum < displayActive || displayActive > steps.length;
         const current = stepNum === displayActive && displayActive <= steps.length;
         // Card step is the last step before Active
-        const isCardStep = stepNum === steps.length - 1;
+        const isCardStep = !fingerprintOnly && stepNum === steps.length - 1;
         const skippedStep = isCardStep && skipped && !done;
 
         return (
@@ -290,7 +322,6 @@ function StepPanel({
   const device = group.primaryEntry.device_label;
 
   async function sendPin() {
-    if (!group.phone) { toast.error("No phone number on record"); return; }
     setPinLoading(true);
     try {
       const res = await fetch("/api/cosec/send-enrollment-pin", {
@@ -299,7 +330,7 @@ function StepPanel({
         body: JSON.stringify({ member_id: group.entity_id }),
       });
       const json = await res.json();
-      if (res.ok) toast.success(`Enrollment PIN sent to ${group.phone}`);
+      if (res.ok) toast.success(`Enrollment PIN emailed to ${json.email ?? displayName}`);
       else toast.error(json.error ?? "Failed to send PIN");
     } finally {
       setPinLoading(false);
@@ -337,6 +368,18 @@ function StepPanel({
     }
   }
 
+  // A door with no keypad or display: nothing can be typed to begin, so head office starts it.
+  if (step === 2 && !group.supports_pin) {
+    return (
+      <RemoteFingerprintPanel
+        accessUserId={group.primaryEntry.id}
+        personName={displayName}
+        deviceLabel={device}
+        onDone={onRefresh}
+      />
+    );
+  }
+
   if (step === 2) {
     return (
       <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 p-3.5 space-y-2.5">
@@ -363,12 +406,10 @@ function StepPanel({
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {group.phone && (
             <Button size="sm" variant="outline" disabled={pinLoading} onClick={sendPin} className="h-7 text-xs gap-1.5">
               {pinLoading ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-              Resend PIN via SMS
+              Email PIN again
             </Button>
-          )}
           <span className="text-xs text-muted-foreground">
             The system will auto-detect when enrollment is complete.
           </span>
@@ -467,7 +508,7 @@ function MemberLifecycle({
 
   return (
     <div className="mt-3 border-t pt-3">
-      <StepBar active={step} skipped={cardSkipped && !group.nfc_card_number} supportsBiometric={group.supports_biometric} />
+      <StepBar active={step} skipped={cardSkipped && !group.nfc_card_number} supportsBiometric={group.supports_biometric} fingerprintOnly={group.supports_biometric && !group.supports_card} />
 
       {!allDone && (
         <StepPanel
@@ -521,6 +562,7 @@ function MemberLifecycle({
 // ── Member status badge ────────────────────────────────────────────────────────
 
 const STATUS_BADGE: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+  not_issued:         { label: "Door access not issued", variant: "outline" },
   pending:            { label: "Pending",           variant: "secondary" },
   provisioned:        { label: "Awaiting Enroll",   variant: "outline" },
   biometric_enrolled: { label: "Biometric Active",  variant: "default" },
@@ -531,7 +573,7 @@ const STATUS_BADGE: Record<string, { label: string; variant: "default" | "second
 };
 
 function overallStatus(access: DeviceAccess[]): string {
-  if (access.length === 0) return "pending";
+  if (access.length === 0) return "not_issued";
   const statuses = access.map(a => a.enrollment_status);
   if (statuses.some(s => s === "fully_enrolled")) return "fully_enrolled";
   if (statuses.some(s => s === "biometric_enrolled")) return "biometric_enrolled";
@@ -543,7 +585,7 @@ function overallStatus(access: DeviceAccess[]): string {
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-export function ContractMembersAccessSection({ contractId, seats, contractStatus }: Props) {
+export function ContractMembersAccessSection({ contractId, seats, contractStatus, allowAdd = true }: Props) {
   const [members, setMembers] = useState<Member[]>([]);
   const [wizardGroupMap, setWizardGroupMap] = useState<Map<string, PersonGroup>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -551,6 +593,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
   const [saving, setSaving] = useState(false);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractAccess(user?.role);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -585,7 +629,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   useEffect(() => { load(); }, [load]);
 
   async function handleAdd() {
-    if (!form.name || !form.phone) { toast.error("Name and phone are required"); return; }
+    if (!form.name || !form.phone || !form.email.trim()) { toast.error("Name, phone and email are required"); return; }
     setSaving(true);
     try {
       const res = await fetch(`/api/contracts/${contractId}/members`, {
@@ -595,7 +639,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
       });
       const json = await res.json();
       if (!res.ok) { toast.error(json.error ?? "Failed to add member"); return; }
-      toast.success(`${form.name} added${contractStatus === "active" ? " — enrollment PIN sent via SMS" : ""}`);
+      toast.success(`${form.name} added${contractStatus === "active" ? " — door PIN is being emailed" : ""}`);
       setDialogOpen(false);
       setForm({ name: "", phone: "", email: "" });
       await load();
@@ -613,7 +657,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
         body: JSON.stringify({ member_id: member.id }),
       });
       const json = await res.json();
-      if (res.ok) toast.success(`Enrollment PIN resent to ${member.phone}`);
+      if (res.ok) toast.success(`Enrollment PIN emailed to ${json.email ?? member.name}`);
       else toast.error(json.error ?? "Failed to send PIN");
     } finally {
       setActionLoading(a => ({ ...a, [`pin_${member.id}`]: false }));
@@ -630,7 +674,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success(`Access PIN sent to ${member.phone} via SMS`);
+        if (json.email_sent) toast.success(`Access PIN emailed to ${member.email ?? member.name}`);
+        else toast.warning(json.email_problem ?? "PIN issued but not emailed");
         await load();
       } else {
         toast.error(json.error ?? "Failed to issue PIN");
@@ -650,7 +695,11 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access_user_id: firstAccess.device_id }),
       });
-      if (res.ok) { toast.success("Access blocked"); await load(); }
+      if (res.ok) {
+        const result = await res.json();
+        if (result.queued) toast.warning(result.message); else toast.success("Access blocked");
+        await load();
+      }
       else toast.error("Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [`block_${member.id}`]: false }));
@@ -674,7 +723,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   }
 
   const activeCount = members.length;
-  const canAdd = contractStatus === "active" || contractStatus === "draft";
+  const canAdd = mayManage && allowAdd && (contractStatus === "active" || contractStatus === "draft");
 
   // Step legend — shown once at top when there are members with access
   const hasWizardData = wizardGroupMap.size > 0;
@@ -762,6 +811,9 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-sm">{member.name}</span>
                       <Badge variant={badge.variant} className="text-xs">{badge.label}</Badge>
+                      {status === "not_issued" && (
+                        <span className="text-xs text-amber-700">Issue it from People &amp; Access above</span>
+                      )}
                       {wizardGroup && currentStep(wizardGroup, false) === 5 && (
                         <Badge variant="outline" className="text-[10px] border-green-400 text-green-700 bg-green-50 gap-1">
                           <CheckCircle2 size={10} />
@@ -819,7 +871,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                   {/* Actions */}
                   <div className="flex items-center gap-1 shrink-0">
                     {/* Resend enrollment PIN — biometric devices only, during enrollment phase */}
-                    {status === "provisioned" && wizardGroup?.supports_biometric !== false && (
+                    {status === "provisioned" && wizardGroup?.supports_biometric !== false && wizardGroup?.supports_pin !== false && (
                       <Button
                         size="sm" variant="outline" className="text-xs h-7"
                         onClick={() => handleSendPin(member)}
@@ -833,12 +885,12 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                       </Button>
                     )}
                     {/* Issue access PIN — available for any provisioned/enrolled status */}
-                    {wizardGroup && !isBlocked && !["pending", "deleted"].includes(status) && (
+                    {wizardGroup && wizardGroup.supports_pin !== false && !isBlocked && !["pending", "not_issued", "deleted"].includes(status) && (
                       <Button
                         size="sm" variant="outline" className="text-xs h-7 gap-1"
                         onClick={() => handleIssuePin(member, wizardGroup)}
                         disabled={isPinLoading}
-                        title="Issue a fallback access PIN — sent directly to member via SMS"
+                        title="Issue a fallback access PIN — emailed to the member"
                       >
                         {isPinLoading
                           ? <Loader2 size={13} className="animate-spin" />
@@ -847,7 +899,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                         Issue PIN
                       </Button>
                     )}
-                    {!isBlocked && status !== "provisioned" && status !== "pending" && (
+                    {!isBlocked && status !== "provisioned" && status !== "pending" && status !== "not_issued" && (
                       <Button
                         size="sm" variant="ghost" className="text-xs h-7 text-red-600 hover:text-red-700"
                         onClick={() => handleBlock(member)}
@@ -901,10 +953,10 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                 placeholder="9876543210"
                 type="tel"
               />
-              <p className="text-xs text-muted-foreground">Enrollment PIN will be sent to this number via SMS</p>
+              <p className="text-xs text-muted-foreground">Needed for the door PIN and the WiFi voucher</p>
             </div>
             <div className="space-y-1.5">
-              <Label>Email <span className="text-muted-foreground text-xs">(optional)</span></Label>
+              <Label>Email <span className="text-red-600 text-xs">*</span></Label>
               <Input
                 value={form.email}
                 onChange={e => setForm(f => ({ ...f, email: e.target.value }))}

@@ -17,6 +17,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, setUserActive, deleteUserFromDevice, employeeCosecId } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { provisionFlags } from "@/lib/device-capabilities";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest) {
   // Load device
   const { data: dev } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, label, is_enabled")
+    .select("*") // supports_card / supports_pin may not exist until their migration is applied
     .eq("id", device_id)
     .single();
   if (!dev || !dev.is_enabled) return NextResponse.json({ error: "Device not found or disabled" }, { status: 404 });
@@ -108,7 +109,7 @@ export async function POST(request: NextRequest) {
         userActive: true,
         validUntil: validUntil ?? undefined,
         userGroup: profile.cosec_user_group,
-        byPassFinger: true, // card-only until biometric enrolled
+        byPassFinger: provisionFlags(dev).byPassFinger, // card or PIN until the fingerprint is enrolled; not on a fingerprint-only door
         ...(emp.nfc_card_number ? { card1: emp.nfc_card_number } : {}),
       });
 

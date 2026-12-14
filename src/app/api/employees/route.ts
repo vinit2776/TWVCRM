@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { uuidToRefId } from "@/lib/cosec";
+import { createEmployeeRecord } from "@/lib/employee-record";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -12,6 +12,8 @@ const createSchema = z.object({
   department:  z.string().nullable().optional(),
   designation: z.string().nullable().optional(),
   location_id: z.string().uuid().nullable().optional(),
+  // Optional: create the staff record already linked to this CRM user.
+  crm_user_id: z.string().uuid().nullable().optional(),
 });
 
 export async function GET() {
@@ -48,17 +50,9 @@ export async function POST(request: NextRequest) {
   const parsed = createSchema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
 
-  const { data: emp, error } = await admin
-    .from("employees")
-    .insert(parsed.data)
-    .select()
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  // Deterministic cosec_ref_id in the 50001–89999 range (matches sequence intent)
-  const cosecRefId = uuidToRefId(emp.id, 50001, 89999);
-  await admin.from("employees").update({ cosec_ref_id: cosecRefId }).eq("id", emp.id);
+  const created = await createEmployeeRecord(admin, parsed.data);
+  if (!created.ok) return NextResponse.json({ error: created.error }, { status: created.status });
+  const emp = created.employee;
 
   logAudit(admin, {
     entityType: "employee",
@@ -68,5 +62,5 @@ export async function POST(request: NextRequest) {
     changes: { created: { old: null, new: emp.full_name } },
   });
 
-  return NextResponse.json({ ...emp, cosec_ref_id: cosecRefId }, { status: 201 });
+  return NextResponse.json(emp, { status: 201 });
 }

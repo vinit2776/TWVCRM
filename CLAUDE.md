@@ -184,15 +184,26 @@ Defined in `vercel.json`. All cron endpoints are under `src/app/api/cron/`. Time
 |----------|----------|---------|
 | 28–31st 21:00 IST | `/api/billing/auto-generate` | Monthly invoice generation |
 | Daily 18:30 IST | `/api/cron/contract-expiry` | Contract expiry alerts |
-| Daily 20:30 IST | `/api/digest` | Email digest |
+| Daily 06:00 IST | `/api/cron/auto-renew` | Auto-renewal (see `docs/auto-renewal.md`). For contracts with `contracts.auto_renew` on, emails admin and accounts a digest of who needs a person, what is due now and what is coming up; sends nothing when no contract is opted in. Two further stages each have their own switch and act only when `live`: `app_settings.auto_renew_notice_mode` (prepares customer notice drafts and emails the ones a person approved, on their day) and `auto_renew_roll_mode` (creates the next term once the rate notice has gone out). Both default `dry_run`, so by default it contacts no customer and creates nothing. Activating the next term is a person's click (part 4b-2 will automate it). `auto_renew_cron_mode` is `off` / `dry_run` (`live` reads as `dry_run`) |
+| Daily 20:30 IST | `/api/digest` | Email digest to admins. Needs the `CRON_SECRET` header (401 otherwise); a signed-in admin may open `?preview=1` in a browser, which never sends |
+| Mon 09:30 IST | `/api/cron/consumption-reminder` | Emails each person assigned to a centre (`user_locations`) that has logged no consumption for 14 days, listing those centres with a link to `/procurement/consumption`; sends nothing when every centre has logged. Item history on vendor bills reads these logs. Staff only, never messages a customer. Mode `app_settings.consumption_reminder_mode`: `off` / `dry_run` (default, also when the row is missing: reports who would be emailed, sends nothing) / `live`; `?dry=1` forces a preview. Rules: `src/lib/consumption-reminder.ts` |
 | Mon 09:30 IST | `/api/cron/vendor-email-digest` | Vendor email nag digest |
 | Daily 09:00 IST | `/api/cron/query-digest` | The only place queries send email — one digest per person (new/replies/overdue/silent); in-app alerts stay real-time |
 | Daily 09:30 IST | `/api/cron/vo-renewal` | Chases Virtual Office renewals a person has already started (Start renewal) on the same payment link: reminders at 21/14/7 days, final notice at the end date, grace, lapse + discontinuation drafts; rolls confirmed postpaid-partner cases into their next term; emails an internal digest. Never opens a renewal, never contacts a customer who wasn't sent the first notice, and only looks at cases switched on one by one (`cases.renewal_notices_enabled`). Mode is `app_settings.vo_renewal_cron_mode` (`off` / `dry_run` default / `live`); the URL can only make a run more cautious, never live |
 | Daily 10:30 IST | `/api/cron/enquiry-reconcile` | Auto-resolve enquiries: contract active → Converted, lead lost → Not interested, 21 quiet days → No response (only enquiries received after `app_settings.enquiry_auto_resolve_effective_from`) |
 | Daily 06:30 IST | `/api/cron/gmail-watch-renew` | Renew Gmail watch (no-ops until Gmail is configured) |
+| Daily 10:45 IST | `/api/cron/task-spend-reminders` | Nudges the people a task spend is waiting on, past its quiet period: approval 1 day (admins at 2), past payment to confirm 1, rejected 1, PO to issue 1, bill to add 3 days after the task is resolved, bill to approve 1, bill to pay 1 after its batch date, staff claim to repay 2. Once per stage (dedupe = the notifications row, type `task_spend_reminder`); nothing older than 30 days or before `app_settings.task_spend_reminder_effective_from`. Staff only, in-app + push, never messages a customer or vendor. Mode `task_spend_reminder_mode`: `off` / `dry_run` (default, also when missing: reports, sends nothing) / `live`; `?dry=1` forces a preview. Rules: `src/lib/task-spend-reminders.ts`; the same rules fill the "Stuck right now" list on Facility → Task Spend |
 | Daily 10:00 IST | `/api/cron/rent-gap-alert` | In-app + push alert to admin/manager/accounts/sales_rep for each new rent gap that can be raised from Billing → Unbilled → Rent gap (staff only, once per contract-month) |
+| Every 10 min | `/api/cron/enquiry-escalation` | An enquiry nobody has called, replied to or noted climbs a ladder on working time (Mon–Sat 9am–7pm IST): at 45 min the person who took it (every sales person when unclaimed), at 90 the other sales people, at 3 h the managers (who also get an email). Only the highest rung reached is sent, once (dedupe = the notifications row, type `enquiry_escalation`). Only enquiries received after `app_settings.enquiry_escalation_effective_from` are chased. Staff only, never messages a customer. Mode `enquiry_escalation_mode` is `off` / `dry_run` (default: reports, sends nothing) / `live`; `?dry=1` forces a preview |
+| Daily 08:00 IST | `/api/cron/space-match` | Flags enquiries waiting for space (`parked_enquiries`) that now fit free seats: same centre, a type that fits, enough seats free from their start date for at least a month (`src/lib/space-match.ts`); tells the person who parked it and the lead's owner (in-app + push) once per match; a flagged one that no longer fits goes back to waiting. Also runs at the end of `contract-expiry`. A person still takes it out of Waiting. Staff only, never messages a customer. Mode `space_match_mode`: `off` / `dry_run` (default) / `live`; `?dry=1` forces a preview |
+| Daily 09:15 IST | `/api/cron/space-review` | Upkeep of Waiting for space (staff only, never messages a customer): the day a person's look-again date comes, a task "Look again: <name>" goes to the lead's owner (or whoever parked it), once; an enquiry that has waited `app_settings.space_review_days` (60) with no look since gets one in-app + push reminder per owner ("still waiting, or close as no response?"), answered on the Waiting for space list. Mode `space_review_mode`: `off` / `dry_run` (default) / `live`; `?dry=1` forces a preview |
+| Every 15 min | `/api/cron/wa-reply-alert` | A customer has waited past the amber (1h) / red (3h) threshold (`src/lib/whatsapp-replies.ts`) on a WhatsApp enquiry someone took on: in-app + push to whoever took it, and red also to admin/manager; once per wait per level (dedupe = the notifications row). Staff only, never messages a customer; `?dry=1` writes nothing |
+| Daily 10:15 IST | `/api/cron/voucher-expiry-alert` | A UniFi voucher is capped at one year (`src/lib/voucher-validity.ts`), so on a longer contract it stops before the contract does. In-app + push alert to admin/manager/sales_rep 30 days ahead and again in the last week, per contract; staff then click **Replace** on the contract's Vouchers card (re-issues on the controller). Staff only — revokes, issues and emails nothing |
 | Hourly at :07 | `/api/cron/energy-ledger-capture` | Extend each OneGrid-enabled location's energy ledger (`location_energy_readings`) from its last stored row; feeds the Usage baseline |
+| Hourly at :14 | `/api/cron/energy-alerts` | Judges each enabled energy alert rule's new 15-minute slots against the usual for that slot (median of the last 30 same-kind days, from `location_energy_readings`) and records/emails staff when a deviation lasts. Episodes, not slots, are notified: one email on open, then only on a worsening step or a 2h/6h/24h reminder, with a daily cap per rule. Runs just after the :07 ledger capture. Emails only when `app_settings.energy_alerts_cron_mode` is `live` AND the rule is Live; default `dry_run` records decisions as `test` and contacts nobody. Staff only; `?dry=1` writes nothing. See `docs/energy-alerts.md` |
 | Hourly at :17 | `/api/cron/wifi-ledger-capture` | Copy each UniFi center's Wi-Fi usage (per device and site total) into `wifi_client_hourly` / `wifi_site_hourly` (console keeps ~7 days) and `wifi_client_daily` / `wifi_site_daily` (~90 days) before it ages out; read-only against UniFi, sends nothing |
+| Hourly at :32 | `/api/cron/wifi-investigation-capture` | Copy each UniFi center's Wi-Fi sessions (MAC, private IP, start, end), device-to-person assignments and public IP into `wifi_session_log`, `wifi_device_assignments`, `center_public_ip_history` (migration 00744) before the console ages them out. Does nothing until `app_settings.wifi_investigation_enabled` is `true`. Read-only against UniFi; sends nothing. Has a shared time budget, so a first-run back-fill is caught up over several runs |
+| Daily 03:30 IST | `/api/cron/wifi-investigation-purge` | Delete Wi-Fi session, closed device-assignment and public-IP records older than 12 months (`wifi_session_log`, `wifi_device_assignments`, `center_public_ip_history`; migration 00744). Never touches `wifi_investigation_log`. Runs whether or not capture is on; sends nothing. See `docs/plans/wifi-device-history-and-lookup.md` |
 | Daily 03:00 IST | `/api/cron/customer-value` | Recompute every customer's monthly Value figures and today's score into `customer_value_monthly` / `customer_value_scores` (writes only those two tables; sends nothing) |
 | Daily 03:15 IST | `/api/cron/customer-value-margin` | Shadow margin after variable costs per customer-month into `customer_value_margin`, from the stored monthly figures and the cost rates in force; shown beside the score, never changes it (writes only that table; sends nothing) |
 
@@ -210,19 +221,46 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 | Record payments (vendor bills) | `accounts`, `admin`; `office_admin` **cash/petty cash only** — **only from Finance > Acc Payables**, and only on an approved bill |
 | Record payments (customer: invoices, deposits, top-ups, ad-hoc) | `admin`, `accounts` only — `PAYMENT_RECORDING_ROLES` in `src/lib/constants.ts`. Everyone else uses **Report paid**, which routes to accounts to verify against the bank. `office_admin` keeps its existing carve-out for settling a pending deposit top-up. Front-desk **booking** payments are separate and unaffected. |
 | Record petty cash (submit an entry) | **Any authenticated user** — no role gate; entries start at `pending_manager` |
-| Approve petty cash | `admin`, `manager`; entries **≥ ₹5,000** need a second approval from `admin`/`accounts` |
+| Approve petty cash | **Expenses:** `admin`/`manager` decide first; entries **≥ ₹5,000** (`app_settings.petty_cash_second_approval_amount`) then need `admin`/`accounts`, unless an `admin` decided at stage 1 (covers both). **Fund requests:** `admin` only approves; the approved request then appears in **Finance > Acc Payables → Vendor Payments → "Petty cash fund requests"**, where `accounts`/`admin` pay it, enter the (required) payment reference and confirm — that credits the person's book and shows the reference on their request. **Nobody decides their own** expense or request (403). Rules: `src/lib/petty-cash-approval.ts` |
 | Manage contracts | `admin`, `manager`, `sales_rep` |
+| Contract add-ons (add, change) and billing moratorium **requests** | `admin`, `manager`, `sales_rep` (approving a moratorium stays `admin`/`manager`) |
+| Contract contacts, KYC document upload, assigning a space | `admin`, `manager`, `sales_rep`, `accounts` |
+| People, members, seat occupants and WiFi vouchers on a contract (issue, replace, link, email) | `admin`, `manager`, `sales_rep`, `floor_manager`, `office_admin`, `coordinator`, `it_manager`, `it_technician`. Lists: `src/lib/contract-proposal-roles.ts` |
 | Terminate an **active** contract | `admin`, `manager` |
 | **Withdraw** a never-activated contract (draft/sent/viewed/accepted → stored as `terminated`) | `admin`, `manager`, `sales_rep` — not renewal drafts (use Cancel Renewal) |
 | Facility tickets | `fms`, `admin` |
+| Record a vendor service report (unlocks that cycle's invoice) | `admin`, `manager`, `office_admin`, `floor_manager` |
+| See AMC contract amounts | everyone except `floor_manager`, who uploads from the AMC list |
+| Spend on a task / work order | **Raise:** anyone working on or who reported the ticket (any role). It is a material request (`purchase_requests.facility_issue_id`). **Approve:** `manager`/`admin` under the usual MR limit and budget rules, choosing PO or no PO; **nobody approves their own** (403). A no-PO spend is paid by one of: a vendor bill, a petty cash expense (own book, normal petty cash approval, total capped at the approved amount), or a staff claim repaid by accounts. Closing the ticket never waits for it. See `docs/plans/task-spend.md` |
 | `coordinator` scope | Sales + Operations + Procurement (create/edit **own** MRs, view everything, **no approvals**) + day-to-day Facility. **No** Finance, Payroll, Attendance or Admin — sidebar hides them, `isCoordinatorBlockedPath` (`src/lib/restricted-roles.ts`) redirects typed URLs, API role lists refuse writes |
+| Raise an AMC breakdown, upload the vendor's breakdown report | `admin`, `manager`, `office_admin`, `floor_manager` |
+| Confirm whether the AMC covers a breakdown | `admin`, `manager`, `office_admin` (office_admin only while "not sure"; admin/manager may change an earlier answer) |
+| Raise the vendor's repair bill for an AMC breakdown the contract does not cover | `admin`, `manager`, `office_admin`. A standalone bill linked by `vendor_bills.amc_event_id`: no service report, outside the cycle cap and per-cycle ceiling |
 | Void billing statements | `admin` only |
+| Withdraw an unverified payment report (Report paid) | the reporter, `admin`, `accounts` — only while it is still unverified; `POST /api/queries/payment-reports/[id]/withdraw`; never for booking reports |
 | Reverse a customer payment recorded in error | `admin` only — `POST /api/billing-statements/[id]/payment/[paymentId]/reverse` (reason ≥10 chars; refused for gateway/Tally-receipted/TDS-filed/deposit-adjustment payments, accounted or period-locked statements, and proposal/invoice/VO-case statements) |
+
+### Petty cash balances (ledger)
+
+A book's `current_balance` is the sum of its `petty_cash_ledger` rows (migration `00740`). **Never write `petty_cash_books.current_balance` from app code.** Approving/rejecting an expense, issuing cash and paying a vendor bill in cash go through the RPCs `pc_approve_entry`, `pc_reject_entry`, `pc_issue_request`, `pc_debit_book` (service role; row-locked, with an expected-status check so two people can't act on the same stage). A trigger writes an immutable ledger row for every balance change, labelled by the RPC (or "adjustment" if something bypassed them). The statement is on My Book / All Books and shows a balance check.
 
 ### Procurement → Payment Flow (strict separation)
 
 1. **Procurement** (`/procurement/bills/[id]`): Create bills, attach invoices. `admin` approves/rejects — `manager` cannot (`canApproveOrReject` in `src/app/api/procurement/bills/[id]/route.ts` is `role === "admin"`). **No payment recording here.**
 2. **Finance > Acc Payables** (`/accounting/vendor-payments/[id]`): `accounts`/`admin`/`office_admin` record payments on approved bills only. Uses `VendorEmailBanner` (`src/components/finance-intelligence/vendor-email-banner.tsx`) to prompt for missing vendor emails.
+
+### Vendor bill deductions (credit notes, discounts, damage recovery)
+
+A **deduction** permanently lowers what we owe a vendor on a bill (defective material, damage to our property, an agreed discount). It is **not** `approved_amount`, which is a payment *hold* (pending delivery, QC hold) and leaves the debt unchanged. Tables `vendor_bill_deductions` + `vendor_bill_deduction_files` (migration `00757`, writes via service role only). Rules and helpers: `src/lib/procurement/bill-deductions.ts` (pure, tested), `bill-deductions-server.ts` (add + approval reset).
+
+- **Who:** the uploader or an approver can **claim** one, with a reason and proof (credit note, photos, estimate), from the new-bill form or the bill page. Only an **admin** decides each claim (accept / accept for less with a note / reject with a note), and only while the bill is `pending`.
+- **Approval:** a bill can't be approved while any claim is undecided (`DEDUCTIONS_UNDECIDED`). Approving snapshots the accepted totals into `vendor_bills.deduction_amount` / `deduction_gst` (`00759`); decisions are then locked. A new claim on an approved bill (allowed until the first payment) resets it to `pending` after a confirmation; accepted claims stay accepted.
+- **Net payable** = approved base (or `total_amount`) + `gst_amount` − `deduction_amount` − `deduction_gst`. `total_amount` is the amount **before GST**. Use `billPayableCeiling()` (TS) / `vendor_bill_payable_ceiling()` (SQL) — never the inline `approved_amount + gst_amount`. It is applied in record payment, batch payment, payment reversal and PO-advance apply, and shown on the bill page, Acc Payables, Payables and the batch-pay dialog.
+- **Credit note awaited:** an accepted deduction without the vendor's credit note file shows a flag; it never blocks approval or payment. The file can be attached in any state.
+- **Not netted (still pre-deduction approximations):** the daily digest, procurement dashboard, vendor insights, cash-aging, bills export and the procurement home page. A credit note that arrives *after* payment is recorded only; settling it is a manual refund/advance.
+- TDS: the payment dialog pre-fills the base net of accepted deductions when any exist; Accounts can change it.
+
+`vendor_bills`, `vendor_bill_payments` and `vendor_bill_tds` are **server-write only** (migration `00789`): signed-in users can read them, not write them. A new write goes through an API route that checks the role and then uses `createAdminClient()`. `src/lib/__tests__/vendor-bill-server-writes.test.ts` enforces this.
 
 ### Price tolerance (goods POs)
 
@@ -241,6 +279,14 @@ Lets the final vendor invoice drift from the PO value without a hard block (migr
 - GST tax rates are locked to each contract's `tax_percentage` — never recalculate dynamically.
 - `BillingLifecycleStatus` component (`src/components/billing/billing-lifecycle-status.tsx`) renders the 6-step progress indicator on list views.
 
+### Post-checkout extras (walk-in / guest bookings)
+
+An extra found after checkout (overtime, damage, missed F&B) is added as a booking add-on (`added_after_checkout`; contract holders keep the monthly-invoice route). It reopens a **paid** booking with money collected to `pending` for the difference (compare-and-set; waived/complimentary/prepaid bookings keep their status), the old spent payment link is cleared, and the PI statement follows. A booking can have several `booking_gst_tasks` (`kind` main/supplement, `sequence`, own `amount_with_gst`): an unissued task is refreshed to include the extra and **held** (shown as in-flight) until the booking is paid; once accounts issued the invoice, a supplement task is created for the difference. Add-ons are claimed (`gst_task_id`) when an invoice is uploaded; a claimed extra can't be removed. Rules: `src/lib/booking-extras.ts`, `booking-gst-task.ts`. Removing a paid extra leaves the money in place and returns an `overpaid` warning (refund is manual).
+
+### Extras on booking aggregator bookings
+
+The aggregator is billed the room only; the attendee pays extras. Checking out with extras unpaid needs a reason (`unpaid_extras: { reason, note }`, else 409) on single checkout; bulk checkout and Close out refuse. What was left unpaid, and any waive off, is in `booking_extra_dues` (`00816`, server-write only). **Admin and manager waive off**; others only ask. An unpaid booking stays under **Payment pending** on the bookings list until paid or waived off. Money waived off is never invoiced. Rules: `src/lib/aggregator-booking.ts`.
+
 ### Usage Invoices (contract/month grouped)
 
 Usage is never auto-generated — only rent is. Engine: `src/lib/usage-billing.ts`; API under `/api/usage-billing/` (`unbilled`, `prepare`, `send`, `cancel`; admin/manager/accounts).
@@ -250,6 +296,10 @@ Usage is never auto-generated — only rent is. Engine: `src/lib/usage-billing.t
 - Held and within-quota charges never bill; charges older than `USAGE_CHARGE_REVIEW_REQUIRED_AFTER_DAYS` need "Bill anyway" (`reviewed_at`) first. Ended contracts still bill.
 - `prepare` → `create_usage_invoice` RPC (`00564`) locks and links charges to a draft in one transaction and refuses if anything changed (`USAGE_INVOICE_STALE`). Preview with the existing `preview-send` / `proforma-pdf?preview=1` routes. `send` finalizes and dispatches by `contracts.billing_mode`; if it fails before anything irreversible (payment link, GST number, sent), the draft is discarded and charges return to the list. `cancel` discards and releases.
 - Discard and void must release all three charge tables, including `facility_usage_records.billing_statement_id`.
+
+### Ad-hoc invoices on a live contract
+
+A live contract (`active`, or `renewal_in_progress` before its end date — `isContractOperational`) captures all of the customer's financial activity, so `POST /api/invoices` ties a lead's ad-hoc invoice to it at creation (`src/lib/adhoc-contract-attach.ts`): one live contract attaches by itself, several make the form require a pick (`contract_id`, server returns 400 otherwise), none leaves it on the ad-hoc page only. Case-raised invoices have no lead and are untouched. The automatic purpose is always `other` (visibility only) — only a hand-set `prorata_first_invoice` can open the activation gate. The contract card's dropdown can re-tag an invoice as **Security deposit** (for deposits that slipped through before the creation gate): it asks first, only a paid invoice with no GST can be credited to the customer's deposit pool (taxed/unpaid ones show a warning and are refused), and switching away takes the credit back out. Invoices raised before this rule: `node scripts/backfill-adhoc-contract-attach.mjs` (lists by default, `--apply` writes; skips customers with several live contracts).
 
 ### Proposal → Contract Flow (strictly enforced)
 
@@ -262,6 +312,7 @@ Usage is never auto-generated — only rent is. Engine: `src/lib/usage-billing.t
 - `POST /api/proposals/[id]/send-invoice` always creates a **fresh** link — never reuses `proposal.razorpay_payment_link_url`
 - Deposit paid → webhook auto-accepts proposal (`status → accepted`)
 - Pro-rata paid → `payment_status → paid`
+- The pro-rata invoice goes out **in parallel** with the deposit: it needs the deposit to have been *requested* (single request sent, or at least one live part), not received. Receipt is still required for contract activation.
 
 **Contract activation gate (hard — do not bypass):**
 1. `proposal_id` is set
@@ -269,6 +320,29 @@ Usage is never auto-generated — only rent is. Engine: `src/lib/usage-billing.t
 3. If `security_deposit_months > 0`: `deposit_payment_status = 'paid'`
 - **Renewal exception**: contracts with `deposit_carried_from` bypass the gate
 - Admin bypass: include `payment_override_reason` in PATCH body (logged to audit)
+- **Part-paid deposit (>50%)**: when the deposit is being collected in parts and **more than 50% of the adjusted required amount has actually been received** (`src/lib/deposit-activation.ts`), the deposit leg of the gate is satisfied with a warning: the PATCH must carry `acknowledge_partial_deposit: true` (else 409 `PARTIAL_DEPOSIT_ACK_REQUIRED`), the contract claims the proposal's deposit and snapshots it as `pending` with a note, and when the last part is paid `syncContractDepositFromParts` flips the contract's deposit to paid. The pro-rata / first invoice is still required, and the monthly GST invoice (`send-invoice`) follows the same >50% rule. Any role that can activate may do this. Exactly 50% is not enough. Both the proposal and the contract show a "deposit pending" warning until the balance is in.
+
+### Booking PI (optional proforma invoice for a walk-in/guest booking)
+
+Staff can send a PI with the booking's Razorpay link (Collect Payment → **Send PI + link**; `GET /api/bookings/[id]/pi` previews the PDF and sends nothing, `POST` emails it). It is optional: paying at the counter is unchanged.
+
+- Sending creates a billing statement owned by the booking (`created_via = booking_pi`, due **PI date + 7 days**) so it lists in Receivables as **Booking PI**. It shares the booking's link and is kept in step by `syncBookingPiStatement` (`src/lib/booking-pi-statement-server.ts`): payments (link, counter, accounts' verification), add-ons and rate edits, waive/complimentary all re-sync it; cancel or no-show voids it and cancels the link (a part-paid one is left, with a note, for an offline refund).
+- **One Tally handoff: the booking's own task** (after checkout, once paid). The statement never reaches the Tally Inbox (`handleStatementPaid` skips it). Recording a payment on it, sending it, or raising its GST invoice from Receivables is refused with a pointer to the booking.
+- Only **admin and accounts** can mark a reported manual payment paid (`PATCH /api/booking-payments/[id]`). Payments by link are marked paid by the Razorpay webhook with no action.
+- **Follow-ups:** the daily payment-reminder cron chases these in its second pass (`booking_pi` in `src/lib/receivable-fetch.ts`), on the **soft ladder** (friendly → gentle → firm, accounts CC'd, never management), from the due date. It sends only if the customer received the PI, a balance remains and the booking still owes it. The reminder reuses the booking's link and never makes a replacement (that would take a payment the booking never sees); a dead link goes without a Pay button. **Remind** on the Receivables row uses `/api/accounting/receivables/booking_pi/[id]/reminder`.
+
+### Staged security deposit (parts)
+
+Sales can take a proposal's deposit in parts (e.g. ₹20k of ₹60k now). **Activation is unchanged — the deposit must still be paid in full.** Ships dark: `app_settings.deposit_instalments_enabled` (`false` by default); `deposit_min_first_part_percent` (default 25) is the smallest first part without a manager.
+
+- Each ask is a row in `proposal_deposit_instalments` (`00649`) with its **own fresh Razorpay link** for exactly that amount, **several asks can be open at once** (`00665` dropped the one-open index; what may still be asked is the part neither paid nor already requested). Each open part is its own Receivables line for that part's amount (the whole deposit shows in the line's label), has its own **Report paid** (on the proposal and in Receivables), and accounts record a reported part against the matching open part when verifying. Admin / manager / sales rep may ask (`POST /api/proposals/[id]/deposit-instalments`); a first part below the minimum needs an admin/manager override with a reason; recording a bank payment against a part stays admin/accounts only.
+- The proposal's completed-deposit fields (`deposit_payment_status = paid`, amount, reference, medium, received-at) are written **only when parts paid ≥ required** (`_rollup_proposal_deposit`). Anything that needs *cash received* must read the instalments; anything that means "complete" keeps reading the proposal. The first paid part accepts the proposal and locks its terms.
+- All money changes go through RPCs (service role only): `request_deposit_instalment`, `record_deposit_instalment_paid`, `record_deposit_payment_for_link` (webhook; also records a late payment on the original full-deposit link once parts exist), `cancel_deposit_instalment`.
+- Once any part is asked for or paid, the single-deposit paths stand down (`hasLiveInstalments`): `deposit-link`, `deposit-payment`, `deposit-payment-link`, `accept` and `revise` refuse or skip.
+- Rules and figures: `src/lib/deposit-instalments.ts` (Required / Requested / Paid / Awaiting / Not yet asked / Balance).
+- **Customer messages** (`src/lib/deposit-instalment-email*.ts`): creating a part messages nobody; staff send it with **Email customer** (`POST …/[instalmentId]/send`, `{preview:true}` sends nothing; `{mode:"download"}` returns the details for a **Download PDF** to share by hand and logs it as a manual send). Every email shows total required, paid so far, this part, balance after. A "payment received" email goes out automatically when a part is paid (manual record and webhook), once per part. **Email only** — WhatsApp/SMS keep the single-amount wording until an MSG91 template with breakup fields is approved.
+- **Accounts**: the Tally Inbox lists one row and takes one Tally receipt **per part received** (`kind: "part"` on `/api/accounting/inbox/deposits`, "Part N of M · received now · received to date · balance · Final"); a proposal with paid parts is excluded from the single-deposit rows so nothing is booked twice. Settlement recon stamps each part by its own payment id. The daily collections digest reports each part on the day it arrives. Receivables show received vs. total with the open part's link; the automatic reminder ladder skips these proposals (it would chase the whole amount). Not yet done: payment-report tie to a specific part.
+- **Walk-away refund** (`00650`, `src/lib/deposit-refund.ts`): a customer who paid some parts and walks away is refunded **in full** (no retain). Manager / sales rep / admin request it from the proposal; **admin approves every refund** whatever the amount; accounts/admin pay it from Acc Payables (`/api/deposit-refunds/[id]/{approve,reject,pay}`); paying closes the proposal as `rejected` with "Customer withdrew — deposit refunded (UTR …)". Only while the deposit is still partly paid with no open ask and no contract — a complete deposit or a contract uses the contract exit flow. A live refund blocks new part requests.
 
 ### Contract Lifecycle
 
@@ -508,6 +582,21 @@ Staging is exactly what makes clicking through freely safe. Use it.
 
 ---
 
+## Warnings Are Never Dead Ends
+
+Added 2026-11-12. Any warning, flag, chip or blocked-action message shown to a user must also give the **path to fix it**, so the user never has to work out what to do next and the warning clears once they have done it.
+
+- **Link or button right at the warning** to the exact place the fix is made (the page, dialog or action), named in plain words: "Record the delivery challan", not just "Delivery challan missing".
+- **Say what is wrong and what clears it** (which field, which document, which step first). If a prerequisite comes first ("mark the PO as ordered, then record the delivery"), say so in the same line.
+- **The warning disappears by itself once fixed** — it is derived from the data, never a dismissable note someone has to remember to clear. A flag stays visible until the underlying thing is done (e.g. an asset invoice missing stays flagged until it is uploaded).
+- **Do not show a warning that cannot be acted on.** If the user has no way to fix it on that screen or anywhere else, either build the path or do not show it; if a gap remains, say so in the PR so it is picked up, rather than shipping a dead end.
+- **Warn, don't block, unless told otherwise.** Prefer a visible warning with a way forward over a hard stop; blocks are only for the strictly enforced rules written elsewhere in this file.
+- A list row or chip that only summarises (e.g. a register chip) may leave the fix to the detail page, but that page must carry the full link/button.
+
+Applied first to the AMC warnings (item not received, delivery challan, asset details, line not an asset) in `src/lib/procurement/amc-received.ts` and the AMC contract page.
+
+---
+
 ## Code Conventions
 
 - **TypeScript strict mode.** No `any` without a comment explaining why.
@@ -528,6 +617,7 @@ Staging is exactly what makes clicking through freely safe. Use it.
 - **Pick the number against every branch, not just `main`.** `schema_migrations` keys on the prefix alone, so if two files share a number `db push` records the first and silently skips the rest — no error, the columns just never exist. `main` is not the source of truth here: people run `db push` from feature branches, so production is routinely ahead of `main`. CI runs `.github/scripts/check-migration-numbers.mjs`, which compares what your branch introduces against `main` and every remote branch; run it locally with `node .github/scripts/check-migration-numbers.mjs` before pushing. Re-check right before merging — the number can be taken while your PR is open.
 - Test migrations locally first: `npx supabase db push` against your local instance.
 - RLS is mandatory on every table containing user data. Default policy: deny all, then allow specific.
+- A new `SECURITY DEFINER` function skips RLS, and Supabase lets `anon` and `authenticated` execute every new function. In the same migration, `REVOKE ALL ON FUNCTION <name>(<args>) FROM PUBLIC, anon, authenticated;` and call it with `createAdminClient()` after checking the caller in the route. If signed-in users must call it directly, revoke `PUBLIC, anon` and check `auth.uid()` inside; never trust a user id passed as an argument. A changed argument list creates a new function with the open defaults, so revoke again.
 - Reversible migrations where possible — include a rollback path in the PR description for destructive changes.
 - Never query Supabase from client components with the anon key without RLS — RLS is your only protection on the wire.
 
@@ -590,6 +680,15 @@ Keep PRs small. If it's bigger than ~400 lines of diff, consider splitting.
 - Production deploys happen via merge to `main` after PR approval.
 - Feature flags for risky launches — ship dark, enable for a small cohort, then expand.
 - Rollback: Vercel "Promote previous deployment" is one click. Supabase migrations need explicit rollback SQL.
+
+### Staging workflow (contributors)
+
+1. Branch from `main`: `feat/<short-description>`.
+2. Open a PR **into `staging`**. It needs only passing CI, no approval; merge it yourself.
+3. Test on the staging site (amber STAGING banner visible, staging Supabase only).
+4. Once it works, open a PR from the **same feature branch into `main`**. That PR needs the owner's review and approval.
+
+Never merge `staging` into `main` wholesale: it can carry other people's untested changes past review. `staging` is reset to `main` periodically by the owner.
 
 ---
 

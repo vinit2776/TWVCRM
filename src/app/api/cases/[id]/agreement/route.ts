@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { caseClauseGateError } from "@/lib/special-clause/case-gate";
+import { LL_MARK_EXECUTED_REFUSAL } from "@/lib/agreement-signature-state";
+import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { previousAgreementDocumentId } from "@/lib/agreement-reset";
 import {
   getTemplateKey,
   mergeVariables,
@@ -9,7 +11,6 @@ import {
 } from "@/lib/agreement-generator";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { dltSms } from "@/lib/whatsapp";
-import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { applyDraftWatermark, isDraftAgreement } from "@/lib/draft-watermark";
 
 /**
@@ -181,7 +182,9 @@ export async function POST(
     );
   }
 
-  // Create document record for the PDF
+  // Create document record for the PDF. A regenerate supersedes the previous
+  // proposal's file, which stays reachable as the earlier version.
+  const supersededDocId = await previousAgreementDocumentId(supabase, caseId, "proposal");
   const { data: docRecord } = await supabase
     .from("documents")
     .insert({
@@ -192,6 +195,7 @@ export async function POST(
       size_bytes: pdfBuffer.length,
       category: "case_document",
       uploaded_by: dbUser?.id,
+      ...(supersededDocId ? { parent_document_id: supersededDocId } : {}),
     })
     .select("id")
     .single();
@@ -447,20 +451,12 @@ export async function PATCH(
     );
   }
 
-  // Prepaid aggregators and direct clients (no aggregator) both require a
-  // paid VO case invoice before the Leave & License Agreement can execute —
-  // see src/lib/case-invoicing.ts. This replaces the earlier manual
-  // "approved Payment Proof document" gate with the real, Tally-issued
-  // invoice's payment status.
   if (action === "mark_executed" && currentAgreement.type === "leave_license") {
-    const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-    if (gateError) {
-      return NextResponse.json({ error: gateError }, { status: 400 });
-    }
+    return NextResponse.json({ error: LL_MARK_EXECUTED_REFUSAL }, { status: 400 });
   }
 
   if (["send_to_client", "initiate_signing", "mark_executed"].includes(action)) {
-    const clauseBlock = await caseClauseGateError(supabase, caseId, agreementId);
+    const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
   }
 

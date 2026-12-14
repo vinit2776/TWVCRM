@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { CONTRACT_PAPERWORK_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -29,6 +31,8 @@ export async function POST(request: NextRequest, { params }: Params) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_PAPERWORK_ROLES, "You do not have permission to upload KYC documents");
+  if (denied) return denied;
 
   const adminSupabase = await createAdminClient();
   const body = await request.json();

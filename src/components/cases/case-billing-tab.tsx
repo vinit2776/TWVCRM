@@ -1,5 +1,7 @@
 "use client";
 
+import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
+import { caseBillingOf } from "@/lib/case-billing";
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -21,7 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, Mail, X, ChevronDown, ChevronUp, Receipt } from "lucide-react";
+import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, X, Download, ChevronDown, ChevronUp, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -31,6 +33,12 @@ import { CreditNoteUploadDialog } from "@/components/billing/credit-note-upload-
 import { StatementPaymentPanel } from "@/components/billing/payment-collected-panel";
 import { CaseAdhocInvoices } from "@/components/cases/case-adhoc-invoices";
 import type { InboxPayment } from "@/lib/tally-handoff";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_HINTS, INVOICE_TYPE_LABELS } from "@/lib/invoice-type";
+import { InvoiceTypeBadge } from "@/components/billing/invoice-type-badge";
+import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
+
+import { RecipientEmailField } from "@/components/cases/recipient-email-field";
+import { recipientEmail } from "@/lib/vo-recipient-email";
 
 interface CaseBillingTabProps {
   caseId: string;
@@ -38,16 +46,21 @@ interface CaseBillingTabProps {
 
 interface CaseBillingInfo {
   case_source: "aggregator" | "direct";
+  aggregator_id?: string | null;
   bill_to: "aggregator" | "client" | null;
   billing_mode: "proforma_first" | "gst_direct";
   client_name: string | null;
   client_company_name: string | null;
   client_email: string | null;
-  aggregator: { billing_method?: string; billing_mode?: "proforma_first" | "gst_direct"; name?: string; company_name?: string; primary_email?: string | null } | null;
+  aggregator: { billing_method?: string; billing_mode?: "proforma_first" | "gst_direct"; name?: string; company_name?: string; primary_email?: string | null; email_domain?: string | null } | null;
+  aggregator_contact?: { email?: string | null } | null;
+  billing_profile?: { invoice_email?: string | null } | null;
 }
 
 interface CaseStatement {
   id: string;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: string | null;
   created_at: string | null;
   statement_number: string | null;
   total_amount: number;
@@ -63,6 +76,7 @@ interface CaseStatement {
   tally_last_error: string | null;
   tally_delivered_at: string | null;
   proforma_sent_at: string | null;
+  razorpay_payment_link_url?: string | null;
   gst_invoice_number: string | null;
 }
 
@@ -217,17 +231,15 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
     load();
   }, [load]);
 
-  const eligible = caseInfo && (caseInfo.case_source === "direct" || caseInfo.aggregator?.billing_method === "prepaid");
   const needsBillTo = caseInfo?.case_source === "aggregator" && !caseInfo.bill_to;
 
   // Mirrors the billingMode resolution in src/lib/case-invoicing.ts — aggregator-
   // sourced cases honor the aggregator's choice, direct-client cases carry their own.
-  const resolvedBillingMode: "proforma_first" | "gst_direct" = caseInfo?.case_source === "aggregator"
-    ? (caseInfo.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct")
-    : (caseInfo?.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first");
+  const resolvedBillingMode: "proforma_first" | "gst_direct" = caseInfo ? caseBillingOf(caseInfo).invoiceType : "proforma_first";
 
   const billToAggregator = caseInfo?.case_source === "aggregator" && caseInfo.bill_to === "aggregator";
-  const primaryEmail = billToAggregator ? caseInfo?.aggregator?.primary_email ?? null : caseInfo?.client_email ?? null;
+  const recipient = caseInfo ? recipientEmail(caseInfo) : null;
+  const primaryEmail = recipient?.email ?? null;
   const primaryName = billToAggregator
     ? caseInfo?.aggregator?.company_name || caseInfo?.aggregator?.name || ""
     : caseInfo?.client_company_name || caseInfo?.client_name || "";
@@ -497,18 +509,11 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
     );
   }
 
-  if (!eligible) {
-    return (
-      <Card>
-        <CardContent className="py-8 text-sm text-muted-foreground text-center">
-          This case is billed via the aggregator&apos;s consolidated monthly invoice, not individually.
-        </CardContent>
-      </Card>
-    );
-  }
 
   return (
     <div className="space-y-4">
+      {/* Partner cases only: direct customers' invoices carry no attachments. */}
+      {caseInfo?.case_source === "aggregator" && <InvoiceReferenceDocs caseId={caseId} />}
       {caseInfo?.case_source === "direct" && (
         <Card>
           <CardContent className="py-4 space-y-2">
@@ -544,6 +549,37 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                 ? "Tax invoice issued directly · Accountant creates it in Tally, then the customer is billed · No proforma"
                 : "Proforma invoice sent immediately with a payment link · Real GST invoice issued once paid"}
             </p>
+            <InvoiceTypeHistory entityType="case" entityId={caseId} refreshKey={caseInfo.billing_mode} />
+          </CardContent>
+        </Card>
+      )}
+
+      {caseInfo?.case_source === "aggregator" && (
+        <Card>
+          <CardContent className="py-4 space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-sm font-medium">Invoice Type</p>
+              <Badge variant="outline" className={`text-xs ${INVOICE_TYPE_COLORS[resolvedBillingMode]}`}>
+                {INVOICE_TYPE_LABELS[resolvedBillingMode]}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {INVOICE_TYPE_HINTS[resolvedBillingMode]} Set on the aggregator
+              {caseInfo.aggregator?.name ? (
+                <>
+                  {" "}
+                  {caseInfo.aggregator_id ? (
+                    <Link href={`/aggregators/${caseInfo.aggregator_id}`} className="text-teal-700 hover:underline">{caseInfo.aggregator.name}</Link>
+                  ) : (
+                    caseInfo.aggregator.name
+                  )}
+                </>
+              ) : null}
+              , not on this case. To change it, edit the aggregator&apos;s billing tab; it applies from the next invoice.
+            </p>
+            {caseInfo.aggregator_id && (
+              <InvoiceTypeHistory entityType="aggregator" entityId={caseInfo.aggregator_id} refreshKey={resolvedBillingMode} />
+            )}
           </CardContent>
         </Card>
       )}
@@ -590,6 +626,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                   <p className="text-lg font-semibold">{formatCurrency(statement.total_amount)}</p>
                 </div>
                 <div className="flex flex-col items-end gap-1">
+                  <InvoiceTypeBadge stamped={statement.invoice_type} />
                   <Badge variant={statement.payment_status === "paid" ? "default" : "outline"}>
                     {statement.payment_status === "paid" ? "Paid" : "Unpaid"}
                   </Badge>
@@ -636,18 +673,31 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                           : "Proforma raised."}{" "}
                         {isPaid
                           ? "Paid — it now routes to the Tally Inbox for the GST invoice."
-                          : "Awaiting payment via the payment link."}
+                          : statement.razorpay_payment_link_url
+                            ? "Awaiting payment via the payment link."
+                            : "It has no online payment link, so payment has to be arranged separately."}
+                        {!isPaid && statement.razorpay_payment_link_url && (
+                          <a href={statement.razorpay_payment_link_url} target="_blank" rel="noopener noreferrer" className="ml-1 underline">
+                            Open payment link
+                          </a>
+                        )}
                       </div>
                       {statement.proforma_sent_at && (
-                        <a
-                          href={`/api/billing-statements/${statement.id}/proforma-pdf`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          View proforma invoice <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                        <div className="flex flex-wrap gap-4">
+                          <a
+                            href={`/api/billing-statements/${statement.id}/proforma-pdf`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            View proforma invoice <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                          <a href={`/api/billing-statements/${statement.id}/proforma-pdf?download=1`} download className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+                            <Download className="h-3.5 w-3.5" />
+                            Download
+                          </a>
+                        </div>
                       )}
                     </div>
                   );
@@ -661,15 +711,21 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
                         {statement.tally_delivered_at ? ` on ${formatDate(statement.tally_delivered_at)}` : ""}.
                         {statement.tally_irn && <> IRN on file.</>}
                       </div>
-                      <a
-                        href={`/api/billing-statements/${statement.id}/gst-invoice-pdf`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-                      >
-                        <FileCheck className="h-3.5 w-3.5" />
-                        View GST invoice <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
+                      <div className="flex flex-wrap gap-4">
+                        <a
+                          href={`/api/billing-statements/${statement.id}/gst-invoice-pdf`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                        >
+                          <FileCheck className="h-3.5 w-3.5" />
+                          View GST invoice <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                        <a href={`/api/billing-statements/${statement.id}/gst-invoice-pdf?download=1`} download className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      </div>
                     </div>
                   );
                 }
@@ -1037,7 +1093,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
           <DialogHeader>
             <DialogTitle>Send Proforma Invoice</DialogTitle>
             <DialogDescription>
-              Review the recipient and amount before sending. A Razorpay payment link will be included.
+              Review the recipient and amount before sending. A payment link is included when online payments are switched on.
             </DialogDescription>
           </DialogHeader>
 
@@ -1069,20 +1125,21 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">To (primary — cannot be removed)</p>
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
-                <Mail className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                <div className="text-sm min-w-0">
-                  {primaryEmail ? (
-                    <>
-                      <span className="font-medium">{primaryName}</span>
-                      <span className="text-muted-foreground ml-1.5 truncate">&lt;{primaryEmail}&gt;</span>
-                    </>
-                  ) : (
-                    <span className="text-amber-600 text-xs">No email on file — invoice will be created but not emailed</span>
-                  )}
-                </div>
-              </div>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">To</p>
+              {caseInfo && recipient && (
+                <RecipientEmailField
+                  recipient={recipient}
+                  name={primaryName}
+                  caseId={caseId}
+                  aggregatorId={caseInfo.aggregator_id}
+                  onSaved={(email) => setCaseInfo((prev) => {
+                    if (!prev) return prev;
+                    return recipient.saveTo === "aggregator" && prev.aggregator
+                      ? { ...prev, aggregator: { ...prev.aggregator, primary_email: email } }
+                      : { ...prev, client_email: email };
+                  })}
+                />
+              )}
             </div>
 
             <div className="space-y-2">

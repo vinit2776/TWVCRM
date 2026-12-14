@@ -10,6 +10,8 @@ import { toast } from "sonner";
 import { SeatOccupantFormDialog } from "./seat-occupant-form-dialog";
 import { SeatTransferDialog } from "./seat-transfer-dialog";
 import type { SpaceSeatOccupant, ContractSpaceAllocation } from "@/types";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 
 const TYPE_COLORS: Record<string, string> = {
   hot_desk:        "bg-sky-100 text-sky-700 border-sky-200",
@@ -38,6 +40,8 @@ export function SeatOccupantsPanel({ contractId, locationId, allocations }: Prop
   const [transferOccupant, setTransferOccupant] = useState<SpaceSeatOccupant | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractAccess(user?.role);
 
   const fetchOccupants = useCallback(async () => {
     setLoading(true);
@@ -126,15 +130,17 @@ export function SeatOccupantsPanel({ contractId, locationId, allocations }: Prop
             </span>
           )}
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 text-xs gap-1"
-          onClick={() => handleAddPerson(allocations.length === 1 ? allocations[0].space_unit_id : undefined)}
-        >
-          <UserPlus className="h-3 w-3" />
-          Add Person
-        </Button>
+        {mayManage && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs gap-1"
+            onClick={() => handleAddPerson(allocations.length === 1 ? allocations[0].space_unit_id : undefined)}
+          >
+            <UserPlus className="h-3 w-3" />
+            Add Person
+          </Button>
+        )}
       </div>
 
       {loading ? (
@@ -202,53 +208,57 @@ export function SeatOccupantsPanel({ contractId, locationId, allocations }: Prop
                             </p>
                           </div>
                           {/* Actions */}
-                          <div className="flex items-center gap-1 shrink-0">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6 text-muted-foreground hover:text-foreground"
-                              title="Edit"
-                              onClick={() => { setEditOccupant(occ); setEditDialogOpen(true); }}
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6 text-muted-foreground hover:text-[#015E65]"
-                              title="Transfer / Shift"
-                              onClick={() => { setTransferOccupant(occ); setTransferDialogOpen(true); }}
-                            >
-                              <ArrowRightLeft className="h-3 w-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6 text-muted-foreground hover:text-destructive"
-                              title="End assignment"
-                              disabled={removingId === occ.id}
-                              onClick={() => handleRemove(occ)}
-                            >
-                              {removingId === occ.id
-                                ? <Loader2 className="h-3 w-3 animate-spin" />
-                                : <UserX className="h-3 w-3" />
-                              }
-                            </Button>
-                          </div>
+                          {mayManage && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                                title="Edit"
+                                onClick={() => { setEditOccupant(occ); setEditDialogOpen(true); }}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 text-muted-foreground hover:text-[#015E65]"
+                                title="Transfer / Shift"
+                                onClick={() => { setTransferOccupant(occ); setTransferDialogOpen(true); }}
+                              >
+                                <ArrowRightLeft className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                                title="End assignment"
+                                disabled={removingId === occ.id}
+                                onClick={() => handleRemove(occ)}
+                              >
+                                {removingId === occ.id
+                                  ? <Loader2 className="h-3 w-3 animate-spin" />
+                                  : <UserX className="h-3 w-3" />
+                                }
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       ))
                     )}
                     {/* Per-unit Add button */}
-                    <div className="px-3 py-2 bg-muted/10">
-                      <button
-                        type="button"
-                        className="text-xs text-[#015E65] hover:underline flex items-center gap-1"
-                        onClick={() => handleAddPerson(unit.id)}
-                      >
-                        <UserPlus className="h-3 w-3" />
-                        Add person to {unit.code}
-                      </button>
-                    </div>
+                    {mayManage && (
+                      <div className="px-3 py-2 bg-muted/10">
+                        <button
+                          type="button"
+                          className="text-xs text-[#015E65] hover:underline flex items-center gap-1"
+                          onClick={() => handleAddPerson(unit.id)}
+                        >
+                          <UserPlus className="h-3 w-3" />
+                          Add person to {unit.code}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

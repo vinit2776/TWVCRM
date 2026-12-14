@@ -145,6 +145,11 @@ export function AggregatorForm({ aggregator, onSubmit, onCancel }: AggregatorFor
               <Label htmlFor="email_domain">Email Domain</Label>
               <Input id="email_domain" {...register("email_domain")} placeholder="e.g. abcassociates.com" />
               <p className="text-xs text-muted-foreground">Used for auto-matching inbound emails</p>
+              {watch("email_domain")?.includes("@") && (
+                <p className="text-xs text-amber-700">
+                  This is an email address. Enter only the domain here, and put the address in Primary Email, which invoices are sent to.
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="primary_email">Primary Email</Label>

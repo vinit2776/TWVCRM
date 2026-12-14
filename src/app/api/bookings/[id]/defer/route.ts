@@ -27,6 +27,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
+import { AGGREGATOR_DEFER_MESSAGE, canDeferBooking } from "@/lib/aggregator-booking";
 
 const STAFF_ROLES = new Set(["admin", "manager", "floor_manager"]);
 
@@ -73,7 +74,7 @@ export async function POST(
     .from("bookings")
     .select(`
       id, booking_number, status, location_id, hourly_rate, duration_hours,
-      booker_phone, guest_phone, guest_email, total_amount,
+      booker_phone, guest_phone, guest_email, total_amount, booking_aggregator_id,
       lead:leads!bookings_lead_id_fkey(id, first_name, last_name, phone, email),
       location:locations!bookings_location_id_fkey(id, name)
     `)
@@ -82,6 +83,10 @@ export async function POST(
 
   if (bookingErr || !booking) {
     return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+  }
+
+  if (!canDeferBooking(booking)) {
+    return NextResponse.json({ error: AGGREGATOR_DEFER_MESSAGE }, { status: 400 });
   }
 
   if (booking.status !== "checked_in") {

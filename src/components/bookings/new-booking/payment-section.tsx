@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { Banknote, CreditCard, Smartphone, Link2 } from "lucide-react";
+import { CreditCard, Smartphone, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,12 +20,13 @@ export const PaymentSection = memo(function PaymentSection() {
     totalAmountWithGst, notes, setNotes, aggregatorBookingId, setAggregatorBookingId,
     purpose, setPurpose, loiNumber, setLoiNumber, accessProvidedBy, setAccessProvidedBy,
     spaceId, startTime, endTime, locationId, setRecurringDialogOpen,
+    aggregatorMode,
   } = useBookingForm();
 
   return (
     <>
       {/* Payment (walk-ins only) */}
-      {customerType === "walk_in" && (
+      {customerType === "walk_in" && !aggregatorMode && (
         <Card>
           <CardHeader><CardTitle className="text-base">5. Payment</CardTitle></CardHeader>
           <CardContent className="space-y-4">
@@ -63,7 +64,8 @@ export const PaymentSection = memo(function PaymentSection() {
                     <Label>Payment Method</Label>
                     <div className="flex gap-1.5 flex-wrap">
                       {[
-                        { mode: "cash", icon: Banknote, label: "Cash" },
+                        // Cash is hidden on purpose: it auto-verifies and clears the
+                        // walk-in check-in gate with no proof of money received.
                         { mode: "card", icon: CreditCard, label: "Card" },
                         { mode: "upi", icon: Smartphone, label: "UPI" },
                         // Send Link is a card sub-option (pay by card remotely
@@ -96,12 +98,6 @@ export const PaymentSection = memo(function PaymentSection() {
                     </div>
                   )}
                 </div>
-                {advancePaymentMode === "cash" && (
-                  <p className="text-xs text-green-700 bg-green-50 rounded px-2.5 py-1.5">
-                    <Banknote className="inline h-3.5 w-3.5 mr-1" />
-                    Cash payment of {formatCurrency(parseFloat(advancePaymentAmount) || 0)} will be recorded as collected.
-                  </p>
-                )}
                 {advancePaymentMode === "upi" && (
                   <p className="text-xs text-amber-700 bg-amber-50 rounded px-2.5 py-1.5">
                     <Smartphone className="inline h-3.5 w-3.5 mr-1" />
@@ -131,10 +127,12 @@ export const PaymentSection = memo(function PaymentSection() {
         <CardContent className="space-y-3">
           <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any special requirements..." rows={3} />
           <BookingNotesTemplates onInsert={(text) => setNotes(prev => prev ? `${prev}\n${text}` : text)} />
-          <div className="space-y-1.5 pt-1">
-            <Label className="text-sm">Aggregator Booking ID <span className="text-muted-foreground font-normal text-xs">(Optional — if referred by an aggregator)</span></Label>
-            <Input value={aggregatorBookingId} onChange={(e) => setAggregatorBookingId(e.target.value)} placeholder="e.g. AGG-12345" />
-          </div>
+          {!aggregatorMode && (
+            <div className="space-y-1.5 pt-1">
+              <Label className="text-sm">Aggregator Booking ID <span className="text-muted-foreground font-normal text-xs">(Optional — if referred by an aggregator)</span></Label>
+              <Input value={aggregatorBookingId} onChange={(e) => setAggregatorBookingId(e.target.value)} placeholder="e.g. AGG-12345" />
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 pt-1">
             <div className="space-y-1.5">
               <Label className="text-sm">Purpose of Meeting <span className="text-muted-foreground font-normal text-xs">(Optional)</span></Label>
@@ -152,33 +150,35 @@ export const PaymentSection = memo(function PaymentSection() {
         </CardContent>
       </Card>
 
-      {/* Recurring */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <Repeat className="h-4 w-4" />
-            Recurring Booking
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm">Want to book this room on a recurring schedule?</p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Set up daily, weekly, bi-weekly, or monthly bookings
-              </p>
+      {/* Recurring (not offered when an aggregator pays: each event is booked with its own ID) */}
+      {!aggregatorMode && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Repeat className="h-4 w-4" />
+              Recurring Booking
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm">Want to book this room on a recurring schedule?</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Set up daily, weekly, bi-weekly, or monthly bookings
+                </p>
+              </div>
+              <Button
+                variant="outline" size="sm"
+                onClick={() => setRecurringDialogOpen(true)}
+                disabled={!spaceId || !startTime || !endTime || !locationId}
+              >
+                <Repeat className="mr-1 h-4 w-4" />
+                Set Up Recurring
+              </Button>
             </div>
-            <Button
-              variant="outline" size="sm"
-              onClick={() => setRecurringDialogOpen(true)}
-              disabled={!spaceId || !startTime || !endTime || !locationId}
-            >
-              <Repeat className="mr-1 h-4 w-4" />
-              Set Up Recurring
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </>
   );
 });

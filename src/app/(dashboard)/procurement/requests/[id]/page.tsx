@@ -44,6 +44,7 @@ import type { PurchaseRequest } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { PriceToleranceField } from "@/components/procurement/price-tolerance-field";
 import { QueryButton } from "@/components/queries/query-button";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 type ActionType = "approve" | "reject" | "cancel" | "submit" | "resubmit";
 
@@ -59,7 +60,7 @@ interface LinkedPo {
   procurement_vendors?: { id: string; name: string } | null;
   po_delivery_receipts?: Array<{ id: string; status: string; received_at: string }>;
   po_service_reports?: Array<{ id: string; service_date: string }>;
-  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number }>;
+  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number; auto_approved?: boolean | null }>;
 }
 
 interface AuditEvent {
@@ -287,6 +288,7 @@ export default function PurchaseRequestDetailPage() {
   const [quotationOverrideReason, setQuotationOverrideReason] = useState("");
   // What the approver will allow; starts at what the requester asked for.
   const [approvedTolerance, setApprovedTolerance] = useState(0);
+  const [poRequired, setPoRequired] = useState(false);
   // Edit-prices-and-resubmit (only available on rejected MRs)
   const [editPricesOpen, setEditPricesOpen] = useState(false);
   // Bill Customer (reimbursement department only)
@@ -347,6 +349,7 @@ export default function PurchaseRequestDetailPage() {
   // Only admins and managers are approvers — budget info is never shown to MR creators/requesters
   const isApprover = ["admin", "manager"].includes(userRole);
   const hasNoQuotations = (pr?.material_request_quotations?.length ?? 0) === 0;
+  const ownTaskSpend = !!pr?.facility_issue_id && pr.requested_by === user?.id;
   const canBillCustomer =
     pr?.department === "reimbursement" &&
     !!pr?.approved_at &&
@@ -354,6 +357,7 @@ export default function PurchaseRequestDetailPage() {
 
   const openApproveDialog = useCallback(async () => {
     setApprovedTolerance(pr?.tolerance_requested_percent ?? 0);
+    setPoRequired(pr?.spend_po_suggested ?? false);
     setActionDialog("approve");
     // AMC MRs bypass budget — no need to fetch budget check
     if (!pr || !isApprover || pr.expenditure_type === "amc") return;
@@ -381,7 +385,7 @@ export default function PurchaseRequestDetailPage() {
       .finally(() => setLifecycleLoading(false));
   }, [pr, id]);
 
-  const performAction = async (action: ActionType, extra?: Record<string, string | number>) => {
+  const performAction = async (action: ActionType, extra?: Record<string, string | number | boolean>) => {
     setActionLoading(true);
     try {
       const res = await fetch(`/api/procurement/requests/${id}`, {
@@ -433,9 +437,12 @@ export default function PurchaseRequestDetailPage() {
 
   if (!pr) return null;
 
-  const canSeePrices = ["admin", "manager"].includes(userRole);
+  // office_admin sees the same figures as admin/manager on this page. This is display only:
+  // approval stays on `isApprover` (admin/manager).
+  const canSeePrices = ["admin", "manager", "office_admin"].includes(userRole);
   // Everything on an MR stays editable until it's approved — see MR_EDITABLE_STATUSES.
   const canEditRequest =
+    !pr.spend_paid_on &&
     MR_EDITABLE_STATUSES.includes(pr.status) &&
     (["admin", "manager", "office_admin"].includes(userRole) ||
       (userRole === "coordinator" && pr.requested_by === user?.id));
@@ -543,7 +550,7 @@ export default function PurchaseRequestDetailPage() {
             isAdmin={userRole === "admin"}
             onDone={() => { fetchPr(); reloadChain(); }}
           />
-          {["approved", "partially_ordered"].includes(pr.status) && !(pr.department === "amc" && (pr.purchase_request_items?.length ?? 0) > 1) && (
+          {!pr.spend_paid_on && ["approved", "partially_ordered"].includes(pr.status) && !(pr.department === "amc" && (pr.purchase_request_items?.length ?? 0) > 1) && (
             <Button
               size="sm"
               className="bg-blue-600 hover:bg-blue-700"
@@ -595,14 +602,15 @@ export default function PurchaseRequestDetailPage() {
               <Receipt className="h-4 w-4 mr-1" /> Bill Customer
             </Button>
           )}
-          {pr.status === "submitted" && (
+          {pr.status === "submitted" && !pr.spend_paid_on && (
             <>
               <Button
                 size="sm"
                 variant="default"
                 className="bg-green-600 hover:bg-green-700"
                 onClick={openApproveDialog}
-                disabled={actionLoading}
+                disabled={actionLoading || ownTaskSpend}
+                title={ownTaskSpend ? "You raised this spend, so someone else has to approve it" : undefined}
               >
                 <CheckCircle className="h-4 w-4 mr-1" /> Approve
               </Button>
@@ -650,8 +658,22 @@ export default function PurchaseRequestDetailPage() {
         </div>
       </div>
 
+      {pr.facility_issue && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+          Spend raised from{" "}
+          <Link href={`/facility/issues/${pr.facility_issue.id}?focus=spend`} className="font-medium underline">
+            {pr.facility_issue.issue_number} — {pr.facility_issue.title}
+          </Link>
+          {pr.spend_vendor_name ? ` · vendor: ${pr.spend_vendor_name}` : ""}
+          {pr.spend_paid_on ? ` · already paid on ${formatDate(pr.spend_paid_on)}; confirmed on the ticket, nothing to order` : ""}
+          {!pr.spend_paid_on && pr.spend_po_required != null ? ` · ${pr.spend_po_required ? "purchase order required" : "no purchase order"}` : ""}
+          {pr.spend_after_work && !pr.spend_paid_on ? " · raised after the work was done" : ""}
+          {ownTaskSpend && pr.status === "submitted" ? " · you raised this, so someone else has to approve it" : ""}
+        </div>
+      )}
       <ChainLockBanner chain={cycle} ref={{ prId: id }} isAdmin={userRole === "admin"} onChanged={reloadChain} />
-      {cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr?.status ?? "") && <ChainStatusCard chain={cycle} />}
+      {/* A past payment is never ordered, so the order-to-payment checklist could never clear. */}
+      {!pr.spend_paid_on && !(pr.facility_issue_id && pr.spend_po_required === false) && cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr.status) && <ChainStatusCard chain={cycle} />}
 
       {/* Rejection reason callout */}
       {pr.status === "rejected" && pr.rejection_reason && (
@@ -851,6 +873,12 @@ export default function PurchaseRequestDetailPage() {
                 </span>
               </div>
             )}
+            {pr.billing_account && (
+              <div className="text-sm">
+                <span className="text-muted-foreground">Account: </span>
+                {pr.billing_account.account_number} · {pr.billing_account.label}
+              </div>
+            )}
             {pr.notes && (
               <div className="flex items-start gap-2.5">
                 <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
@@ -902,7 +930,23 @@ export default function PurchaseRequestDetailPage() {
       </div>
 
       {/* Vendor Quotations / Estimates */}
-      <MaterialRequestQuotations prId={pr.id} prStatus={pr.status} />
+      <MaterialRequestQuotations
+        prId={pr.id}
+        prStatus={pr.status}
+        amc={pr.department === "amc" ? {
+          startDate: pr.amc_start_date ?? null,
+          endDate: pr.amc_end_date ?? null,
+          visitsCovered: pr.amc_visits_covered ?? null,
+          coverage: pr.amc_coverage_type ?? null,
+          openingCycles: pr.opening_cycles ?? 0,
+          lines: (pr.purchase_request_items ?? []).map((l: { quantity: number; estimated_price?: number | null; item_name?: string; linked_asset?: { name?: string; serial_number?: string | null } | null }) => ({
+            quantity: Number(l.quantity),
+            perCycleCost: l.estimated_price != null ? Number(l.estimated_price) : null,
+            assetName: l.linked_asset?.name ?? l.item_name ?? null,
+            assetSerial: l.linked_asset?.serial_number ?? null,
+          })),
+        } : null}
+      />
 
       {/* AMC Service Block — replaces Items Requested when department=amc */}
       {pr.department === "amc" && (
@@ -1304,6 +1348,7 @@ export default function PurchaseRequestDetailPage() {
                             >
                               {BILL_APPROVAL_STATUS_LABELS[bill.approval_status] ?? bill.approval_status}
                             </Badge>
+                            <PreApprovedBadge bill={bill} />
                             <Badge
                               variant="secondary"
                               className={`text-xs ${BILL_PAYMENT_STATUS_COLORS[bill.payment_status] ?? "bg-gray-100 text-gray-700"}`}
@@ -1580,6 +1625,20 @@ export default function PurchaseRequestDetailPage() {
               You are about to approve <strong>{pr.pr_number}</strong> for{" "}
               <strong>{formatCurrency(pr.total_estimated_amount)}</strong>.
             </p>
+            {pr.facility_issue_id && (
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                <p className="text-xs font-semibold">Purchase order</p>
+                {[
+                  { value: false, name: "Go ahead without PO" },
+                  { value: true, name: "Issue a purchase order" },
+                ].map((o) => (
+                  <label key={String(o.value)} className="flex items-center gap-2 text-sm">
+                    <input type="radio" name="po_required" checked={poRequired === o.value} onChange={() => setPoRequired(o.value)} />
+                    {o.name}
+                  </label>
+                ))}
+              </div>
+            )}
             {/* Price tolerance — the requester's ask; approver accepts or changes it. Not offered for AMC. */}
             {pr.expenditure_type !== "amc" && (
               <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
@@ -1733,6 +1792,7 @@ export default function PurchaseRequestDetailPage() {
                     ? { quotation_override_reason: quotationOverrideReason.trim() }
                     : {}),
                   ...(pr.expenditure_type !== "amc" ? { tolerance_percent: approvedTolerance } : {}),
+                  ...(pr.facility_issue_id ? { po_required: poRequired } : {}),
                 })
               }
               disabled={

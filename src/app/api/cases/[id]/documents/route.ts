@@ -3,6 +3,8 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
 import { advanceCaseStage } from "@/lib/case-status-events";
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
+import { mayUploadToSlot } from "@/lib/case-document-versions";
 
 /**
  * GET: List all document slots for a case
@@ -25,7 +27,7 @@ export async function GET(
 
   const { data, error } = await supabase
     .from("case_documents")
-    .select("*, document:documents(id, file_name, file_path, mime_type, size_bytes), reviewer:users!case_documents_reviewed_by_fkey(id, full_name)")
+    .select("*, document:documents(id, file_name, file_path, mime_type, size_bytes, version), reviewer:users!case_documents_reviewed_by_fkey(id, full_name)")
     .eq("case_id", id)
     .order("is_required", { ascending: false })
     .order("created_at", { ascending: true });
@@ -52,22 +54,59 @@ export async function POST(
   }
 
   const adminSupabase = await createAdminClient();
+  let legacyFile: File | null = null;
 
-  const formData = await request.formData();
-  const file = formData.get("file") as File | null;
-  const documentId = formData.get("document_id") as string;
+  // Two upload shapes:
+  //  - JSON (current): the browser already put the file in storage via a
+  //    signed upload URL (bypasses Vercel's 4.5MB request body limit) and
+  //    sends only metadata here.
+  //  - multipart (legacy): small files posted straight to this route.
+  let documentId: string;
+  let fileName: string;
+  let storagePath: string;
+  let storedMime: string;
+  let storedBytes: number;
 
-  if (!file || !documentId) {
-    return NextResponse.json(
-      { error: "File and document_id are required" },
-      { status: 400 }
-    );
+  const isJson = (request.headers.get("content-type") || "").includes("application/json");
+  if (isJson) {
+    const body = await request.json().catch(() => null);
+    documentId = body?.document_id;
+    fileName = body?.fileName;
+    storagePath = body?.filePath;
+    storedMime = body?.mimeType || "application/octet-stream";
+    storedBytes = Number(body?.sizeBytes) || 0;
+    if (!documentId || !fileName || !storagePath) {
+      return NextResponse.json(
+        { error: "document_id, fileName and filePath are required" },
+        { status: 400 }
+      );
+    }
+    // The path must live under this case so a caller can't link another
+    // case's (or an unrelated) storage object to this slot.
+    if (!storagePath.startsWith(`case-documents/${caseId}/`) || storagePath.includes("..")) {
+      return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
+    }
+  } else {
+    const formData = await request.formData();
+    const file = formData.get("file") as File | null;
+    documentId = formData.get("document_id") as string;
+    if (!file || !documentId) {
+      return NextResponse.json(
+        { error: "File and document_id are required" },
+        { status: 400 }
+      );
+    }
+    fileName = file.name;
+    storagePath = "";
+    storedMime = "";
+    storedBytes = 0;
+    legacyFile = file;
   }
 
   // Verify the case document slot exists
   const { data: docSlot, error: slotError } = await adminSupabase
     .from("case_documents")
-    .select("id, document_type, case_id")
+    .select("id, document_type, case_id, status, document_id")
     .eq("id", documentId)
     .eq("case_id", caseId)
     .single();
@@ -79,51 +118,74 @@ export async function POST(
     );
   }
 
-  // Normalize (images → JPEG Q82 @ 2048px, PDF pass-through, 50MB hard cap).
-  let normalized;
-  try {
-    normalized = await normalizeUploadServer(file);
-  } catch (err) {
-    if (err instanceof UploadValidationError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    throw err;
+  const { data: dbUser } = await adminSupabase
+    .from("users")
+    .select("id, role")
+    .eq("auth_id", user.id)
+    .single();
+  if (!mayUploadToSlot(docSlot.status, dbUser?.role)) {
+    return NextResponse.json({ error: "This document is already approved. Replacing it needs someone who can approve documents." }, { status: 403 });
   }
 
-  // Upload file to Supabase Storage
-  const storagePath = `case-documents/${caseId}/${docSlot.document_type}/${Date.now()}.${normalized.ext}`;
+  // The file being replaced is kept and linked, so it stays viewable.
+  let previous: { id: string; version: number | null; file_name: string } | null = null;
+  if (docSlot.document_id) {
+    const { data, error: previousError } = await adminSupabase
+      .from("documents")
+      .select("id, version, file_name")
+      .eq("id", docSlot.document_id)
+      .maybeSingle();
+    // Carrying on without it would silently break the history.
+    if (previousError) {
+      return NextResponse.json({ error: "Could not read the current file: " + previousError.message }, { status: 500 });
+    }
+    previous = data;
+  }
 
-  const { error: uploadError } = await adminSupabase.storage
-    .from("crm-documents")
-    .upload(storagePath, normalized.buffer, {
-      contentType: normalized.mimeType,
-      upsert: true,
-    });
+  if (legacyFile) {
+    // Normalize (images → JPEG Q82 @ 2048px, PDF pass-through, 50MB hard cap).
+    let normalized;
+    try {
+      normalized = await normalizeUploadServer(legacyFile);
+    } catch (err) {
+      if (err instanceof UploadValidationError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
+    }
 
-  if (uploadError) {
-    return NextResponse.json(
-      { error: "File upload failed: " + uploadError.message },
-      { status: 500 }
-    );
+    storagePath = `case-documents/${caseId}/${docSlot.document_type}/${Date.now()}.${normalized.ext}`;
+    const { error: uploadError } = await adminSupabase.storage
+      .from("crm-documents")
+      .upload(storagePath, normalized.buffer, {
+        contentType: normalized.mimeType,
+        upsert: true,
+      });
+
+    if (uploadError) {
+      return NextResponse.json(
+        { error: "File upload failed: " + uploadError.message },
+        { status: 500 }
+      );
+    }
+    storedMime = normalized.mimeType;
+    storedBytes = normalized.finalBytes;
   }
 
   // Create a document record
-  const { data: dbUser } = await adminSupabase
-    .from("users")
-    .select("id")
-    .eq("auth_id", user.id)
-    .single();
 
   const { data: docRecord, error: docError } = await adminSupabase
     .from("documents")
     .insert({
-      title: file.name,
-      file_name: file.name,
+      title: fileName,
+      file_name: fileName,
       file_path: storagePath,
-      mime_type: normalized.mimeType,
-      size_bytes: normalized.finalBytes,
+      mime_type: storedMime,
+      size_bytes: storedBytes,
       category: "case_document",
       uploaded_by: dbUser?.id,
+      parent_document_id: previous?.id ?? null,
+      version: previous ? (previous.version ?? 1) + 1 : 1,
     })
     .select("id")
     .single();
@@ -141,6 +203,10 @@ export async function POST(
     .update({
       document_id: docRecord?.id,
       status: "uploaded",
+      // The earlier decision was about the earlier file.
+      reviewed_by: null,
+      reviewed_at: null,
+      rejection_reason: null,
     })
     .eq("id", documentId)
     .select("*")
@@ -151,6 +217,13 @@ export async function POST(
       { error: "Failed to link document: " + linkError.message },
       { status: 500 }
     );
+  }
+
+  if (previous) {
+    await adminSupabase
+      .from("documents")
+      .update({ description: `Replaced on ${new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}. It was ${docSlot.status} at the time.` })
+      .eq("id", previous.id);
   }
 
   // Check if all required documents are now uploaded — auto-transition
@@ -187,11 +260,14 @@ export async function POST(
       action: "update",
       performedBy: dbUser.id,
       changes: {
-        status: { old: "pending", new: "uploaded" },
-        file: { old: null, new: file.name },
+        status: { old: docSlot.status, new: "uploaded" },
+        file: { old: previous?.file_name ?? null, new: fileName },
       },
     });
   }
+
+  // A replaced file is no longer the approved one, so its checks reopen.
+  if (dbUser?.id) await syncComplianceWithDocuments(adminSupabase, caseId, dbUser.id);
 
   return NextResponse.json({ data: updatedSlot }, { status: 201 });
 }

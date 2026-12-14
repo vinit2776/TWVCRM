@@ -1,3 +1,4 @@
+import { attendeeBalance } from "@/lib/booking-aggregator-server";
 import { RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -10,6 +11,9 @@ export async function POST(request: NextRequest) {
 
   const body = await request.json();
   const { booking_id } = body;
+  // The PI flow emails the customer itself, so Razorpay must stay quiet or they
+  // would get two messages about one request.
+  const skipNotify = body.skip_notify === true;
 
   if (!booking_id) {
     return NextResponse.json({ error: "booking_id is required" }, { status: 400 });
@@ -66,8 +70,8 @@ export async function POST(request: NextRequest) {
     return "+" + phone;
   })();
 
-  const notifiedViaSms = !!customerPhone;
-  const notifiedViaEmail = !!customerEmail;
+  const notifiedViaSms = !skipNotify && !!customerPhone;
+  const notifiedViaEmail = !skipNotify && !!customerEmail;
 
   // If a payment link already exists, resend notifications via Razorpay's notify endpoints
   // instead of silently returning the cached URL with no customer communication.
@@ -113,7 +117,8 @@ export async function POST(request: NextRequest) {
   const totalPaid = (payments || []).reduce((s, p) => s + Number(p.amount), 0);
   // Use GST-inclusive total for payment links; fall back to total_amount for legacy bookings
   const chargeableTotal = Number(booking.total_amount_with_gst) || Number(booking.total_amount);
-  const balanceDue = chargeableTotal - totalPaid;
+  // On an aggregator booking the attendee is only ever asked for their extras.
+  const balanceDue = (await attendeeBalance(adminSupabase, booking_id)) ?? chargeableTotal - totalPaid;
 
   if (balanceDue <= 0) {
     return NextResponse.json({ error: "No balance due for this booking" }, { status: 400 });

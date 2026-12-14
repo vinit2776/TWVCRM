@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractPaperwork } from "@/lib/contract-proposal-roles";
 
 /* ------------------------------------------------------------------ */
 /*  Types & constants                                                  */
@@ -102,6 +104,8 @@ export function ContractContactsPanel({
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(true);
   const [importing, setImporting] = useState(false);
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractPaperwork(user?.role);
 
   const fetchContacts = useCallback(async () => {
     setLoading(true);
@@ -262,7 +266,7 @@ export function ContractContactsPanel({
           )}
         </button>
         <div className="flex gap-2">
-          {leadId && contacts.length === 0 && (
+          {mayManage && leadId && contacts.length === 0 && (
             <Button
               size="sm"
               variant="outline"
@@ -273,10 +277,12 @@ export function ContractContactsPanel({
               {importing ? "Importing..." : "Import from Lead"}
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={openAdd}>
-            <Plus className="mr-1 h-3.5 w-3.5" />
-            Add
-          </Button>
+          {mayManage && (
+            <Button size="sm" variant="outline" onClick={openAdd}>
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              Add
+            </Button>
+          )}
         </div>
       </CardHeader>
 
@@ -470,26 +476,28 @@ export function ContractContactsPanel({
                       </p>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7"
-                      onClick={() => openEdit(c)}
-                    >
-                      <Edit2 className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-destructive hover:text-destructive disabled:opacity-30"
-                      onClick={() => handleDelete(c.id)}
-                      disabled={!!c.source_member_id}
-                      title={c.source_member_id ? "Remove this person from Members & Access Control instead" : undefined}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+                  {mayManage && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7"
+                        onClick={() => openEdit(c)}
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-destructive hover:text-destructive disabled:opacity-30"
+                        onClick={() => handleDelete(c.id)}
+                        disabled={!!c.source_member_id}
+                        title={c.source_member_id ? "Remove this person from Members & Access Control instead" : undefined}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

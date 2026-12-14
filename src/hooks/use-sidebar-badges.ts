@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { QueryStats } from "@/lib/queries/types";
+import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
 
 /**
  * Counts for the sidebar's "something is waiting on you" badges.
@@ -16,11 +17,12 @@ import type { QueryStats } from "@/lib/queries/types";
  */
 export const QUERIES_CHANGED_EVENT = "queries:changed";
 
-export type SidebarBadgeKey = "queries_awaiting" | "payments_to_verify";
+export type SidebarBadgeKey = "queries_awaiting" | "payments_to_verify" | "approvals_waiting";
 
 const POLL_MS = 3 * 60 * 1000;
 
 export function useSidebarBadges(enabled: boolean): Partial<Record<SidebarBadgeKey, number>> {
+  const waiting = useWaitingForMe(enabled);
   const [stats, setStats] = useState<Pick<QueryStats, "awaiting_you" | "to_verify"> | null>(null);
 
   const refresh = useCallback(async () => {
@@ -51,5 +53,6 @@ export function useSidebarBadges(enabled: boolean): Partial<Record<SidebarBadgeK
   return {
     queries_awaiting: stats?.awaiting_you ?? 0,
     payments_to_verify: stats?.to_verify ?? 0,
+    approvals_waiting: waiting.count,
   };
 }

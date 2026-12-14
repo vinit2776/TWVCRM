@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { INACTIVE_MESSAGE, INACTIVE_REASON } from "@/lib/account-access";
+import { safeNextPath } from "@/lib/safe-next-path";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,7 +15,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
+
+  // The middleware sends turned-away accounts here with ?reason=inactive.
+  // Read after mount (client-only) so the server render stays identical.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("reason") === INACTIVE_REASON) {
+      setError(INACTIVE_MESSAGE);
+    }
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -34,9 +42,11 @@ export default function LoginPage() {
     }
 
     // Log the login event (fire-and-forget — don't block navigation)
-    fetch("/api/auth/login-audit", { method: "POST" }).catch(() => {});
+    fetch("/api/auth/login-audit", { method: "POST", keepalive: true }).catch(() => {});
 
-    router.push("/dashboard");
+    // A full page load, not a client push: if the middleware turns this account
+    // away it redirects back here, and only a fresh page shows that reliably.
+    window.location.assign(safeNextPath(new URLSearchParams(window.location.search).get("next")));
   }
 
   return (

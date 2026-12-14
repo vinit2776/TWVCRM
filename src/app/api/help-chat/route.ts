@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { USER_ROLE_LABELS } from "@/lib/constants";
 import { HELP_CONTENT } from "@/lib/help-content";
 import { filterSectionsForRole } from "@/lib/help/role-filter";
@@ -12,7 +12,7 @@ import { normalizePagePath } from "@/lib/help/page-path";
 // Overridable via env so the model can be bumped without a redeploy for this
 // one call site — mirrors the pattern in src/lib/email-parser.ts and the
 // other Anthropic call sites (validate-internal-note, suggest-description).
-const DEFAULT_MODEL = "claude-haiku-4-5-20251001";
+const DEFAULT_MODEL = "claude-haiku-5-5";
 const MODEL = process.env.ANTHROPIC_HELP_CHAT_MODEL || DEFAULT_MODEL;
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -76,7 +76,9 @@ export async function POST(request: NextRequest) {
   // on repeated blocked attempts is fine; only the count matters, not
   // precision at the boundary.
   const today = new Date().toISOString().slice(0, 10);
-  const { data: usageCount, error: usageError } = await supabase.rpc("increment_help_chat_usage", {
+  // Service role: the function is not executable by signed-in users, who could
+  // otherwise use up anyone's limit. p_user_id comes from the session above.
+  const { data: usageCount, error: usageError } = await createAdminClient().rpc("increment_help_chat_usage", {
     p_user_id: dbUser.id,
     p_day: today,
   });
@@ -113,7 +115,9 @@ export async function POST(request: NextRequest) {
     const message = await anthropic.messages.create(
       {
         model: MODEL,
-        max_tokens: 500,
+        // Haiku 5.5 thinks by default and those tokens come out of max_tokens, so this
+        // cap is headroom for thinking ahead of the short answer, not a target length.
+        max_tokens: 2000,
         system: systemPrompt,
         messages: [...history, { role: "user", content: question }],
       },

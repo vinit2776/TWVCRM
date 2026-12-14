@@ -1,8 +1,11 @@
+import { DEFAULT_RENEWAL_ESCALATION_PERCENT } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createCaseSchema } from "@/lib/validations";
+import { loadAggregatorProfiles, priceCaseUnderProfile, todayIso } from "@/lib/case-profile-pricing";
 import { logAudit } from "@/lib/audit";
 import { DOCUMENT_CHECKLISTS, COMPLIANCE_CHECKLISTS } from "@/lib/constants";
+import { redactCaseSecrets } from "@/lib/case-pii";
 import { caseEndDate } from "@/lib/case-workflow";
 import { EXPIRY_RELEVANT_STATUSES } from "@/lib/constants";
 
@@ -77,7 +80,7 @@ export async function GET(request: NextRequest) {
   }
 
   const caseIds = (data ?? []).map((c) => c.id);
-  let enriched = data ?? [];
+  let enriched = (data ?? []).map((c) => redactCaseSecrets(c));
 
   if (caseIds.length > 0) {
     const [agreementsRes, billingRes] = await Promise.all([
@@ -112,7 +115,7 @@ export async function GET(request: NextRequest) {
     }
 
     enriched = (data ?? []).map((c) => ({
-      ...c,
+      ...redactCaseSecrets(c),
       agreement: latestProposal.get(c.id) ?? null,
       ll_agreement: latestLlAgreement.get(c.id) ?? null,
       billing_statement: latestBilling.get(c.id) ?? null,
@@ -150,15 +153,46 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Never preselected: the choice decides which date rules apply.
+  if (!result.data.agreement_print_format) {
+    return NextResponse.json({ error: "Choose how the agreement is printed: A4, stamp paper or e-stamp." }, { status: 400 });
+  }
+
   const { data: dbUser } = await supabase
     .from("users")
     .select("id")
     .eq("auth_id", user.id)
     .single();
 
+  // An aggregator with a billing profile prices the case itself: the server
+  // sets the fee and stamps how the case is billed, ignoring a client-sent fee.
+  // Aggregators without one keep the rate-card path below.
+  let profileFields: Record<string, unknown> = {};
+  let profilePriced = false;
+  if (result.data.aggregator_id) {
+    let pricing;
+    try {
+      pricing = priceCaseUnderProfile(await loadAggregatorProfiles(supabase, result.data.aggregator_id), todayIso(), {
+        purpose: result.data.purpose,
+        locationId: result.data.location_id ?? null,
+        termMonths: result.data.tenure_months,
+        termExtraDays: result.data.tenure_extra_days ?? 0,
+        typedRate: result.data.rate,
+        billTo: result.data.bill_to ?? null,
+      });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : "Could not read the billing profile" }, { status: 500 });
+    }
+    if (pricing.kind === "error") return NextResponse.json({ error: pricing.message }, { status: 400 });
+    if (pricing.kind === "priced") {
+      profileFields = pricing.fields;
+      profilePriced = true;
+    }
+  }
+
   // Auto-populate rate from aggregator rate card if not provided
   let rate = result.data.rate;
-  if (!rate && result.data.aggregator_id) {
+  if (!profilePriced && !rate && result.data.aggregator_id) {
     const rateQuery = supabase
       .from("aggregator_rate_cards")
       .select("rate")
@@ -181,10 +215,12 @@ export async function POST(request: NextRequest) {
     .from("cases")
     .insert({
       ...result.data,
+      renewal_escalation_percentage: result.data.renewal_escalation_percentage ?? DEFAULT_RENEWAL_ESCALATION_PERCENT,
       rate,
+      ...profileFields,
       // Without this the case has no expiry, and every renewal stage —
       // reminder, grace, lapse — silently skips it forever.
-      end_date: caseEndDate(result.data.start_date, result.data.tenure_months),
+      end_date: caseEndDate(result.data.start_date, result.data.tenure_months, result.data.tenure_extra_days),
       status: "intake_received",
       created_by: dbUser?.id,
       assigned_to: result.data.assigned_to || dbUser?.id,
@@ -241,10 +277,10 @@ export async function POST(request: NextRequest) {
         entityId: data.id,
         action: "create",
         performedBy: dbUser.id,
-        changes: { record: { old: null, new: data } },
+        changes: { record: { old: null, new: redactCaseSecrets(data) } },
       });
     }
   }
 
-  return NextResponse.json({ data }, { status: 201 });
+  return NextResponse.json({ data: data ? redactCaseSecrets(data) : data }, { status: 201 });
 }

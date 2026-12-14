@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { countsTowardVisits } from "@/lib/amc-lifecycle";
 import { countedVisitsByAsset, combinedVisitsUsed } from "@/lib/procurement/amc-lines";
 import { z } from "zod";
+import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
 
 const createEventSchema = z.object({
   event_type: z.enum(["breakdown", "preventive", "remote_support", "annual_service"]),
@@ -57,7 +58,10 @@ export async function GET(
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  return NextResponse.json({ data: events ?? [], po });
+  const repairBills = await loadRepairBills((events ?? []).filter((e) => e.event_type === "breakdown").map((e) => e.id));
+  const withBills = (events ?? []).map((e) => (repairBills.has(e.id) ? { ...e, repair_bills: repairBills.get(e.id) } : e));
+
+  return NextResponse.json({ data: withBills, po });
 }
 
 /**
@@ -79,12 +83,16 @@ export async function POST(
   // Fetch PO to validate and get visit counts
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_visits_covered, amc_visits_used, amc_start_date, amc_status")
+    .select("id, po_type, status, amc_visits_covered, amc_visits_used, amc_start_date, amc_status, amc_terminated_at")
     .eq("id", poId)
     .single();
 
   if (!po) return NextResponse.json({ error: "PO not found" }, { status: 404 });
   if (po.po_type !== "service") return NextResponse.json({ error: "Not a service PO" }, { status: 422 });
+  // Logging a visit rewrites amc_status below, which would silently undo a termination.
+  if (po.amc_terminated_at) {
+    return NextResponse.json({ error: "This AMC has been terminated, so visits can't be logged against it. Reinstate it first." }, { status: 422 });
+  }
   // A cancelled contract is no longer being serviced under this PO. The screens hide the
   // button already; this stops the API logging against it directly.
   if (po.status === "cancelled") {

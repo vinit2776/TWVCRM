@@ -193,6 +193,17 @@ export function bookingWindowHours(startTime: string, endTime: string): number {
 }
 
 /**
+ * Masks a phone number for audit rows and activity notes, keeping only the last
+ * four digits, e.g. "919876543210" -> "XXXXXXXX3210". Delivery notes need to say
+ * which message was delivered, not hold the customer's full number.
+ */
+export function maskPhone(input: string | null | undefined): string {
+  const digits = (input ?? "").replace(/\D/g, "");
+  if (digits.length < 5) return "unknown";
+  return "X".repeat(digits.length - 4) + digits.slice(-4);
+}
+
+/**
  * Masks a voucher code for display, e.g. "81346-46018" -> "813**-****8"
  */
 export function maskVoucherCode(code: string): string {

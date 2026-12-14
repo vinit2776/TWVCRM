@@ -29,6 +29,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import type { ProcurementVendor, VendorCategory } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 const CATEGORY_COLORS: Record<string, string> = {
   pantry: "bg-orange-100 text-orange-800",
@@ -224,7 +225,7 @@ export default function VendorDetailPage({ params }: { params: Promise<{ id: str
     overdueCount: number;
     overdueAmount: number;
     avgPaymentTermDays: number | null;
-    recentBills: Array<{ id: string; bill_number: string; invoice_number: string | null; total_amount: number | null; amount_paid: number | null; due_date: string | null; payment_status: string; approval_status: string; created_at: string }>;
+    recentBills: Array<{ id: string; bill_number: string; invoice_number: string | null; total_amount: number | null; amount_paid: number | null; due_date: string | null; payment_status: string; approval_status: string; created_at: string; auto_approved?: boolean | null }>;
   };
   const [insights, setInsights] = useState<InsightsData | null>(null);
   const [insightsLoading, setInsightsLoading] = useState(false);
@@ -1654,6 +1655,7 @@ export default function VendorDetailPage({ params }: { params: Promise<{ id: str
                                 className="text-primary hover:underline"
                               >
                                 {bill.bill_number}
+                                <PreApprovedBadge bill={bill} className="ml-1.5" />
                               </Link>
                             </td>
                             <td className="px-4 py-2.5 text-xs text-muted-foreground hidden md:table-cell">

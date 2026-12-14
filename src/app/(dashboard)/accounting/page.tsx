@@ -1,12 +1,17 @@
 "use client";
 
+import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
+import { RetiredAmcChip } from "@/components/procurement/retired-amc-banner";
 import { ExitSettlementsPanel } from "@/components/accounting/exit-settlements-panel";
+import { DepositRefundsPanel } from "@/components/accounting/deposit-refunds-panel";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PettyCashIssuance } from "@/components/accounting/petty-cash-issuance";
+import { PettyCashRequestsPanel } from "@/components/accounting/petty-cash-requests-panel";
+import { StaffClaimsPanel } from "@/components/accounting/staff-claims-panel";
 import TdsPayablePage from "./tds/page";
 import {
   Calculator,
@@ -55,10 +60,16 @@ import {
 } from "@/lib/constants";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { preApprovedRowClass } from "@/lib/procurement/pre-approved-payment";
 
 type VendorBillItem = {
   id: string;
   bill_number: string;
+  edit_count?: number | null;
+  last_edited_at?: string | null;
+  last_edit_summary?: string | null;
   invoice_number: string | null;
   invoice_file_url: string | null;
   invoice_date: string;
@@ -70,9 +81,13 @@ type VendorBillItem = {
   payment_status: string;
   approval_status: string;
   approved_amount: number | null;
+  /** Accepted vendor deductions snapshotted at approval; they lower what can be paid. */
+  deduction_amount?: number | null;
+  deduction_gst?: number | null;
   approved_amount_note: string | null;
   approved_amount_reason: string | null;
   approved_by: string | null;
+  auto_approved?: boolean | null;
   approved_at: string | null;
   approval_code: string | null;
   approver: { id: string; full_name: string } | null;
@@ -88,6 +103,9 @@ type VendorBillItem = {
   purchase_orders: {
     id: string;
     po_number: string;
+    status?: string;
+    amc_terminated_at?: string | null;
+    amc_termination_reason?: string | null;
     purchase_requests?: { department: string; expenditure_type: string } | null;
   } | null;
   manual_department: string | null;
@@ -414,7 +432,7 @@ export default function AccountingPage() {
   // Batch bucket totals (for cash-flow planning strip)
   const batchBuckets = useMemo(() => {
     const outstanding = (b: VendorBillItem) =>
-      Math.max(0, Number(b.approved_amount ?? b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.amount_paid ?? 0));
+      Math.max(0, billPayableCeiling(b) - Number(b.amount_paid ?? 0));
 
     const todayStr = new Date().toISOString().split("T")[0];
 
@@ -450,7 +468,7 @@ export default function AccountingPage() {
   // Aging buckets (days past due, based on bill due_date) — independent of the batch strip.
   const agingBuckets = useMemo(() => {
     const outstanding = (b: VendorBillItem) =>
-      Math.max(0, Number(b.approved_amount ?? b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.amount_paid ?? 0));
+      Math.max(0, billPayableCeiling(b) - Number(b.amount_paid ?? 0));
 
     const todayMs = new Date().setHours(0, 0, 0, 0);
     const daysPastDue = (b: VendorBillItem): number => {
@@ -497,9 +515,7 @@ export default function AccountingPage() {
   );
   const selectedTotal = useMemo(
     () => selectedBills.reduce((s, b) => {
-      const gst = Number(b.gst_amount ?? 0);
-      const base = Number(b.approved_amount ?? b.total_amount);
-      return s + Math.max(0, base + gst - Number(b.amount_paid ?? 0));
+      return s + Math.max(0, billPayableCeiling(b) - Number(b.amount_paid ?? 0));
     }, 0),
     [selectedBills]
   );
@@ -538,8 +554,7 @@ export default function AccountingPage() {
       if (typeof window !== "undefined") localStorage.setItem("batch_pay_last_mode", batchMode);
       const billsPayload = selectedBills.map((b) => {
         const gst = parseFloat(batchGst[b.id] || "0") || 0;
-        const base = Number(b.approved_amount ?? b.total_amount);
-        const outstanding = Math.max(0, base + gst - Number(b.amount_paid ?? 0));
+        const outstanding = Math.max(0, billPayableCeiling(b, gst) - Number(b.amount_paid ?? 0));
         const tds = batchTds[b.id];
         const tdsAmount = tds?.enabled && tds.baseAmount && tds.rate > 0
           ? Math.round(Number(tds.baseAmount) * tds.rate) / 100
@@ -631,7 +646,7 @@ export default function AccountingPage() {
           {
             number: 6,
             title: "Petty cash",
-            description: "For small cash expenses (not vendor bills), use the Petty Cash tab to issue or record a disbursement.",
+            description: "Approved petty cash fund requests appear at the top of Vendor Payments. Pay them, enter the payment reference and confirm. The Petty Cash tab is for second approvals of large expenses.",
           },
         ]}
         tip="If a vendor's email is missing, a banner will prompt you to add it before recording payment — confirmations can't be sent without it."
@@ -668,7 +683,10 @@ export default function AccountingPage() {
 
         {/* ── Vendor Payments ──────────────────────────────────────────── */}
         <TabsContent value="vendor-payments" className="mt-4">
+          <PettyCashRequestsPanel role={currentUserRole} />
+          <StaffClaimsPanel role={currentUserRole} />
           <ExitSettlementsPanel />
+          <DepositRefundsPanel role={currentUserRole} />
           {billsLoading ? (
             <div className="space-y-2">
               {[...Array(5)].map((_, i) => (
@@ -1019,13 +1037,13 @@ export default function AccountingPage() {
                     b.manual_department ?? b.purchase_orders?.purchase_requests?.department,
                     b.manual_expenditure_type ?? b.purchase_orders?.purchase_requests?.expenditure_type
                   ) === "opex")
-                  .reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.amount_paid ?? 0)), 0);
+                  .reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.deduction_amount ?? 0) - Number(b.deduction_gst ?? 0) - Number(b.amount_paid ?? 0)), 0);
                 const capexTotal = pb
                   .filter((b) => classifyExpense(
                     b.manual_department ?? b.purchase_orders?.purchase_requests?.department,
                     b.manual_expenditure_type ?? b.purchase_orders?.purchase_requests?.expenditure_type
                   ) === "capex")
-                  .reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.amount_paid ?? 0)), 0);
+                  .reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.deduction_amount ?? 0) - Number(b.deduction_gst ?? 0) - Number(b.amount_paid ?? 0)), 0);
                 const unclassifiedCount = pb.filter((b) => classifyExpense(
                   b.manual_department ?? b.purchase_orders?.purchase_requests?.department,
                   b.manual_expenditure_type ?? b.purchase_orders?.purchase_requests?.expenditure_type
@@ -1142,9 +1160,9 @@ export default function AccountingPage() {
                           const gstAmt             = Number(bill.gst_amount ?? 0);
                           const gstRate            = Number(bill.gst_rate ?? 0);
                           const baseAmt            = Number(bill.total_amount);
-                          const totalPayable       = baseAmt + gstAmt; // base + additive GST
+                          const totalPayable       = Math.max(0, baseAmt + gstAmt - Number(bill.deduction_amount ?? 0) - Number(bill.deduction_gst ?? 0)); // base + GST, less accepted vendor deductions
                           const outstanding        = Math.max(0, totalPayable - Number(bill.amount_paid ?? 0));
-                          const approvedCeiling    = Number(bill.approved_amount ?? baseAmt) + gstAmt;
+                          const approvedCeiling    = billPayableCeiling(bill);
                           const approvedOutstanding = Math.max(0, approvedCeiling - Number(bill.amount_paid ?? 0));
                           const isPartialApproval  = bill.approved_amount !== null && Number(bill.approved_amount) < baseAmt - 0.01;
                           const isOverdue          = !!(bill.due_date && bill.due_date < today);
@@ -1154,6 +1172,7 @@ export default function AccountingPage() {
                               key={bill.id}
                               className={cn(
                                 "border-b last:border-0 hover:bg-muted/40 cursor-pointer",
+                                preApprovedRowClass(bill),
                                 isSelected && "bg-emerald-50/60"
                               )}
                               onClick={() => {
@@ -1180,6 +1199,8 @@ export default function AccountingPage() {
                               )}
                               <td className="px-4 py-3 font-mono text-xs font-medium">
                                 {bill.bill_number}
+                                <BillEditedBadge editCount={bill.edit_count} editedAt={bill.last_edited_at} summary={bill.last_edit_summary} className="ml-1.5 align-middle" />
+                                {bill.purchase_orders && bill.approval_status === "approved" && <div><RetiredAmcChip po={bill.purchase_orders} /></div>}
                                 {bill.invoice_number && (
                                   <p className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-muted-foreground"
                                      onClick={(e) => e.stopPropagation()}>
@@ -1199,6 +1220,7 @@ export default function AccountingPage() {
                                     )}
                                   </p>
                                 )}
+                                <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                 {bill.approved_at && (
                                   <p
                                     className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1206,7 +1228,7 @@ export default function AccountingPage() {
                                   >
                                     <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                     <span className="truncate">
-                                      {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                      {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                     </span>
                                   </p>
                                 )}
@@ -1332,7 +1354,7 @@ export default function AccountingPage() {
                             {pendingTotalPages > 1 && ` · page ${pendingPage} of ${pendingTotalPages}`}
                           </td>
                           <td colSpan={3} className="px-4 py-2.5 text-right font-bold text-sm">
-                            ₹{pendingBills.reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.amount_paid ?? 0)), 0).toLocaleString("en-IN", { minimumFractionDigits: 0 })}
+                            ₹{pendingBills.reduce((s, b) => s + Math.max(0, Number(b.total_amount) + Number(b.gst_amount ?? 0) - Number(b.deduction_amount ?? 0) - Number(b.deduction_gst ?? 0) - Number(b.amount_paid ?? 0)), 0).toLocaleString("en-IN", { minimumFractionDigits: 0 })}
                           </td>
                           <td />
                         </tr>
@@ -1413,6 +1435,7 @@ export default function AccountingPage() {
                               >
                                 <td className="px-4 py-2.5 font-mono text-xs font-medium">
                                   {bill.bill_number}
+                                  <BillEditedBadge editCount={bill.edit_count} editedAt={bill.last_edited_at} summary={bill.last_edit_summary} className="ml-1.5 align-middle" />
                                   {bill.invoice_number && (
                                     <p className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-muted-foreground"
                                        onClick={(e) => e.stopPropagation()}>
@@ -1432,6 +1455,7 @@ export default function AccountingPage() {
                                       )}
                                     </p>
                                   )}
+                                  <PreApprovedBadge bill={bill} className="mt-1 flex" />
                                   {bill.approved_at && (
                                     <p
                                       className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-emerald-700"
@@ -1439,7 +1463,7 @@ export default function AccountingPage() {
                                     >
                                       <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                                       <span className="truncate">
-                                        {bill.approver?.full_name ?? "—"} · {formatSmartDate(bill.approved_at)}
+                                        {bill.auto_approved ? "" : `${bill.approver?.full_name ?? "—"} · `}{formatSmartDate(bill.approved_at)}
                                       </span>
                                     </p>
                                   )}
@@ -1774,7 +1798,8 @@ export default function AccountingPage() {
             const bill = selectedBills[batchStep - 1];
             const gst = parseFloat(batchGst[bill.id] || "0") || 0;
             const base = Number(bill.approved_amount ?? bill.total_amount);
-            const outstanding = Math.max(0, base + gst - Number(bill.amount_paid ?? 0));
+            const dedGross = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+            const outstanding = Math.max(0, billPayableCeiling(bill, gst) - Number(bill.amount_paid ?? 0));
             return (
               <div className="space-y-4 py-1">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -1794,6 +1819,12 @@ export default function AccountingPage() {
                     <span>Base amount</span>
                     <span className="font-medium text-foreground">{formatCurrency(base)}</span>
                   </div>
+                  {dedGross > 0 && (
+                    <div className="flex items-center justify-between text-muted-foreground">
+                      <span>Less: accepted vendor deductions</span>
+                      <span className="font-medium text-green-700">− {formatCurrency(dedGross)}</span>
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="bp_gst">GST Amount <span className="text-muted-foreground font-normal">(leave 0 if no GST)</span></Label>
@@ -1918,8 +1949,7 @@ export default function AccountingPage() {
           {batchStep === selectedBills.length + 1 && (() => {
             const totalWithGst = selectedBills.reduce((s, b) => {
               const gst = parseFloat(batchGst[b.id] || "0") || 0;
-              const base = Number(b.approved_amount ?? b.total_amount);
-              return s + Math.max(0, base + gst - Number(b.amount_paid ?? 0));
+              return s + Math.max(0, billPayableCeiling(b, gst) - Number(b.amount_paid ?? 0));
             }, 0);
             return (
               <div className="space-y-4 py-1">
@@ -1930,8 +1960,7 @@ export default function AccountingPage() {
                   </div>
                   {selectedBills.map((b) => {
                     const gst = parseFloat(batchGst[b.id] || "0") || 0;
-                    const base = Number(b.approved_amount ?? b.total_amount);
-                    const total = Math.max(0, base + gst - Number(b.amount_paid ?? 0));
+                    const total = Math.max(0, billPayableCeiling(b, gst) - Number(b.amount_paid ?? 0));
                     return (
                       <div key={b.id} className="grid grid-cols-4 px-3 py-2.5 items-center">
                         <span className="font-mono text-xs font-medium text-primary">{b.bill_number}</span>

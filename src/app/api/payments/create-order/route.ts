@@ -1,3 +1,4 @@
+import { attendeeBalance } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 
@@ -49,6 +50,11 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (!booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+
+  const extrasDue = await attendeeBalance(adminSupabase, booking_id);
+  if (extrasDue !== null && amount > extrasDue + 0.5) {
+    return NextResponse.json({ error: `This booking is billed to a booking aggregator. Only extras of ₹${extrasDue} are collected from the attendee.` }, { status: 400 });
+  }
 
   // Create Razorpay order
   const amountInPaise = Math.round(amount * 100);
