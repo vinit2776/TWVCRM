@@ -115,6 +115,11 @@ export async function GET() {
       if (n.gst_invoice_number) knownNumbers.add(n.gst_invoice_number);
     }
 
+    // The bridge passes Tally's XML-escaped party names through as-is.
+    const unescape = (t: string | null) =>
+      t?.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'") ?? null;
+    for (const v of vouchers) v.party_name = unescape(v.party_name);
+
     const result = reconcile({ statements, payments, vouchers, knownNumbers, windowStart });
 
     return NextResponse.json({

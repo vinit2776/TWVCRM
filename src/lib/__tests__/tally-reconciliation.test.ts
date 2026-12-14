@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reconcile, snapshotWindowStart, type ReconStatement, type ReconVoucher, type ReconPayment } from "../tally-reconciliation";
+import { cleanRef, isTestCustomer, reconcile, snapshotWindowStart, type ReconStatement, type ReconVoucher, type ReconPayment } from "../tally-reconciliation";
 
 const W = "2026-11-01";
 const st = (o: Partial<ReconStatement> = {}): ReconStatement => ({
@@ -99,5 +99,37 @@ describe("ordering and window", () => {
   it("window starts on the first of the previous month (IST)", () => {
     expect(snapshotWindowStart(new Date("2026-12-12T05:00:00Z"))).toBe("2026-11-01");
     expect(snapshotWindowStart(new Date("2027-01-01T20:00:00Z"))).toBe("2026-12-01"); // already 2 Jan IST
+  });
+});
+
+describe("old-bridge data and test rows", () => {
+  const xml = "<YEAREND/> <NAME>SD/A/26-27/1</NAME> <BILLTYPE>Agst Ref</BILLTYPE> <AMOUNT>1180.00</AMOUNT>";
+  it("recovers the invoice number from a raw XML fragment", () => expect(cleanRef(xml)).toBe("SD/A/26-27/1"));
+  it("drops markup that has no invoice number", () => expect(cleanRef("<A/><B>x</B>")).toBe(""));
+  it("leaves a plain number alone", () => expect(cleanRef(" SD/A/26-27/1 ")).toBe("SD/A/26-27/1"));
+  it("matches a payment through a receipt that carries the raw XML", () => {
+    const r = run({ vouchers: [sale(), rcpt({ against_voucher: xml })], payments: [pay()] });
+    expect(r.findings).toEqual([]);
+    expect(r.summary.payments_matched).toBe(1);
+  });
+  it("never puts markup in a finding", () => {
+    const r = run({ statements: [], vouchers: [rcpt({ against_voucher: "<A/><B>x</B>" })] });
+    expect(JSON.stringify(r.findings)).not.toContain("<");
+  });
+  it("recognises test customers", () => {
+    expect(isTestCustomer("Workvilla TESTING")).toBe(true);
+    expect(isTestCustomer("Acme Corp")).toBe(true);
+    expect(isTestCustomer("Godrej Finance Limited")).toBe(false);
+    expect(isTestCustomer(null)).toBe(false);
+  });
+  it("skips test customers entirely", () => {
+    const r = run({ statements: [st({ customer: "Workvilla TESTING" })] });
+    expect(r.findings).toEqual([]);
+    expect(r.summary.statements_checked).toBe(0);
+  });
+  it("does not report an undated invoice as missing", () => {
+    const r = run({ statements: [st({ invoice_date: null })] });
+    expect(r.findings).toEqual([]);
+    expect(r.summary.outside_window).toBe(1);
   });
 });
