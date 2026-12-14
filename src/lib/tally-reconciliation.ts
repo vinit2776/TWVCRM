@@ -82,11 +82,27 @@ const PAYMENT_TOLERANCE = 1;
 const money = (n: number) => Math.round(n * 100) / 100;
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+/**
+ * Bridge v1.4.0 sometimes stored a raw XML fragment instead of the invoice
+ * number. Recover the number from its <NAME> tag; drop anything else that
+ * still looks like markup so it never reaches the screen.
+ */
+export function cleanRef(raw: string | null | undefined): string {
+  const r = (raw ?? "").trim();
+  if (!r.includes("<")) return r;
+  return r.match(/<NAME>\s*([^<]+?)\s*<\/NAME>/i)?.[1] ?? "";
+}
+
+/** Test/demo customers are not real business and are never judged. */
+export function isTestCustomer(name: string | null): boolean {
+  return !!name && /\b(test|testing|demo|dummy|acme corp)\b/i.test(name);
+}
+
 /** All invoice numbers a receipt clears (first + any extras from the bridge). */
 export function receiptRefs(v: Pick<ReconVoucher, "against_voucher" | "custom_fields">): string[] {
   const extra = v.custom_fields?.against_vouchers;
   const refs = [v.against_voucher, ...(typeof extra === "string" ? extra.split("|") : [])]
-    .map((r) => (r ?? "").trim())
+    .map(cleanRef)
     .filter(Boolean);
   return [...new Set(refs)];
 }
@@ -128,6 +144,7 @@ export function reconcile(args: {
   let outsideWindow = 0;
 
   for (const s of statements) {
+    if (isTestCustomer(s.customer)) continue;
     const base = {
       statement_id: s.id,
       statement_number: s.statement_number,
@@ -152,7 +169,9 @@ export function reconcile(args: {
 
     // ── Invoice: is it in Tally, for the same total? ──
     const sale = salesByNumber.get(s.invoice_number);
-    const inWindow = !s.invoice_date || s.invoice_date >= windowStart;
+    // An invoice with no date at all can't be placed in the window (old or
+    // draft data), so it is not judged rather than reported as missing.
+    const inWindow = !!s.invoice_date && s.invoice_date >= windowStart;
     if (sale) {
       if (sale.voucher_amount != null && Math.abs(sale.voucher_amount - s.total_amount) > EPS) {
         findings.push({
@@ -238,7 +257,7 @@ export function reconcile(args: {
   return {
     findings,
     summary: {
-      statements_checked: statements.length,
+      statements_checked: statements.filter((s) => !isTestCustomer(s.customer)).length,
       invoices_matched: invoicesMatched,
       payments_matched: paymentsMatched,
       outside_window: outsideWindow,
