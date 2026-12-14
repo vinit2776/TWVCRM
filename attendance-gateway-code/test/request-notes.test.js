@@ -72,3 +72,12 @@ test('isDuplicateFollowUp recognises the unique-index error and nothing else', (
   assert.equal(isDuplicateFollowUp(new Error('NOT NULL constraint failed: leave_requests.reason')), false);
   assert.equal(isDuplicateFollowUp(undefined), false);
 });
+
+test('refileWaiverEnds is the last day the waiver applies', () => {
+  const { refileWaiverEnds, refilingWaiverApplies } = require('../request-notes');
+  const prev = { date: '2026-10-31', decided_at: '2026-11-01 10:00:00' };
+  assert.equal(refileWaiverEnds(prev), '2026-11-15');
+  assert.equal(refilingWaiverApplies(prev, '2026-10-31', refileWaiverEnds(prev)), true);
+  assert.equal(refilingWaiverApplies(prev, '2026-10-31', '2026-11-16'), false);
+  assert.equal(refileWaiverEnds({ date: '2026-10-31', decided_at: null }), null);
+});

@@ -19,7 +19,7 @@ const {
   countLeaveDaysInRange,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
+const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
@@ -1604,6 +1604,10 @@ const CORRECTION_KINDS = ['check_in', 'check_out', 'both'];
 // between. forApproval skips the "current month, not in the future" window, which only
 // limits what an employee can file — a request filed on the 31st can be approved on the 1st.
 // Returns null if valid, else { key, vars } for an i18n 'corrections.err_*' message.
+// refiling: an "Apply again" for the same date as a rejected request, within the
+// 14-day window (refilingWaiverApplies). It lifts only the current-month filing rule —
+// the day must still have happened, be after joining, and not have a future time. The
+// comment that follows explains why the waiver exists at all.
 // refiling: an "Apply again" for the same date as a rejected request that was filed in
 // time — the manager's rejection may come after the window closed, so it's waived.
 async function validateCorrection(employee, c, { excludeId = null, forApproval = false, refiling = false } = {}) {
@@ -1617,9 +1621,9 @@ async function validateCorrection(employee, c, { excludeId = null, forApproval =
   if (needOut && !isTime(c.check_out_time)) return err('out_time');
   if (c.kind === 'both' && c.check_out_time <= c.check_in_time) return err('out_before_in');
   const today = todayStr();
-  if (!forApproval && !refiling) {
+  if (!forApproval) {
     if (c.date > today) return err('future_date');
-    if (c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
+    if (!refiling && c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
     if (employee.date_joined && c.date < employee.date_joined) return err('before_joining');
     const nowHHMM = formatTimestamp(new Date()).slice(11, 16);
     if (c.date === today && ((needIn && c.check_in_time > nowHHMM) || (needOut && c.check_out_time > nowHHMM))) return err('future_time');
@@ -1840,7 +1844,9 @@ const CERTIFICATE_CHECK_LIMIT = 3;
 async function runCertificateCheck(certificateId) {
   if (CONFIG.CERTIFICATE_CHECK !== 'on') return null;
   const cert = await db.prepare('SELECT * FROM leave_certificates WHERE id = ?').get(certificateId);
-  if (!cert) return null;
+  // A deleted image has nothing to read, and checking it would overwrite the result
+  // that was deliberately kept when the image went.
+  if (!cert || cert.purged_at) return null;
   const request = await getRequestById('leave_requests', cert.leave_request_id);
   const employee = request && await getEmployee(request.employee_id);
   if (!employee) return null;
@@ -1879,7 +1885,14 @@ function checkCertificateLater(certificateId) {
 // Deletes certificate images past the retention period; run from the daily cron.
 async function runCertificateRetention() {
   const now = new Date();
-  return await purgeExpiredCertificates(db, formatTimestamp(now), certificatePurgeCutoff(now, formatTimestamp));
+  const deleted = await purgeExpiredCertificates(db, formatTimestamp(now), certificatePurgeCutoff(now, formatTimestamp));
+  // Each deletion is permanent and concerns health data, so it goes on the record.
+  for (const row of deleted) {
+    await logActivity('certificate_deleted', row.employee_id,
+      `Medical certificate for leave request #${row.leave_request_id} deleted, ${CERTIFICATE_RETENTION_DAYS} days after the decision`,
+      { actorUsername: '', actorRole: 'system' });
+  }
+  return deleted.length;
 }
 // The manager's view of a Sick Leave request's certificate: link, check result, and a
 // Check button when the check is on.
@@ -4544,6 +4557,13 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
   const byId = new Map(requests.map(r => [r.id, r]));
   const reapplied = await reappliedIds('correction_requests', employee.id);
   const describe = r => `${r.date}, ${t(lang, `corrections.kind.${r.kind}`)}`;
+  // Applying again for an earlier month only works inside the 14-day window; once it
+  // has closed, the link would lead to a refusal, so say that instead of offering it.
+  const refileClosed = r => r.status === 'rejected' && !reapplied.has(r.id)
+    && r.date.slice(0, 7) !== monthPrefix && !refilingWaiverApplies(r, r.date, todayStr());
+  const reapplyCell = r => refileClosed(r)
+    ? `<div style="font-size:0.82em;color:#8A5300;margin-top:4px;">${escapeHtml(t(lang, 'corrections.refile_closed', { date: refileWaiverEnds(r) || '—' }))}</div>`
+    : reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang);
 
   const rows = (await Promise.all(requests.map(async r => {
     let statusHtml = r.status === 'pending'
@@ -4557,7 +4577,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
       <td>${t(lang, `corrections.kind.${r.kind}`)}</td>
       <td>${escapeHtml(correctionTimesText(r, lang))}</td>
       <td>${escapeHtml(r.reason || '—')}${r.status === 'pending' ? await earlierAttemptsHtml('correction_requests', r, byId, lang) : ''}</td>
-      <td>${statusHtml}${reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang)}</td>
+      <td>${statusHtml}${reapplyCell(r)}</td>
       <td>${decisionNoteHtml(r)}</td>
     </tr>`;
   }))).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">${t(lang, 'corrections.no_requests')}</td></tr>`;
@@ -7015,8 +7035,12 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/leave/certificate/check' && req.method === 'POST') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const form = await readFormBody(req);
-    const cert = await db.prepare('SELECT id, leave_request_id FROM leave_certificates WHERE id = ?').get(form.id);
+    const cert = await db.prepare('SELECT id, leave_request_id, purged_at FROM leave_certificates WHERE id = ?').get(form.id);
     if (!cert) { res.writeHead(404); return res.end('Not found'); }
+    if (cert.purged_at) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`This certificate was deleted on ${cert.purged_at.slice(0, 10)}, ${CERTIFICATE_RETENTION_DAYS} days after the leave was decided, so it can't be checked. The earlier check result is still shown on the Leave page.`);
+    }
     await runCertificateCheck(cert.id);
     await logAdminAction(user.username, 'check_certificate', 'leave_request', cert.leave_request_id, `Certificate #${cert.id}`);
     res.writeHead(302, { Location: '/leave' });
@@ -7147,9 +7171,12 @@ async function handleRequest(req, res) {
     const reapply = await resolveReapply('correction_requests', form.previous_request_id, employee.id);
     const previous = reapply.previous || null;
     const reasonCheck = cleanNote(request.reason);
-    const error = reapply.errorKey ? { key: reapply.errorKey }
+    let error = reapply.errorKey ? { key: reapply.errorKey }
       : reasonCheck.error ? { key: reasonCheck.error === 'notes.err_too_long' ? 'notes.err_too_long' : 'corrections.err_reason', vars: { max: NOTE_MAX_LENGTH } }
       : await validateCorrection(employee, request, { refiling: refilingWaiverApplies(previous, request.date, todayStr()) });
+    if (error && error.key === 'corrections.err_other_month' && previous && previous.date === request.date) {
+      error = { key: 'corrections.refile_closed', vars: { date: refileWaiverEnds(previous) || '—' } };
+    }
     if (error) {
       return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, error, { ...request, previous }));
     }

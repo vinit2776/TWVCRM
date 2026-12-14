@@ -12,16 +12,17 @@ function certificatePurgeCutoff(now, formatTimestamp) {
   return formatTimestamp(new Date(now.getTime() - CERTIFICATE_RETENTION_DAYS * 86400000));
 }
 
-// db is the app's async wrapper (prepare(sql).run(...)). Returns how many images were deleted.
+// db is the app's async wrapper (prepare(sql).all(...)). Returns one row per deleted
+// image ({ id, leave_request_id, employee_id }) so each deletion can be logged.
 async function purgeExpiredCertificates(db, nowTimestamp, cutoffTimestamp) {
-  const result = await db.prepare(
+  return await db.prepare(
     `UPDATE leave_certificates SET data = X'', size_bytes = 0, purged_at = ?
      WHERE purged_at IS NULL AND leave_request_id IN (
        SELECT id FROM leave_requests
        WHERE status IN ('approved', 'rejected') AND decided_at IS NOT NULL AND decided_at < ?
-     )`
-  ).run(nowTimestamp, cutoffTimestamp);
-  return result.changes || 0;
+     )
+     RETURNING id, leave_request_id, employee_id`
+  ).all(nowTimestamp, cutoffTimestamp);
 }
 
 module.exports = { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates };

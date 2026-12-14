@@ -65,6 +65,15 @@ function refilingWaiverApplies(previous, date, today) {
   return (now - decided) / 86400000 <= REFILE_WAIVER_DAYS;
 }
 
+// The last day the waiver above applies, as YYYY-MM-DD, for telling the employee.
+function refileWaiverEnds(previous) {
+  if (!previous || !previous.decided_at) return null;
+  const d = new Date(`${String(previous.decided_at).slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() + REFILE_WAIVER_DAYS);
+  return d.toISOString().slice(0, 10);
+}
+
 // The database enforces one follow-up per rejection with a unique index on
 // previous_request_id; a double-submitted "Apply again" loses the race with this error.
 function isDuplicateFollowUp(err) {
@@ -79,5 +88,5 @@ function decisionNoteSuffix(note, decidedBy) {
 
 module.exports = {
   NOTE_MIN_LENGTH, NOTE_MAX_LENGTH, REQUEST_TABLES, REFILE_WAIVER_DAYS,
-  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, isDuplicateFollowUp,
+  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, isDuplicateFollowUp,
 };
