@@ -1,6 +1,7 @@
 "use client";
 
 import { Foldable } from "@/components/procurement/foldable";
+import { ButtonTip } from "@/components/procurement/button-tip";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
@@ -1050,22 +1051,26 @@ export default function PurchaseOrderDetailPage() {
           )}
           {isAmcPo && po.status === "ordered" && !po.amc_terminated_at && (
             <>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowRaiseBreakdown(true)}
-                disabled={actionLoading}
-              >
-                <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowAmcEventDialog(true)}
-                disabled={actionLoading}
-              >
-                Log scheduled visit
-              </Button>
+              <ButtonTip action="breakdown">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowRaiseBreakdown(true)}
+                  disabled={actionLoading}
+                >
+                  <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
+                </Button>
+              </ButtonTip>
+              <ButtonTip action="visit">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowAmcEventDialog(true)}
+                  disabled={actionLoading}
+                >
+                  Log scheduled visit
+                </Button>
+              </ButtonTip>
             </>
           )}
           {po.po_type !== "service" && !["cancelled", "partially_cancelled", "invoice_received"].includes(po.status) && (

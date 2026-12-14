@@ -13,6 +13,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { CYCLE_UNIT_LABEL, partitionBillsByCycle, serviceNextStep } from "@/lib/procurement/amc-billing";
 import type { ServicePoBillingCycle } from "@/lib/constants";
 import type { PoServiceReport } from "@/types";
+import { ButtonTip } from "@/components/procurement/button-tip";
 import { reportEditState } from "@/lib/procurement/service-report-edit";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
@@ -185,9 +186,11 @@ export function ServiceCyclesCard({
           title: `Next step: record the service report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
           body: "Upload the vendor's service report first. The invoice for this cycle unlocks after it.",
           action: (
-            <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
-              <ClipboardList className="h-4 w-4 mr-1" /> Record service report
-            </Button>
+            <ButtonTip action="report">
+              <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
+                <ClipboardList className="h-4 w-4 mr-1" /> Record service report
+              </Button>
+            </ButtonTip>
           ),
         };
       case "upload_invoice":
@@ -311,10 +314,12 @@ export function ServiceCyclesCard({
                         </span>
                       )}
                       {onFixReport && reportEditState(bill) !== "locked" && (
-                        <button type="button" className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline"
-                          onClick={() => onFixReport(sr.id, reportEditState(bill) === "invoice_pending")}>
-                          <Pencil className="h-3 w-3" /> Fix this report
-                        </button>
+                        <ButtonTip action="fixReport">
+                          <button type="button" className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline"
+                            onClick={() => onFixReport(sr.id, reportEditState(bill) === "invoice_pending")}>
+                            <Pencil className="h-3 w-3" /> Fix this report
+                          </button>
+                        </ButtonTip>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
