@@ -6,7 +6,7 @@
  * Only state facts that are true in the code. Where something has not been
  * checked, say so (undo: "unknown") rather than guess.
  */
-export type ActionKey = "report" | "breakdown" | "vendorReport" | "decide" | "repairBill";
+export type ActionKey = "report" | "fixReport" | "breakdown" | "vendorReport" | "decide" | "repairBill";
 
 export interface ActionInfo {
   key: ActionKey;
@@ -30,8 +30,19 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
     changes: "The cycle is marked serviced.",
     untouched: "No payment is made. Breakdowns are not affected.",
     message: "No message is sent. The next person finds it on the contract.",
-    undo: "It cannot be replaced yet. Ask an admin if the wrong file went in.",
+    undo: "Use Fix this report on the cycle to change the file, date or notes until its invoice is approved.",
     receipt: "Service report saved. The cycle invoice can now be uploaded.",
+  },
+  fixReport: {
+    key: "fixReport",
+    button: "Fix this report",
+    starts: "Changes the file, visit date or notes of a saved service report.",
+    goesTo: "The same cycle on the contract. The old file is kept in storage.",
+    changes: "Only the report. The cycle number never changes.",
+    untouched: "The invoice and any payment.",
+    message: "If the cycle's invoice is waiting for approval and the file changes, the approvers get a notification. Otherwise no message.",
+    undo: "You can fix it again until the invoice is approved. After that an admin must un-approve the invoice first.",
+    receipt: "Service report updated.",
   },
   breakdown: {
     key: "breakdown",
@@ -79,4 +90,4 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
   },
 };
 
-export const ACTION_ORDER: ActionKey[] = ["report", "breakdown", "vendorReport", "decide", "repairBill"];
+export const ACTION_ORDER: ActionKey[] = ["report", "fixReport", "breakdown", "vendorReport", "decide", "repairBill"];
