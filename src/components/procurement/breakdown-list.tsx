@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { DecideCoverDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
 import { BREAKDOWN_STATE_LABEL, breakdownState, canDecideNow, type BreakdownState } from "@/lib/procurement/amc-breakdown";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
+import { REPAIR_STAGE_LABEL, canRaiseRepairBill, currentRepairBill, repairStage, type RepairBillRef, type RepairStage } from "@/lib/procurement/amc-repair-bill";
 import { formatDate } from "@/lib/utils";
 
 export interface BreakdownRow {
@@ -22,6 +23,8 @@ export interface BreakdownRow {
   not_covered_reason?: string | null;
   report_file_url?: string | null;
   asset?: { asset_code: string; name: string } | null;
+  /** Only on a not-covered breakdown: the vendor's separate bill for it, status only. */
+  repair_bills?: RepairBillRef[];
 }
 
 const TONE: Record<BreakdownState, string> = {
@@ -31,7 +34,17 @@ const TONE: Record<BreakdownState, string> = {
   not_covered: "bg-purple-100 text-purple-700",
 };
 
-export function BreakdownChip({ state }: { state: BreakdownState }) {
+const STAGE_TONE: Record<RepairStage, string> = {
+  needed: "bg-purple-100 text-purple-700",
+  approval: "bg-blue-100 text-blue-700",
+  payment: "bg-blue-100 text-blue-700",
+  paid: "bg-green-100 text-green-700",
+};
+
+export function BreakdownChip({ state, stage }: { state: BreakdownState; stage?: RepairStage }) {
+  if (state === "not_covered" && stage) {
+    return <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${STAGE_TONE[stage]}`}>{REPAIR_STAGE_LABEL[stage]}</span>;
+  }
   return <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full font-medium ${TONE[state]}`}>{BREAKDOWN_STATE_LABEL[state]}</span>;
 }
 
@@ -61,7 +74,7 @@ export function BreakdownRows({ poId, rows, role, onChanged, compact }: {
               <div className="flex flex-wrap items-center gap-2">
                 <Wrench className="h-3.5 w-3.5 text-muted-foreground" />
                 <span className="text-sm font-medium">{r.issue_description}</span>
-                <BreakdownChip state={state} />
+                <BreakdownChip state={state} stage={state === "not_covered" ? repairStage(r.repair_bills) : undefined} />
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {r.asset ? `${r.asset.asset_code} · ` : ""}raised {formatDate(r.event_date)}
@@ -78,10 +91,15 @@ export function BreakdownRows({ poId, rows, role, onChanged, compact }: {
               )}
               {state === "not_covered" && (
                 <p className="text-xs text-muted-foreground mt-1">
-                  Not covered{r.not_covered_reason ? `: ${r.not_covered_reason}` : ""}. The vendor bills this separately. It does not affect the scheduled service report or its payment.{" "}
-                  <Link href="/procurement/bills" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={(e) => e.stopPropagation()}>
-                    <Receipt className="h-3 w-3" /> Vendor Bills
-                  </Link>
+                  Not covered{r.not_covered_reason ? `: ${r.not_covered_reason}` : ""}. The vendor bills this separately. It does not affect the scheduled service report or its payment.
+                  {(() => {
+                    const bill = currentRepairBill(r.repair_bills);
+                    return bill ? (
+                      <>{" "}<Link href={`/procurement/bills/${bill.id}`} className="inline-flex items-center gap-1 text-primary hover:underline" onClick={(e) => e.stopPropagation()}>
+                        <Receipt className="h-3 w-3" /> Bill {bill.bill_number}
+                      </Link></>
+                    ) : null;
+                  })()}
                 </p>
               )}
               {!compact && state === "covered" && <p className="text-xs text-muted-foreground mt-1">Covered by the AMC. No bill, nothing to pay.</p>}
@@ -90,7 +108,12 @@ export function BreakdownRows({ poId, rows, role, onChanged, compact }: {
               {state === "open" && canRecordServiceReport(role) && (
                 <Button size="sm" onClick={() => setReportFor(r)}><Upload className="h-4 w-4 mr-1" /> Upload vendor&apos;s report</Button>
               )}
-              {canDecideNow(state, role) && (
+              {state === "not_covered" && repairStage(r.repair_bills) === "needed" && canRaiseRepairBill(role) && (
+                <Button size="sm" asChild>
+                  <Link href={`/procurement/bills/new?repair=${r.id}&amc_po=${poId}`}><Receipt className="h-4 w-4 mr-1" /> Upload repair bill</Link>
+                </Button>
+              )}
+              {canDecideNow(state, role) && repairStage(r.repair_bills) === "needed" && (
                 <Button size="sm" variant={state === "check" ? "default" : "outline"} onClick={() => setDecideFor(r)}>
                   {state === "check" ? "Decide cover" : "Change"}
                 </Button>

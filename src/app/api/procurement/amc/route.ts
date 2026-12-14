@@ -6,6 +6,8 @@ import type { AssetForAmc } from "@/lib/procurement/amc-received";
 import { computeAmcCommitted } from "@/lib/procurement/amc-budget";
 import { amcReportState } from "@/lib/procurement/amc-report-state";
 import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
+import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
+import { repairStage } from "@/lib/procurement/amc-repair-bill";
 
 function getCurrentFY(date = new Date()): number {
   const month = date.getMonth() + 1;
@@ -186,7 +188,12 @@ export async function GET(request: NextRequest) {
       .or("cover_status.is.null,cover_status.neq.covered")
       .order("event_date", { ascending: false });
     if (!bdError) {
-      for (const b of bds ?? []) {
+      const repairBills = await loadRepairBills((bds ?? []).filter((b) => b.cover_status === "not_covered").map((b) => b.id));
+      for (const b0 of bds ?? []) {
+        const bills = repairBills.get(b0.id) ?? [];
+        // Once its repair bill is paid a not-covered breakdown has nothing left to do.
+        if (b0.cover_status === "not_covered" && repairStage(bills) === "paid") continue;
+        const b = { ...b0, repair_bills: bills };
         const list = openBreakdowns.get(b.po_id) ?? [];
         list.push(b);
         openBreakdowns.set(b.po_id, list);
