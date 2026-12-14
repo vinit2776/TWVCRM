@@ -37,6 +37,20 @@ export async function GET(request: NextRequest) {
   const dry = new URL(request.url).searchParams.get("dry") === "1";
   const admin = createAdminClient();
 
+  // This sweep belongs to the bridge-sync. While that is switched off, the only
+  // statements it would find are Tally Inbox uploads that accounts has not sent
+  // yet, and it would email the customer a CRM-built copy behind their back
+  // (and mark it delivered, which then blocks Replace invoice).
+  const { data: syncSetting } = await admin
+    .from("app_settings")
+    .select("value")
+    .eq("key", "tally_sync_enabled")
+    .maybeSingle();
+  if (syncSetting?.value !== "true") {
+    await pingCronHealth("cron/tally-reconcile", "ok", { skipped: "tally_sync_enabled is off" });
+    return NextResponse.json({ ok: true, skipped: "tally_sync_enabled is off" });
+  }
+
   // Undelivered, already-issued Tally invoices. Matches the partial index
   // billing_statements_tally_undelivered_idx from migration 00238.
   const { data: stuck, error } = await admin

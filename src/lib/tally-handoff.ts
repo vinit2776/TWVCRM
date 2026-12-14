@@ -474,6 +474,10 @@ export interface InboxRow {
   total_paid: number;                // sum of payments_received amounts
   /** ISO timestamp of the last time the GST invoice email was successfully sent. */
   gst_invoice_sent_at: string | null;
+  /** When the invoice first reached the customer by any route, even if the
+   *  workflow state still says "ready to send". Optional: single-row callers
+   *  outside the inbox don't need it. */
+  delivered_at?: string | null;
 }
 
 // -----------------------------------------------------------------------------

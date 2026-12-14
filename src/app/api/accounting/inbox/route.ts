@@ -756,6 +756,7 @@ export async function GET(req: NextRequest) {
       payments_received: payments,
       total_paid: totalPaid,
       gst_invoice_sent_at: s.gst_invoice_sent_at ?? null,
+      delivered_at: s.tally_delivered_at ?? null,
     };
   });
 

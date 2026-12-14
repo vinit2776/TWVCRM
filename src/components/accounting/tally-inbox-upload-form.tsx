@@ -91,7 +91,10 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const [unverifiedOverride, setUnverifiedOverride] = useState(false);
   // Replacing an invoice the customer already has takes two steps by the same
   // user: fill in + give a reason, then retype the old invoice number to confirm.
-  const replaceSent = replace && row.handoff_state !== "ready_to_send";
+  // An invoice can have reached the customer while the state still says
+  // "ready to send" (the old bridge sweep emailed some itself), so delivery
+  // counts too. The server re-checks this and has the final say.
+  const replaceSent = replace && (row.handoff_state !== "ready_to_send" || !!row.delivered_at || !!row.gst_invoice_sent_at);
   const oldInvoiceNumber = row.latest_upload?.tally_invoice_number ?? "";
   const [replaceReason, setReplaceReason] = useState("");
   const [confirmStep, setConfirmStep] = useState(false);
