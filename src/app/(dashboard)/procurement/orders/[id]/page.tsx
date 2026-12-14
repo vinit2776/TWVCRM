@@ -2,6 +2,7 @@
 
 import { Foldable } from "@/components/procurement/foldable";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
+import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, receiptHref, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
@@ -253,6 +254,7 @@ export default function PurchaseOrderDetailPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLog[]>([]);
 
   const [actionDialog, setActionDialog] = useState<ActionType | null>(null);
+  const [fixReport, setFixReport] = useState<{ id: string; invoicePending: boolean } | null>(null);
 
   // Mark Ordered
   // (no extra state needed)
@@ -894,6 +896,7 @@ export default function PurchaseOrderDetailPage() {
           reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
           bills={(po.vendor_bills ?? []) as CycleBill[]}
           onRecordReport={() => {
+            setFixReport(null);
             setActionDialog("record_service_report");
           }}
           onUploadInvoice={() => {
@@ -910,6 +913,7 @@ export default function PurchaseOrderDetailPage() {
           }}
           onEditInvoice={openEditInvoice}
           canTie={user?.role === "admin"}
+          onFixReport={canRecordServiceReport(user?.role) ? (id, invoicePending) => { setFixReport({ id, invoicePending }); setActionDialog("record_service_report"); } : undefined}
           onChanged={fetchPo}
         />
   );
@@ -2055,8 +2059,10 @@ export default function PurchaseOrderDetailPage() {
       {/* ── Record Service Report dialog ─────────────────────────────────── */}
       <ServiceReportDialog
         open={actionDialog === "record_service_report"}
-        onOpenChange={(o) => { if (!o) setActionDialog(null); }}
+        onOpenChange={(o) => { if (!o) { setActionDialog(null); setFixReport(null); } }}
         po={po}
+        editReportId={fixReport?.id ?? null}
+        invoicePending={fixReport?.invoicePending}
         reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
         bills={po.vendor_bills ?? []}
         onSaved={fetchPo}
