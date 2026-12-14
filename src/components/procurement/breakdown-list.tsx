@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Paperclip, Receipt, Upload, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ButtonTip } from "@/components/procurement/button-tip";
 import { DecideCoverDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
 import { BREAKDOWN_STATE_LABEL, breakdownState, canDecideNow, type BreakdownState } from "@/lib/procurement/amc-breakdown";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
@@ -106,17 +107,21 @@ export function BreakdownRows({ poId, rows, role, onChanged, compact }: {
             </div>
             <div className="flex gap-2">
               {state === "open" && canRecordServiceReport(role) && (
-                <Button size="sm" onClick={() => setReportFor(r)}><Upload className="h-4 w-4 mr-1" /> Upload vendor&apos;s report</Button>
+                <ButtonTip action="vendorReport"><Button size="sm" onClick={() => setReportFor(r)}><Upload className="h-4 w-4 mr-1" /> Upload vendor&apos;s report</Button></ButtonTip>
               )}
               {state === "not_covered" && repairStage(r.repair_bills) === "needed" && canRaiseRepairBill(role) && (
-                <Button size="sm" asChild>
-                  <Link href={`/procurement/bills/new?repair=${r.id}&amc_po=${poId}`}><Receipt className="h-4 w-4 mr-1" /> Upload repair bill</Link>
-                </Button>
+                <ButtonTip action="repairBill">
+                  <Button size="sm" asChild>
+                    <Link href={`/procurement/bills/new?repair=${r.id}&amc_po=${poId}`}><Receipt className="h-4 w-4 mr-1" /> Upload repair bill</Link>
+                  </Button>
+                </ButtonTip>
               )}
               {canDecideNow(state, role) && repairStage(r.repair_bills) === "needed" && (
-                <Button size="sm" variant={state === "check" ? "default" : "outline"} onClick={() => setDecideFor(r)}>
-                  {state === "check" ? "Decide cover" : "Change"}
-                </Button>
+                <ButtonTip action="decide">
+                  <Button size="sm" variant={state === "check" ? "default" : "outline"} onClick={() => setDecideFor(r)}>
+                    {state === "check" ? "Decide cover" : "Change"}
+                  </Button>
+                </ButtonTip>
               )}
             </div>
           </div>

@@ -5,6 +5,7 @@ import { Loader2, Paperclip, Upload, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AmcEventDialog } from "@/components/procurement/amc-event-dialog";
+import { ButtonTip } from "@/components/procurement/button-tip";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
 import { RaiseBreakdownDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
 import type { BreakdownRow } from "@/components/procurement/breakdown-list";
@@ -116,20 +117,26 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
     // The card behind is clickable; nothing in here (dialogs included) should open the contract.
     <div className="flex flex-col items-end gap-1.5" onClick={(e) => e.stopPropagation()}>
       {canRecord && next && (
-        <Button size="sm" variant={next.started ? "default" : "outline"} onClick={() => setReportOpen(true)}>
-          <Upload className="h-4 w-4 mr-1" /> Upload report #{next.cycle}
-        </Button>
+        <ButtonTip action="report">
+          <Button size="sm" variant={next.started ? "default" : "outline"} onClick={() => setReportOpen(true)}>
+            <Upload className="h-4 w-4 mr-1" /> Upload report #{next.cycle}
+          </Button>
+        </ButtonTip>
       )}
       {canRecord && row.report_state && (
-        <Button size="sm" variant="outline" onClick={() => setRaiseOpen(true)}>
-          <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
-        </Button>
+        <ButtonTip action="breakdown">
+          <Button size="sm" variant="outline" onClick={() => setRaiseOpen(true)}>
+            <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
+          </Button>
+        </ButtonTip>
       )}
       {showCallButton && row.report_state && (
-        <button type="button" className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-60" onClick={openCall} disabled={loadingCall}>
-          {loadingCall && <Loader2 className="h-3 w-3 animate-spin" />}
-          Log a scheduled visit
-        </button>
+        <ButtonTip action="visit">
+          <button type="button" className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-60" onClick={openCall} disabled={loadingCall}>
+            {loadingCall && <Loader2 className="h-3 w-3 animate-spin" />}
+            Log a scheduled visit
+          </button>
+        </ButtonTip>
       )}
       {row.service_reports.filter((r) => r.report_file_url).map((r) => (
         <a key={r.id} href={r.report_file_url!} target="_blank" rel="noopener noreferrer"

@@ -6,7 +6,7 @@
  * Only state facts that are true in the code. Where something has not been
  * checked, say so (undo: "unknown") rather than guess.
  */
-export type ActionKey = "report" | "fixReport" | "breakdown" | "vendorReport" | "decide" | "repairBill";
+export type ActionKey = "report" | "visit" | "fixReport" | "breakdown" | "vendorReport" | "decide" | "repairBill";
 
 export interface ActionInfo {
   key: ActionKey;
@@ -32,6 +32,17 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
     message: "No message is sent. The next person finds it on the contract.",
     undo: "Use Fix this report on the cycle to change the file, date or notes until its invoice is approved.",
     receipt: "Service report saved. The cycle invoice can now be uploaded.",
+  },
+  visit: {
+    key: "visit",
+    button: "Log scheduled visit",
+    starts: "Adds a scheduled visit or support call to this contract's visit count.",
+    goesTo: "The contract's visit list.",
+    changes: "The visits-used count.",
+    untouched: "The service report, any invoice and any payment. It is not a breakdown.",
+    message: "No message is sent.",
+    undo: "Not checked yet.",
+    receipt: "Visit logged.",
   },
   fixReport: {
     key: "fixReport",
@@ -90,4 +101,10 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
   },
 };
 
-export const ACTION_ORDER: ActionKey[] = ["report", "fixReport", "breakdown", "vendorReport", "decide", "repairBill"];
+export const ACTION_ORDER: ActionKey[] = ["report", "visit", "fixReport", "breakdown", "vendorReport", "decide", "repairBill"];
+
+/** One or two sentences for a hover tip: what pressing it does, where it goes, who hears about it. */
+export function tipText(key: ActionKey): string {
+  const a = AMC_ACTIONS[key];
+  return `${a.starts} ${a.goesTo} ${a.message}`;
+}
