@@ -87,6 +87,10 @@
       "schedule": "15 5 * * *"
     },
     {
+      "path": "/api/cron/amc-reminders",
+      "schedule": "30 5 * * *"
+    },
+    {
       "path": "/api/cron/rent-gap-alert",
       "schedule": "30 4 * * *"
     },

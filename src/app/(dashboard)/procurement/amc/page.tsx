@@ -26,6 +26,7 @@ import { BreakdownRows } from "@/components/procurement/breakdown-list";
 import { AmcReportActions, BreakdownChips, ReportStateChip, type ReportRow } from "@/components/procurement/amc-report-actions";
 import { canRecordServiceReport, hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { VendorUploadsReview } from "@/components/procurement/vendor-uploads-review";
 import { TODO_LABEL, TODO_ORDER, todoGroup, type TodoGroup } from "@/lib/procurement/amc-todo";
 
 interface ServiceEvent {
@@ -438,6 +439,9 @@ export default function AmcRegisterPage() {
           </SelectContent>
         </Select>
       </div>
+
+      {/* Files vendors sent by QR, waiting for a check */}
+      {view === "todo" && canRecord && <VendorUploadsReview onChanged={fetchAmc} />}
 
       {/* List */}
       {loading && rows.length === 0 ? (
