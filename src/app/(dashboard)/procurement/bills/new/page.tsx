@@ -29,6 +29,7 @@ import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-clie
 import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
 import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
+import { WhatHappens } from "@/components/procurement/what-happens";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
   if (!po.purchase_order_items || !po.po_delivery_receipts) return null;
@@ -755,6 +756,7 @@ function NewVendorBillForm() {
               This is the vendor&apos;s <strong>repair bill</strong> for a breakdown on <strong>{repairInfo.po_number}</strong> that the AMC does not cover: {repairInfo.issue_description}. It is separate from the contract&apos;s service invoices.
             </p>
           )}
+          {repairInfo && <WhatHappens action="repairBill" />}
 
           {spendInfo && (
             <p className="text-sm rounded-md border border-teal-300 bg-teal-50 px-3 py-2">

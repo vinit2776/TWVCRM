@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { notifyRoles } from "@/lib/notify-roles";
 import { logAudit } from "@/lib/audit";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { canDecideCover, canRecordServiceReport } from "@/lib/procurement/amc-access";
@@ -103,6 +104,19 @@ export async function POST(
     performedBy: dbUser.id,
     changes: { amc_breakdown_cover: { old: ev.cover_status ?? null, new: body.cover_status } },
   });
+
+  // Tell the office admin when the next step is theirs. Best-effort: a failed push never undoes the save.
+  const needsDecision = body.cover_status === "unsure";
+  const needsBill = body.cover_status === "not_covered" && dbUser.role !== "office_admin";
+  if (needsDecision || needsBill) {
+    const { data: po } = await supabase.from("purchase_orders").select("po_number").eq("id", poId).single();
+    notifyRoles(createAdminClient(), ["office_admin"], {
+      title: needsDecision ? "Breakdown needs a cover decision" : "Breakdown needs a repair bill",
+      body: `${po?.po_number ?? "AMC contract"}: ${needsDecision ? "decide whether the AMC covers it" : "not covered, upload the vendor's repair bill"}`,
+      url: `/procurement/orders/${poId}`,
+      tag: `amc-breakdown-${eventId}`,
+    }).catch((err) => console.error("[push] breakdown notification failed:", err));
+  }
 
   return NextResponse.json({ success: true });
 }

@@ -12,6 +12,7 @@ import { FileAttachment, FileDropzone, uploadFile } from "@/components/procureme
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { cycleSpan, outsideCycleWarning } from "@/lib/procurement/service-report-period";
 import { formatDate } from "@/lib/utils";
+import { WhatHappens, showReceipt } from "@/components/procurement/what-happens";
 
 interface Props {
   open: boolean;
@@ -83,7 +84,7 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, on
         toast.error(typeof json.error === "string" ? json.error : "Failed to record service report");
         return;
       }
-      toast.success(`Service report for Cycle ${cycle} recorded`);
+      showReceipt(`Service report for cycle ${cycle} saved. The cycle invoice can now be uploaded.`, po.id);
       onOpenChange(false);
       await onSaved();
     } finally {
@@ -165,6 +166,7 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, on
             <Label>Notes</Label>
             <Textarea placeholder="Optional notes about this service cycle..." value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
           </div>
+          <WhatHappens action="report" />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
