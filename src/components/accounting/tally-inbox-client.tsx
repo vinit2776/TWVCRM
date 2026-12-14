@@ -443,9 +443,11 @@ export function TallyInboxClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refetch when tab or search term changes
+  // Refetch when tab or search term changes. A new search starts the Closed
+  // list back at page 1 (results are paged after the search).
   useEffect(() => {
-    void load();
+    setClosedPage(1);
+    void load({ page: 1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, searchTerm]);
 

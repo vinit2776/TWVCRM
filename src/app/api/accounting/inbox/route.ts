@@ -87,9 +87,7 @@ export async function GET(req: NextRequest) {
 
   // Pull statements by tab. We select the columns the UI needs plus
   // contract → lead via the standard FK joins (same pattern as receivables).
-  let query = supabase
-    .from("billing_statements")
-    .select(`
+  const statementSelect = `
       id, statement_number, period_start, period_end,
       total_amount, payment_status, handoff_state, updated_at, po_number, notes,
       created_at, proforma_sent_at, tally_delivered_at,
@@ -134,7 +132,13 @@ export async function GET(req: NextRequest) {
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
-    `);
+    `;
+  let query = supabase.from("billing_statements").select(statementSelect);
+
+  // A search on the Closed tab has to look at every closed statement, not just
+  // the current page: the search runs in JS below (it spans joined fields), so
+  // the page is cut from the filtered list afterwards instead of in SQL.
+  const closedSearch = tab === "closed" && !singleId && !!q;
 
   if (singleId) {
     // Single-row mode: return exactly that statement regardless of state.
@@ -144,8 +148,11 @@ export async function GET(req: NextRequest) {
   } else if (tab === "closed") {
     query = query
       .or("handoff_state.eq.complete,voided_at.not.is.null")
-      .order("updated_at", { ascending: false })
-      .range((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE);
+      .order("updated_at", { ascending: false });
+    // One extra row past the page is the has_more sentinel (trimmed at the end).
+    if (!closedSearch) {
+      query = query.range((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE);
+    }
   } else {
     // A pending cancellation is a task whatever state the invoice was in, so
     // it is pulled in even when its handoff_state is not otherwise actionable.
@@ -155,7 +162,35 @@ export async function GET(req: NextRequest) {
       .order("updated_at", { ascending: true });
   }
 
-  const { data: statements, error } = await query;
+  let statements: unknown[] | null = null;
+  let error: { message: string } | null = null;
+  if (closedSearch) {
+    // PostgREST caps a response at max_rows (1000), so read the closed list in
+    // batches until a short batch comes back.
+    const BATCH = 1000;
+    const all: unknown[] = [];
+    for (let from = 0; ; from += BATCH) {
+      const res = await supabase
+        .from("billing_statements")
+        .select(statementSelect)
+        .or("handoff_state.eq.complete,voided_at.not.is.null")
+        .order("updated_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + BATCH - 1);
+      if (res.error) {
+        error = res.error;
+        break;
+      }
+      const batch = (res.data || []) as unknown[];
+      all.push(...batch);
+      if (batch.length < BATCH) break;
+    }
+    statements = all;
+  } else {
+    const res = await query;
+    statements = res.data as unknown[] | null;
+    error = res.error;
+  }
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -291,11 +326,12 @@ export async function GET(req: NextRequest) {
     aggregator: InboxAggregator | null;
   }>;
 
-  // JS post-filter for search. The result set is already capped (closed=200,
-  // open=unbounded but realistically small). Doing this in JS keeps the
-  // search flexible across joined fields (customer name, GSTIN) without
-  // fighting PostgREST's nested-OR syntax.
-  const filtered = q
+  // JS post-filter for search. Doing this in JS keeps the search flexible
+  // across joined fields (customer name, GSTIN) without fighting PostgREST's
+  // nested-OR syntax. Open is unbounded but realistically small; Closed is one
+  // page of 50 without a search, or every closed statement with one (paged
+  // just below, after the filter).
+  const searched = q
     ? statementList.filter((s) => {
         const lc = q.toLowerCase();
         const haystack: string[] = [
@@ -333,6 +369,12 @@ export async function GET(req: NextRequest) {
         return haystack.some((h) => h.toLowerCase().includes(lc));
       })
     : statementList;
+
+  // Closed-tab search: cut the requested page (plus the has_more sentinel row)
+  // from the filtered list, so paging and "Next" follow the search results.
+  const filtered = closedSearch
+    ? searched.slice((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE + 1)
+    : searched;
 
   const statementIds = filtered.map((s) => s.id);
 
