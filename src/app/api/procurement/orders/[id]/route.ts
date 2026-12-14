@@ -1,4 +1,5 @@
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
+import { hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
@@ -101,6 +102,12 @@ export async function GET(
     .single();
 
   if (error || !data) return NextResponse.json({ error: "Purchase order not found" }, { status: 404 });
+
+  // The order carries amounts throughout (items, bills, history), so an AMC order isn't served at all.
+  const isAmc = data.purchase_requests?.expenditure_type === "amc" || !!data.amc_start_date;
+  if (isAmc && hidesAmcAmounts(dbUser.role)) {
+    return NextResponse.json({ error: "Upload visit reports from AMC Contracts", code: "amc_amounts_restricted" }, { status: 403 });
+  }
 
   // Fetch audit trail for this PO (for activity timeline)
   const { data: auditEvents } = await supabase

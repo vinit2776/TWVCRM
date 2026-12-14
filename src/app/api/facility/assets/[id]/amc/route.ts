@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { poIdsCoveringAsset } from "@/lib/procurement/amc-assets";
+import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
 
 /**
  * GET /api/facility/assets/[id]/amc
@@ -20,6 +21,8 @@ export async function GET(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { data: dbUser } = await supabase.from("users").select("role").eq("auth_id", user.id).single();
+  if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
 
   // Fetch AMC contracts covering this asset (one PO may cover several assets)
   const coveringPoIds = await poIdsCoveringAsset(supabase, assetId);
@@ -99,7 +102,7 @@ export async function GET(
   }
 
   return NextResponse.json({
-    contracts: contracts || [],
+    contracts: hidesAmcAmounts(dbUser.role) ? (contracts || []).map(withoutAmounts) : contracts || [],
     events: events || [],
     service_reports: serviceReports,
   });

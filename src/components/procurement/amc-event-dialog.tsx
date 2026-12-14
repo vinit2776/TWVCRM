@@ -73,6 +73,9 @@ export function AmcEventDialog({
   const countsAsVisit = countsTowardVisits(eventType);
   const atLimit = countsAsVisit && visitsCovered !== null && usedHere >= visitsCovered;
 
+  // Breakdown and remote help are calls; the other two are scheduled visits.
+  const dialogTitle = countsAsVisit ? "Log service visit" : "Log breakdown call";
+
   function reset() {
     setEventType("breakdown");
     setEventDate(new Date().toISOString().split("T")[0]);
@@ -153,8 +156,12 @@ export function AmcEventDialog({
     <Dialog open={open} onOpenChange={(o) => { if (!uploading) { onOpenChange(o); if (!o) reset(); } }}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Log Breakdown Visit #{eventNumber}</DialogTitle>
+          <DialogTitle>{dialogTitle} #{eventNumber}</DialogTitle>
         </DialogHeader>
+
+        <p className="text-xs text-muted-foreground">
+          This does not unlock payment. To get a visit invoiced, upload the vendor&apos;s service report.
+        </p>
 
         {/* Visit limit warning */}
         {atLimit && (
@@ -311,7 +318,7 @@ export function AmcEventDialog({
           </Button>
           <Button onClick={handleSubmit} disabled={uploading || !issueDescription.trim()}>
             {uploading && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-            Log Visit #{eventNumber}
+            Save #{eventNumber}
           </Button>
         </DialogFooter>
       </DialogContent>
