@@ -22,7 +22,8 @@ import type { ServicePoBillingCycle } from "@/lib/constants";
 import { billingProgress, CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import type { AmcStatus, Company } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
-import { AmcReportActions, ReportStateChip, type ReportRow } from "@/components/procurement/amc-report-actions";
+import { BreakdownRows } from "@/components/procurement/breakdown-list";
+import { AmcReportActions, BreakdownChips, ReportStateChip, type ReportRow } from "@/components/procurement/amc-report-actions";
 import { canRecordServiceReport, hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { pushTrailEntry } from "@/lib/nav-trail";
 
@@ -68,6 +69,7 @@ interface AmcRow {
   service_start_date?: string | null;
   service_reports: ReportRow["service_reports"];
   report_state: ReportRow["report_state"];
+  breakdowns?: ReportRow["breakdowns"];
 }
 
 const EVENT_TYPE_LABEL: Record<ServiceEvent["event_type"], string> = {
@@ -460,6 +462,7 @@ export default function AmcRegisterPage() {
                           {AMC_STATUS_LABELS[row.amc_status]}
                         </span>
                         <ReportStateChip row={row} />
+                        <BreakdownChips row={row} />
                         {PAYMENT_STATE_BADGE[row.payment_state] && (
                           <span
                             className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium ${PAYMENT_STATE_BADGE[row.payment_state]!.className}`}
@@ -606,6 +609,18 @@ export default function AmcRegisterPage() {
                     </div>
                   </div>
 
+                  {(row.breakdowns?.length ?? 0) > 0 && (
+                    <div className="mt-3">
+                      <BreakdownRows
+                        compact
+                        poId={row.id}
+                        rows={row.breakdowns ?? []}
+                        role={user?.role}
+                        onChanged={() => { setEventsCache(new Map()); setExpandedIds(new Set()); fetchAmc(); }}
+                      />
+                    </div>
+                  )}
+
                   {/* Scope: what's covered / not covered */}
                   {(row.amc_scope_covered || row.amc_scope_exclusions) && (
                     <div className="mt-3 pt-3 border-t grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -740,7 +755,7 @@ export default function AmcRegisterPage() {
       <p className="text-xs text-muted-foreground">
         AMC contracts are purchase orders linked to an{" "}
         <Link href="/procurement/requests" className="underline">AMC Material Request</Link>.{" "}
-        {listOnly ? "Use the buttons on each contract to upload a report or log a visit." : "Open any contract to log visits or update contact details."}
+        {listOnly ? "Use the buttons on each contract to upload a report, report a breakdown or log a scheduled visit." : "Open any contract to log visits or update contact details."}
       </p>
     </div>
   );
