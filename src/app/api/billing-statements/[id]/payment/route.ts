@@ -12,6 +12,7 @@ import { OVERPAYMENT_CODE, overpaymentMessage } from "@/lib/overpayment-guard";
 import { isFutureDate } from "@/lib/payment-dates";
 import { totalPaid } from "@/lib/settlement";
 import { recordBookingPiPayment } from "@/lib/booking-pi-statement-server";
+import { resolveDepositContractForStatement } from "@/lib/deposit-adjustment-contract";
 import { DEPOSIT_ADJUSTMENT_MODE, DEPOSIT_OVERRIDE_NOTE_MARKER, evaluateDepositGuard } from "@/lib/deposit-payment-guard";
 
 /**
@@ -181,9 +182,10 @@ export async function POST(
   // Fails open (null) if the balance can't be read — a lookup outage must not
   // stop genuine receipts being recorded.
   let depositAvailable: number | null = null;
-  if (statement.contract_id) {
+  const depositContractId = await resolveDepositContractForStatement(createAdminClient(), statement);
+  if (depositContractId) {
     const { data: bal, error: balErr } = await createAdminClient()
-      .rpc("get_deposit_available_balance", { p_contract_id: statement.contract_id });
+      .rpc("get_deposit_available_balance", { p_contract_id: depositContractId });
     if (balErr) console.error("[payment] deposit balance lookup failed:", balErr.message);
     else depositAvailable = Number(bal?.[0]?.available ?? 0);
   }
