@@ -263,8 +263,22 @@ export async function POST(
   const REPLACEABLE_STATES = ["ready_to_send", "gst_sent_awaiting_payment", "gst_sent"];
   const replaceReason = (meta.replace_reason ?? "").trim();
   // True when the customer already has the invoice being replaced. Replacing it
-  // is a deliberate act on a sent tax invoice, so it needs a recorded reason.
-  const replacingSent = meta.replace === true && statement.handoff_state !== "ready_to_send";
+  // is a deliberate act on a sent tax invoice, so it needs a recorded reason and
+  // the corrected copy is re-sent. A "ready_to_send" invoice can still have gone
+  // out (the old bridge sweep emailed some itself, or an email was sent without
+  // the state moving on), so delivery is checked as well as the state.
+  let alreadyDelivered = statement.handoff_state !== "ready_to_send" || !!statement.tally_delivered_at;
+  if (meta.replace === true && !alreadyDelivered) {
+    const { data: sentRows } = await adminClient
+      .from("billing_send_log")
+      .select("id")
+      .eq("billing_statement_id", statement.id)
+      .eq("send_type", "gst_invoice")
+      .eq("status", "sent")
+      .limit(1);
+    alreadyDelivered = (sentRows ?? []).length > 0;
+  }
+  const replacingSent = meta.replace === true && alreadyDelivered;
 
   if (meta.replace === true) {
     if (live.length === 0) return conflict("There is no uploaded invoice to replace.");
@@ -284,20 +298,6 @@ export async function POST(
         || live.some((u) => sameInvoiceNumber(u.tally_invoice_number, meta.confirm_replace_number));
       if (!typedOk) {
         return badRequest("Confirmation failed: type the invoice number you are uploading to confirm.");
-      }
-    } else {
-      if (statement.tally_delivered_at) {
-        return conflict("This invoice was already delivered, so it can't be replaced here.");
-      }
-      const { data: sentRows } = await adminClient
-        .from("billing_send_log")
-        .select("id")
-        .eq("billing_statement_id", statement.id)
-        .eq("send_type", "gst_invoice")
-        .eq("status", "sent")
-        .limit(1);
-      if ((sentRows ?? []).length > 0) {
-        return conflict("This invoice was already emailed to the customer, so it can't be replaced from this state.");
       }
     }
   } else if (live.length > 0 && !isInitialState) {

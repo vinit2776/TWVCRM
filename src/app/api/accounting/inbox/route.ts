@@ -756,6 +756,7 @@ export async function GET(req: NextRequest) {
       payments_received: payments,
       total_paid: totalPaid,
       gst_invoice_sent_at: s.gst_invoice_sent_at ?? null,
+      delivered_at: s.tally_delivered_at ?? null,
     };
   });
 
@@ -1300,6 +1301,46 @@ function buildTimelineEvents(args: {
       trigger?: string;
       _actor_label?: { new: string };
     } | null;
+    // A replaced invoice: old and new numbers, and the reason when it had
+    // already reached the customer. The old upload stays listed as superseded.
+    if (a.action === "replace" && a.changes?.gst_invoice_upload) {
+      const r = a.changes as {
+        gst_invoice_upload: { old: string | null; new: string | null };
+        replaced_after_sent?: { new: boolean };
+        replace_reason?: { new: string | null };
+      };
+      const by = a.performer?.full_name ? ` — by ${a.performer.full_name}` : "";
+      const afterSent = !!r.replaced_after_sent?.new;
+      events.push({
+        kind: "gst_replaced",
+        at: a.created_at,
+        label: `GST invoice replaced: ${r.gst_invoice_upload.old ?? "?"} → ${r.gst_invoice_upload.new ?? "?"}${by}`,
+        note: afterSent
+          ? `After it was sent to the customer. Reason: ${r.replace_reason?.new || "none recorded"}`
+          : null,
+        details: {
+          old_invoice_number: r.gst_invoice_upload.old,
+          new_invoice_number: r.gst_invoice_upload.new,
+          replaced_after_sent: afterSent,
+          replace_reason: r.replace_reason?.new ?? null,
+          performed_by_name: a.performer?.full_name ?? null,
+        },
+      });
+      continue;
+    }
+    // The corrected invoice being emailed after a replace.
+    if (a.action === "email_resent" && (a.changes as { trigger?: string } | null)?.trigger === "replaced_invoice_resend") {
+      const e = a.changes as { recipient?: string; invoice_number?: string };
+      events.push({
+        kind: "gst_sent",
+        at: a.created_at,
+        label: `Corrected GST invoice ${e.invoice_number ?? ""} emailed`.replace(/\s+/g, " ").trim()
+          + (a.performer?.full_name ? ` — by ${a.performer.full_name}` : ""),
+        note: e.recipient ? `To ${e.recipient}` : null,
+        details: { recipient: e.recipient ?? null, invoice_number: e.invoice_number ?? null, replacement: true },
+      });
+      continue;
+    }
     if (!c?.handoff_state) continue;
     const fromLabel = c.handoff_state.old
       ? (HANDOFF_STATE_LABELS[c.handoff_state.old as HandoffState] ?? c.handoff_state.old)

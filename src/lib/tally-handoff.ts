@@ -382,6 +382,7 @@ export type TimelineEventKind =
   | "gst_uploaded"
   | "gst_sent"
   | "state_changed"
+  | "gst_replaced"
   | "voided";
 
 export interface TimelineEvent {
@@ -389,6 +390,8 @@ export interface TimelineEvent {
   at: string; // ISO timestamp
   label: string; // human-readable one-line summary
   details: Record<string, unknown>; // structured context (amount, mode, etc.)
+  /** Optional second line shown in full under the label (e.g. a replace reason). */
+  note?: string | null;
 }
 
 export interface InboxRow {
@@ -474,6 +477,10 @@ export interface InboxRow {
   total_paid: number;                // sum of payments_received amounts
   /** ISO timestamp of the last time the GST invoice email was successfully sent. */
   gst_invoice_sent_at: string | null;
+  /** When the invoice first reached the customer by any route, even if the
+   *  workflow state still says "ready to send". Optional: single-row callers
+   *  outside the inbox don't need it. */
+  delivered_at?: string | null;
 }
 
 // -----------------------------------------------------------------------------
