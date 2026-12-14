@@ -14,6 +14,7 @@ export const DEPOSIT_UNAVAILABLE_LABELS: Record<DepositUnavailableReason, string
   deposit_pending: "deposit not paid yet",
   no_deposit: "no deposit collected",
   fully_committed: "fully used or pending approval",
+  no_contract: "customer has no contract",
 };
 
 /** Same rule the server enforces, so the warning appears exactly when a submit would be refused. */

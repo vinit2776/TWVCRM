@@ -934,6 +934,7 @@ export interface DepositAdjustment {
   // Joined display fields (populated by API routes, not stored)
   requested_by_name?: string;
   approved_by_name?: string;
+  invoice_label?: string | null;
   rejected_by_name?: string;
   reversed_by_name?: string;
 }
@@ -944,7 +945,9 @@ export type DepositUnavailableReason =
   | "no_proposal"
   | "deposit_pending"
   | "no_deposit"
-  | "fully_committed";
+  | "fully_committed"
+  // The invoice's customer has no contract at all (billing-statement route only).
+  | "no_contract";
 
 export interface DepositBalance {
   // Chain root of the CALLING contract — informational/back-compat only

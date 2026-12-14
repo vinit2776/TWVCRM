@@ -150,6 +150,9 @@ export function ContractDepositAdjustmentsSection({ contractId, currentUserId, c
                       {STATUS_LABEL[item.status]}
                     </Badge>
                     <span className="font-medium">{formatCurrency(item.amount)}</span>
+                    {item.invoice_label && (
+                      <span className="text-xs text-muted-foreground">against {item.invoice_label}</span>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Requested by {item.requested_by_name ?? "—"} on {formatDate(item.requested_at)}
@@ -163,6 +166,9 @@ export function ContractDepositAdjustmentsSection({ contractId, currentUserId, c
                       <> · Reversed by {item.reversed_by_name} on {formatDate(item.reversed_at!)}</>
                     )}
                   </p>
+                  {item.notes && (
+                    <p className="text-xs text-muted-foreground">Note: {item.notes}</p>
+                  )}
                   {item.rejection_reason && (
                     <p className="text-xs italic text-muted-foreground">Reason: {item.rejection_reason}</p>
                   )}

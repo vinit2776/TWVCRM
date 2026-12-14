@@ -150,6 +150,10 @@ export function RecordPaymentDialog({
       toast.error("Amount must be positive");
       return;
     }
+    if (balanceDue !== null && requestedAmount > balanceDue + 1) {
+      toast.error(`Amount is more than the balance due (${formatCurrency(balanceDue)})`);
+      return;
+    }
     if (remainderLeg > 0 && !remainderMode) {
       toast.error("Select a payment mode for the remainder");
       return;
@@ -164,7 +168,7 @@ export function RecordPaymentDialog({
     const depositRes = await fetch(`/api/billing-statements/${statementId}/deposit-adjustment`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: depositLeg, notify_customer: notifyCustomer }),
+      body: JSON.stringify({ amount: depositLeg, notify_customer: notifyCustomer, notes: notes.trim() || undefined }),
     });
     if (!depositRes.ok) {
       setSubmitting(false);
