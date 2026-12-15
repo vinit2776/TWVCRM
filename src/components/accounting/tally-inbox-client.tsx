@@ -2559,23 +2559,23 @@ const InboxRowItem = memo(function InboxRowItem({
               </button>
             </ActionTip>
           )}
+          {isClosed && onReopen && (
+            <ActionTip action={A.reopenAccounted}>
+              <button
+                type="button"
+                onClick={onReopen}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.reopenAccounted} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                {closing ? "Reopening…" : "Reopen"}
+              </button>
+            </ActionTip>
+          )}
           {isClosed && row.latest_upload && (
             <div className="flex flex-col items-end gap-0.5">
               <div className="flex items-center gap-1">
-                {onReopen && (
-                  <ActionTip action={A.reopenAccounted}>
-                    <button
-                      type="button"
-                      onClick={onReopen}
-                      disabled={closing}
-                      className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-                    >
-                      <SizeDot action={A.reopenAccounted} />
-                      {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
-                      {closing ? "Reopening…" : "Reopen"}
-                    </button>
-                  </ActionTip>
-                )}
                 <ActionTip action={A.resendEmail}>
                   <button
                     type="button"
