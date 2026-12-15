@@ -6,7 +6,10 @@ import { Fingerprint, Loader2, CheckCircle2, AlertTriangle } from "lucide-react"
 import { toast } from "sonner";
 
 const WINDOW_SECONDS = 60;
-const POLL_MS = 5000;
+// Short, so the person at the reader is told to lift their thumb soon after the print is captured.
+const POLL_MS = 2000;
+// Keep the green "captured" message up this long before the panel hands back to its parent.
+const DONE_HOLD_MS = 3500;
 
 /**
  * Fingerprint step for a door with no keypad or display: nothing can be typed to begin an
@@ -30,6 +33,7 @@ export function RemoteFingerprintPanel({
   const [error, setError] = useState<string | null>(null);
   const [deviceNote, setDeviceNote] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const checking = useRef(false);
   const timers = useRef<{ tick?: ReturnType<typeof setInterval>; poll?: ReturnType<typeof setInterval> }>({});
 
   const stop = useCallback(() => {
@@ -41,6 +45,9 @@ export function RemoteFingerprintPanel({
   useEffect(() => stop, [stop]);
 
   const check = useCallback(async () => {
+    // A slow door answer must not stack up requests behind it.
+    if (checking.current) return;
+    checking.current = true;
     try {
       const res = await fetch(`/api/cosec/fingerprint-enrollment-status?access_user_id=${accessUserId}`);
       const json = await res.json();
@@ -48,8 +55,8 @@ export function RemoteFingerprintPanel({
         stop();
         setRemaining(0);
         setDone(true);
-        toast.success(`${personName}'s fingerprint is enrolled`);
-        onDone();
+        toast.success(`${personName}'s fingerprint is captured. They can lift their thumb`, { duration: 8000 });
+        setTimeout(onDone, DONE_HOLD_MS);
         return;
       }
       setDeviceNote(
@@ -61,6 +68,8 @@ export function RemoteFingerprintPanel({
       );
     } catch {
       setDeviceNote("Cannot check the device right now.");
+    } finally {
+      checking.current = false;
     }
   }, [accessUserId, personName, onDone, stop]);
 
@@ -99,8 +108,9 @@ export function RemoteFingerprintPanel({
 
   if (done) {
     return (
-      <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-4 flex items-center gap-2 text-sm text-green-800">
-        <CheckCircle2 size={16} /> {personName}&apos;s fingerprint is enrolled on {deviceLabel}.
+      <div className="mt-4 rounded-lg border border-green-300 bg-green-50 p-5 text-green-900">
+        <p className="flex items-center gap-2 text-xl font-bold"><CheckCircle2 size={22} /> Captured. You can lift your thumb now.</p>
+        <p className="text-sm mt-1">{personName}&apos;s fingerprint is enrolled on {deviceLabel}.</p>
       </div>
     );
   }
@@ -137,7 +147,10 @@ export function RemoteFingerprintPanel({
       {running ? (
         <div className="space-y-1">
           <p className="text-2xl font-bold text-blue-900 tabular-nums">{remaining} s</p>
-          <p className="text-sm text-blue-700">{personName}: place your finger on the reader when it signals.</p>
+          <p className="text-sm text-blue-700">
+            {personName}: place your thumb on the reader and <strong>keep it there</strong>. Do not lift until this screen turns
+            green and says it is captured. If the reader asks for the same finger again, put the same thumb back.
+          </p>
           <Button size="sm" variant="outline" className="h-8 text-xs mt-1" onClick={stop}>
             Stop waiting
           </Button>
