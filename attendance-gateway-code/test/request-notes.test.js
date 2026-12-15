@@ -81,3 +81,12 @@ test('refileWaiverEnds is the last day the waiver applies', () => {
   assert.equal(refilingWaiverApplies(prev, '2026-10-31', '2026-11-16'), false);
   assert.equal(refileWaiverEnds({ date: '2026-10-31', decided_at: null }), null);
 });
+
+test('refileClosedNoteDate names the closing date for 30 days, then nothing', () => {
+  const { refileClosedNoteDate } = require('../request-notes');
+  const prev = { decided_at: '2026-11-01 10:00:00' }; // window closes 2026-11-15
+  assert.equal(refileClosedNoteDate(prev, '2026-11-20'), '2026-11-15');
+  assert.equal(refileClosedNoteDate(prev, '2026-12-15'), '2026-11-15');
+  assert.equal(refileClosedNoteDate(prev, '2026-12-16'), null);
+  assert.equal(refileClosedNoteDate({ decided_at: null }, '2026-11-20'), null);
+});

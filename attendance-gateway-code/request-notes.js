@@ -74,6 +74,19 @@ function refileWaiverEnds(previous) {
   return d.toISOString().slice(0, 10);
 }
 
+// How long after the Apply-again window closes the corrections list still says so. Past
+// that the note would just repeat on every old rejection.
+const REFILE_CLOSED_NOTE_DAYS = 30;
+// The date the window closed, if that is recent enough to mention; otherwise null (also
+// when there is no decision date to count from).
+function refileClosedNoteDate(previous, today) {
+  const closedOn = refileWaiverEnds(previous);
+  if (!closedOn) return null;
+  const d = new Date(`${closedOn}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + REFILE_CLOSED_NOTE_DAYS);
+  return today <= d.toISOString().slice(0, 10) ? closedOn : null;
+}
+
 // The database enforces one follow-up per rejection with a unique index on
 // previous_request_id; a double-submitted "Apply again" loses the race with this error.
 function isDuplicateFollowUp(err) {
@@ -88,5 +101,5 @@ function decisionNoteSuffix(note, decidedBy) {
 
 module.exports = {
   NOTE_MIN_LENGTH, NOTE_MAX_LENGTH, REQUEST_TABLES, REFILE_WAIVER_DAYS,
-  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, isDuplicateFollowUp,
+  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, REFILE_CLOSED_NOTE_DAYS, isDuplicateFollowUp,
 };

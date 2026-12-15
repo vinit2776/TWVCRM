@@ -19,7 +19,7 @@ const {
   countLeaveDaysInRange,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
+const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
@@ -1605,11 +1605,9 @@ const CORRECTION_KINDS = ['check_in', 'check_out', 'both'];
 // limits what an employee can file — a request filed on the 31st can be approved on the 1st.
 // Returns null if valid, else { key, vars } for an i18n 'corrections.err_*' message.
 // refiling: an "Apply again" for the same date as a rejected request, within the
-// 14-day window (refilingWaiverApplies). It lifts only the current-month filing rule —
-// the day must still have happened, be after joining, and not have a future time. The
-// comment that follows explains why the waiver exists at all.
-// refiling: an "Apply again" for the same date as a rejected request that was filed in
-// time — the manager's rejection may come after the window closed, so it's waived.
+// 14-day window (refilingWaiverApplies). The manager's rejection may come after the
+// month closed, so the current-month filing rule is lifted — and only that rule: the
+// day must still have happened, be after joining, and not have a future time.
 async function validateCorrection(employee, c, { excludeId = null, forApproval = false, refiling = false } = {}) {
   const err = (key, vars) => ({ key: `corrections.err_${key}`, vars });
   if (!CORRECTION_KINDS.includes(c.kind)) return err('kind');
@@ -1871,7 +1869,9 @@ async function runCertificateCheck(certificateId) {
     contentType: cert.content_type,
     dataBase64: data.toString('base64'),
   });
-  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ?')
+  // purged_at IS NULL: if the nightly deletion ran while this check was in flight, the
+  // result kept at deletion stays as it was.
+  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ? AND purged_at IS NULL')
     .run(result.status, result.summary, JSON.stringify(result.findings || []), formatTimestamp(new Date()), certificateId);
   return result;
 }
@@ -4561,9 +4561,15 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
   // has closed, the link would lead to a refusal, so say that instead of offering it.
   const refileClosed = r => r.status === 'rejected' && !reapplied.has(r.id)
     && r.date.slice(0, 7) !== monthPrefix && !refilingWaiverApplies(r, r.date, todayStr());
-  const reapplyCell = r => refileClosed(r)
-    ? `<div style="font-size:0.82em;color:#8A5300;margin-top:4px;">${escapeHtml(t(lang, 'corrections.refile_closed', { date: refileWaiverEnds(r) || '—' }))}</div>`
-    : reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang);
+  // The note is only news for a while after the window shuts; on older rejections (or
+  // ones with no decision date to count from) it would repeat on every row, so they
+  // show nothing — and never the Apply again link, which would only be refused.
+  const reapplyCell = r => {
+    if (!refileClosed(r)) return reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang);
+    const closedOn = refileClosedNoteDate(r, todayStr());
+    if (!closedOn) return '';
+    return `<div style="font-size:0.82em;color:#8A5300;margin-top:4px;">${escapeHtml(t(lang, 'corrections.refile_closed', { date: closedOn }))}</div>`;
+  };
 
   const rows = (await Promise.all(requests.map(async r => {
     let statusHtml = r.status === 'pending'
@@ -7174,8 +7180,10 @@ async function handleRequest(req, res) {
     let error = reapply.errorKey ? { key: reapply.errorKey }
       : reasonCheck.error ? { key: reasonCheck.error === 'notes.err_too_long' ? 'notes.err_too_long' : 'corrections.err_reason', vars: { max: NOTE_MAX_LENGTH } }
       : await validateCorrection(employee, request, { refiling: refilingWaiverApplies(previous, request.date, todayStr()) });
-    if (error && error.key === 'corrections.err_other_month' && previous && previous.date === request.date) {
-      error = { key: 'corrections.refile_closed', vars: { date: refileWaiverEnds(previous) || '—' } };
+    // With no decision date there's no window to name, so the plain month error stands.
+    const windowClosedOn = previous && previous.date === request.date ? refileWaiverEnds(previous) : null;
+    if (error && error.key === 'corrections.err_other_month' && windowClosedOn) {
+      error = { key: 'corrections.refile_closed', vars: { date: windowClosedOn } };
     }
     if (error) {
       return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, error, { ...request, previous }));
