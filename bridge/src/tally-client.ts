@@ -9,6 +9,7 @@
  *           but IRP hasn't responded yet (fill in samples once D5 is captured)
  */
 
+import { assertReadOnlyRequest } from "./read-only-guard";
 import http from "http";
 import { log } from "./logger";
 import { Config } from "./config";
@@ -65,6 +66,7 @@ export class TallyClient {
   /** POST raw XML to Tally, return raw response body. */
   private post(xml: string): Promise<string> {
     return new Promise((resolve, reject) => {
+      try { assertReadOnlyRequest(xml); } catch (err) { reject(err); return; }
       const body = Buffer.from(xml, "utf-8");
       const req  = http.request(
         {
