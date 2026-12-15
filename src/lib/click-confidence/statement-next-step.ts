@@ -14,8 +14,13 @@
  */
 import type { HandoffState } from "@/lib/tally-handoff";
 
-export type StepStatus = "done" | "current" | "pending";
-export interface TrackerStep { label: string; status: StepStatus }
+import {
+  ACTOR_LABELS, DAY_MS, buildSteps,
+  type Actor, type NextStep, type NextStepAction, type StepStatus, type TrackerStep,
+} from "@/lib/click-confidence/next-step";
+
+export { ACTOR_LABELS };
+export type { Actor, NextStep, NextStepAction, StepStatus, TrackerStep };
 
 /** The parts of an inbox row the steps and the bar need. */
 export interface StatementFacts {
@@ -42,48 +47,8 @@ export interface StatementFacts {
   writtenOff?: boolean;
 }
 
-export type Actor = "customer" | "accounts" | "billing" | "approver" | "nobody";
-
-export interface NextStepAction { label: string; href?: string; inThisWindow?: boolean }
-
-export interface NextStep {
-  flowLabel: string;
-  steps: TrackerStep[];
-  finished: boolean;
-  actor: Actor;
-  /** "Now waiting on" line. */
-  waitingOn: string;
-  /** How to move it on, in words. */
-  youCan: string;
-  action?: NextStepAction;
-  /** What finishes the whole statement. */
-  finishes: string;
-  stepsLeft: number;
-  since: string | null;
-  late: boolean;
-  /** "Waiting 3 days on Accounts" / "4 days past the due date". */
-  ageText: string | null;
-}
-
-const DAY_MS = 86_400_000;
 const OUR_SIDE_LATE_MS = 48 * 3_600_000;
 const DRAFT_LATE_MS = 3 * DAY_MS;
-
-export const ACTOR_LABELS: Record<Actor, string> = {
-  customer: "The customer",
-  accounts: "Accounts",
-  billing: "Accounts or Sales",
-  approver: "An admin or manager",
-  nobody: "Nobody",
-};
-
-function buildSteps(labels: string[], doneFlags: boolean[]): TrackerStep[] {
-  return labels.map((label, i) => {
-    if (doneFlags[i]) return { label, status: "done" };
-    if (i === 0 || doneFlags[i - 1]) return { label, status: "current" };
-    return { label, status: "pending" };
-  });
-}
 
 /** The inbox's step tracker, for one statement. Labels may contain "\n". */
 export function statementSteps(f: Pick<StatementFacts, "handoffState" | "paymentStatus" | "billingMode" | "piWasCancelled" | "proformaSentAt" | "status">): { flowLabel: string; steps: TrackerStep[] } {

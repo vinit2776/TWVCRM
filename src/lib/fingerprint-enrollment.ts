@@ -3,6 +3,7 @@
  * The events cron also records an enrollment-complete event (405) and does the
  * same update, so everything here is safe to repeat.
  */
+import { recordEnrollmentEvent } from "@/lib/enrollment-events";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { setUserActive, type CosecDevice } from "@/lib/cosec";
 
@@ -32,5 +33,6 @@ export async function markFingerprintEnrolled(
     .from("cosec_access_users")
     .update({ enrollment_status: status, biometric_enrolled_at: now, updated_at: now })
     .eq("id", row.id);
+  await recordEnrollmentEvent(admin, { accessUserId: row.id, kind: "fingerprint_enrolled", detail: "Confirmed by the door", once: true });
   return status;
 }

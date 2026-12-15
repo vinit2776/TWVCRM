@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { readCardFromDevice, setCardNumber, refreshUserValidity } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { crmUserIdForAuth, recordEnrollmentEvent } from "@/lib/enrollment-events";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -157,6 +158,10 @@ export async function POST(request: NextRequest) {
     currentStatus === "biometric_enrolled" || currentStatus === "fully_enrolled"
       ? "fully_enrolled"
       : "card_enrolled";
+
+  void (async () => {
+    await recordEnrollmentEvent(admin, { accessUserId: au.id, kind: "card_issued", detail: `Card ${cardNumber}`, performedBy: await crmUserIdForAuth(admin, user.id) });
+  })();
 
   // Audit trail (primary device only — represents the enrollment event)
   logAudit(admin, {

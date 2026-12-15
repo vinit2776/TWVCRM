@@ -123,4 +123,8 @@ describe("who an open step waits on", () => {
     expect(stepOpenedAt("inspect", t)).toBe("2027-01-18T00:00:00Z");
     expect(daysWaiting("2027-01-18T00:00:00Z", new Date("2027-01-25T12:00:00Z"))).toBe(7);
   });
+  it("doesn't count days before the exit was opened, for one opened after the contract ended", () => {
+    const t = { started_at: "2026-12-15T07:00:00Z", completed_at: "2026-07-31T00:00:00Z", claims_returned_at: null };
+    expect(stepOpenedAt("inspect", t)).toBe("2026-12-15T07:00:00Z");
+  });
 });
