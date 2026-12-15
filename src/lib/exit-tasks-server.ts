@@ -4,6 +4,7 @@ import {
   daysWaiting, EXIT_STEP_OVERDUE_DAYS, exitGuide, stepOpenedAt, stepOwnerRoles, stepWaitingOn, type ExitStepKey,
 } from "@/lib/exit-guide";
 import { normalizeSettlement, type SettlementRow } from "@/lib/exit-settlement-server";
+import { senderMayNotApprove } from "@/lib/exit-settlement";
 
 /**
  * Every exit still in progress, with the step(s) open now, who they wait on and
@@ -24,6 +25,8 @@ export interface ExitTaskStep {
   since: string;
   days: number;
   overdue: boolean;
+  /** Who can't take this step: the sender of a refund awaiting approval (00821). */
+  notBy?: string | null;
 }
 
 export interface ExitTask {
@@ -166,6 +169,7 @@ export async function loadOpenExits(admin: SupabaseClient, now: Date = new Date(
           waitingOn: stepWaitingOn(st.key, settlementStatus),
           roles: stepOwnerRoles(st.key, settlementStatus),
           since, days, overdue: days >= EXIT_STEP_OVERDUE_DAYS,
+          notBy: st.key === "refund" && s && s.status === "pending_approval" && senderMayNotApprove(s, s.cleared_by) ? s.cleared_by : null,
         };
       }),
     });
@@ -176,8 +180,9 @@ export async function loadOpenExits(admin: SupabaseClient, now: Date = new Date(
 /**
  * The exits with a step that is this role's turn: the step's main owner (the
  * first role listed), so an admin's list is the refunds to approve and a
- * manager's the claims to verify, not every exit they could step in on.
+ * manager's the claims to verify, not every exit they could step in on. A refund
+ * someone sent isn't waiting on them: they can't approve it.
  */
-export function exitsWaitingOn(tasks: ExitTask[], role: string): ExitTask[] {
-  return tasks.filter((t) => t.steps.some((s) => s.roles[0] === role));
+export function exitsWaitingOn(tasks: ExitTask[], role: string, userId: string): ExitTask[] {
+  return tasks.filter((t) => t.steps.some((s) => s.roles[0] === role && s.notBy !== userId));
 }

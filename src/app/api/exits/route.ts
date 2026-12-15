@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const tasks = await loadOpenExits(createAdminClient());
-    const mine = exitsWaitingOn(tasks, me.role);
+    const mine = exitsWaitingOn(tasks, me.role, me.id);
     if (request.nextUrl.searchParams.get("count") === "mine") return NextResponse.json({ mine: mine.length });
     return NextResponse.json({ data: { items: tasks, mine: mine.map((t) => t.exitId), role: me.role } });
   } catch (err) {
