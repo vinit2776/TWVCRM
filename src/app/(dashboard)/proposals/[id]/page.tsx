@@ -1118,6 +1118,7 @@ export default function ProposalDetailPage({
             createdAt: proposal.created_at,
             sentAt: proposal.sent_at ?? null,
             viewedAt: proposal.viewed_at ?? null,
+            acceptedAt: proposal.accepted_at ?? null,
             rejectionReason: proposal.rejection_reason ?? null,
             supersededBy: proposal.superseded_by ?? null,
             depositStatus: proposal.deposit_payment_status ?? null,

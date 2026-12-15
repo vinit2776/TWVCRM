@@ -32,6 +32,15 @@ describe("proposalNextStep", () => {
     expect(proposalNextStep({ ...base, sentAt: "2026-12-11T09:00:00Z" }, NOW).late).toBe(true);
   });
 
+  it("not opened but already accepted or chased for money: skips the open step", () => {
+    const accepted = { ...base, status: "sent", sentAt: "2026-10-08T10:00:00Z", acceptedAt: "2026-10-29T10:00:00Z" };
+    expect(current(accepted)).not.toBe("Opened");
+    expect(proposalNextStep(accepted, NOW).waitingOn).not.toMatch(/to open/);
+    const asked = { ...base, status: "sent", sentAt: "2026-10-08T10:00:00Z", depositRequestedAt: "2026-10-09T10:00:00Z" };
+    expect(current(asked)).toBe("Deposit paid");
+    expect(proposalNextStep(asked, NOW).waitingOn).toMatch(/deposit/);
+  });
+
   it("opened, deposit not asked for: Sales asks for it", () => {
     const f = { ...base, status: "viewed", viewedAt: "2026-12-14T10:00:00Z" };
     const n = proposalNextStep(f, NOW);

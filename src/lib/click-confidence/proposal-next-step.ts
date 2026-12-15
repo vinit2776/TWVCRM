@@ -32,6 +32,7 @@ export interface ProposalFacts {
   createdAt?: string | null;
   sentAt?: string | null;
   viewedAt?: string | null;
+  acceptedAt?: string | null;
   rejectionReason?: string | null;
   supersededBy?: string | null;
   /** pending / paid / not_required */
@@ -72,9 +73,14 @@ export function proposalNextStep(f: ProposalFacts, now: Date = new Date()): Next
   const s = f.status;
   const flowLabel = "Proposal";
   const sent = s !== "draft";
-  const opened = !!f.viewedAt || ["viewed", "accepted"].includes(s);
   const depositDone = f.depositStatus === "paid" || f.depositStatus === "not_required" || f.depositToCollect <= 0;
   const invoiceDone = f.firstInvoiceStatus === "paid";
+  // Opening is only recorded when the customer clicks the email link. Once the
+  // deal has moved past it (accepted, paid, or Sales has asked for money),
+  // chasing an open helps no one, so count it as done.
+  const opened = !!f.viewedAt || ["viewed", "accepted"].includes(s) || !!f.acceptedAt
+    || f.depositStatus === "paid" || invoiceDone || (f.firstInvoiceReceived ?? 0) > 0
+    || !!f.depositRequestedAt || !!f.firstInvoiceSentAt;
   const contractDone = !!f.contract;
   const done = [sent, opened, depositDone, invoiceDone, contractDone];
   const left = done.filter((d) => !d).length;
