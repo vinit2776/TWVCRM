@@ -15,6 +15,7 @@ const KIND_LABEL: Record<string, string> = {
   fingerprint_enrolled: "Fingerprint enrolled",
   card_issued: "Card issued",
   re_sent: "Sent to the door again",
+  exit_fingerprint_enrolled: "Exit unit fingerprint confirmed",
 };
 
 /** What was enrolled for this person, when, and by whom. Loads when opened. */
