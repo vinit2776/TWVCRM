@@ -108,5 +108,6 @@ describe("proposalNextStep", () => {
     const sup = proposalNextStep({ ...base, status: "superseded", supersededBy: "p2" }, NOW);
     expect(sup.stopped).toBe(true);
     expect(sup.action?.href).toBe("/proposals/p2");
+    expect(proposalNextStep({ ...base, status: "withdrawn" }, NOW).waitingOn).toBe("Stopped: this proposal is withdrawn. Nothing more happens on it.");
   });
 });

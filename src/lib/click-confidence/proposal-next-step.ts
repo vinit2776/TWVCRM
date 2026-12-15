@@ -110,6 +110,10 @@ export function proposalNextStep(f: ProposalFacts, now: Date = new Date()): Next
   if (s === "expired" && !contractDone) {
     return line("Stopped: this proposal expired. Make a new one or revise it to carry on.", "stopped");
   }
+  // Any other status (older data holds "withdrawn" and "declined") is closed: don't guess a next step.
+  if (!["draft", "sent", "viewed", "accepted", "expired"].includes(s)) {
+    return line(`Stopped: this proposal is ${s.replace(/_/g, " ")}. Nothing more happens on it.`, "stopped");
+  }
 
   if (depositDone && invoiceDone && contractDone) {
     const when = f.contract?.createdAt ? ` on ${shortDate(f.contract.createdAt)}` : "";
