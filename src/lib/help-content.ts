@@ -162,6 +162,15 @@ export const HELP_CONTENT: HelpContentData = {
         "This section highlights the latest features and improvements added to The WorkVilla CRM. Check here when you hear about a new feature — each update is explained in plain language with simple steps to get started.",
       workflows: [
         {
+          title: "🚪 Exits & Deposit Refunds (December 2026)",
+          steps: [
+            { step: 1, title: "What it is", description: "Every customer exit now runs through the same six steps, ending in the deposit refund: 1 Complete the exit, 2 Sales clearance, 3 Floor inspection & claims, 4 Manager verifies claims, 5 Accounts invoices the claims and settles dues, 6 Refund. Steps 2 and 3 run at the same time." },
+            { step: 2, title: "Where to find it", description: "Open 'Exits & refunds' in the sidebar. It lists every open exit with the step it's on and who it's waiting on. The number on it counts the exits waiting on you. Click 'Open exit' to see the steps and buttons.", hint: "Check it every day. A step left for 7 days turns red and goes to the managers in the daily digest." },
+            { step: 3, title: "What changed", description: "On the customer's Contracts tab, 'Terminate' is now 'Start exit…'. Terminating or letting a contract expire also opens an exit automatically, so no deposit is forgotten. Damage claims are now checked by a manager and invoiced with 18% GST before the refund goes out.", hint: "The customer is never contacted automatically. Accounts tells them the charges before raising the invoice." },
+            { step: 4, title: "Learn the steps", description: "See the 'Exits & Deposit Refunds' section of this Help page for each step, button by button, and answers for unusual cases." },
+          ],
+        },
+        {
           title: "✨ WhatsApp Document Delivery (April 2025)",
           steps: [
             { step: 1, title: "What it is", description: "You can now send Proposals, Proforma Invoices, and GST Invoices directly to a customer's WhatsApp as a PDF — in addition to email." },
@@ -179,6 +188,7 @@ export const HELP_CONTENT: HelpContentData = {
         },
       ],
       tips: [
+        "Exits: open 'Exits & refunds' in the sidebar daily — the number shows exits waiting on you.",
         "The WhatsApp checkbox is off by default — you decide when to use it.",
         "Make sure leads have a phone number saved, otherwise the WhatsApp option won't appear.",
         "The notification bell works on all pages — you don't need to stay on the Dashboard.",
