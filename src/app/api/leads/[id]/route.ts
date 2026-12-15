@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { normalizePhoneFields } from "@/lib/phone";
+import { normalizePhoneFields, normalizeStoredPhone } from "@/lib/phone";
+import { findLeadByPhone, duplicatePhoneMessage } from "@/lib/lead-duplicate";
 import { reconcileLeadEnquiries } from "@/lib/enquiry-progress-load";
 import { updateLeadSchema } from "@/lib/validations";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
@@ -114,6 +115,25 @@ export async function PATCH(
     })
   ) {
     return NextResponse.json({ error: "Say why the lead is lost" }, { status: 400 });
+  }
+
+  // A changed number must not be one another lead already holds.
+  const old = oldLead as { mobile?: string | null; phone?: string | null } | null;
+  const changedNumbers = (["mobile", "phone"] as const)
+    .map((f) => result.data[f])
+    .filter((v, i) => typeof v === "string" && normalizeStoredPhone(v) !== normalizeStoredPhone(i === 0 ? old?.mobile : old?.phone));
+  if (changedNumbers.length) {
+    try {
+      const match = await findLeadByPhone(supabase, changedNumbers, id);
+      if (match) {
+        return NextResponse.json(
+          { error: duplicatePhoneMessage(match), code: "duplicate_phone", match },
+          { status: 409 }
+        );
+      }
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    }
   }
 
   const updateData: Record<string, unknown> = normalizePhoneFields({ ...result.data });

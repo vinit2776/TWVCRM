@@ -33,7 +33,7 @@ import {
 } from "@/lib/constants";
 import type { Lead } from "@/types";
 import { preventEnterSubmit } from "@/lib/utils";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, AlertTriangle } from "lucide-react";
 import { LocationSelector } from "@/components/shared/location-selector";
 import { toast } from "sonner";
@@ -42,9 +42,13 @@ interface LeadFormProps {
   lead?: Lead;
   onSubmit: (data: CreateLeadInput) => Promise<void>;
   onCancel: () => void;
+  /** New lead only: the mobile number already checked in step 1. Shown locked here. */
+  checkedMobile?: string;
+  /** New lead only: go back to step 1 to change the checked number. */
+  onChangeMobile?: () => void;
 }
 
-export function LeadForm({ lead, onSubmit, onCancel }: LeadFormProps) {
+export function LeadForm({ lead, onSubmit, onCancel, checkedMobile, onChangeMobile }: LeadFormProps) {
   const [submitting, setSubmitting] = useState(false);
   const [isOtherLocation, setIsOtherLocation] = useState(
     !!(lead?.preferred_location && !lead?.location_id)
@@ -67,7 +71,7 @@ export function LeadForm({ lead, onSubmit, onCancel }: LeadFormProps) {
       aggregator_contact_name: lead?.aggregator_contact_name || "",
       email: lead?.email || "",
       phone: lead?.phone || "",
-      mobile: lead?.mobile || "",
+      mobile: checkedMobile ?? (lead?.mobile || ""),
       website: lead?.website || "",
       title: lead?.title || "",
       secondary_email: lead?.secondary_email || "",
@@ -96,6 +100,11 @@ export function LeadForm({ lead, onSubmit, onCancel }: LeadFormProps) {
       lost_reason: lead?.lost_reason || "",
     },
   });
+
+  // Step 1 can be redone with the form kept open: take the newly checked number.
+  useEffect(() => {
+    if (checkedMobile !== undefined) setValue("mobile", checkedMobile);
+  }, [checkedMobile, setValue]);
 
   const status = watch("status");
   const source = watch("source");
@@ -210,7 +219,18 @@ export function LeadForm({ lead, onSubmit, onCancel }: LeadFormProps) {
             <Label htmlFor="mobile">
               Mobile <span className="text-destructive">*</span>
             </Label>
-            <Input id="mobile" {...register("mobile")} />
+            {checkedMobile !== undefined ? (
+              <div className="flex items-center gap-2">
+                <Input id="mobile" readOnly className="bg-muted/40" {...register("mobile")} />
+                {onChangeMobile && (
+                  <Button type="button" variant="link" size="sm" className="px-0 shrink-0" onClick={onChangeMobile}>
+                    Change
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <Input id="mobile" {...register("mobile")} />
+            )}
             {errors.mobile && (
               <p className="text-xs text-destructive">
                 {errors.mobile.message}
