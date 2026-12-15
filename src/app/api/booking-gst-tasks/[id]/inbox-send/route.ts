@@ -4,6 +4,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
 import { isHandoffV2Enabled } from "@/lib/tally-handoff-server";
+import { logAudit } from "@/lib/audit";
 
 /**
  * POST /api/booking-gst-tasks/[id]/inbox-send
@@ -12,6 +13,11 @@ import { isHandoffV2Enabled } from "@/lib/tally-handoff-server";
  * delivery failed at upload time (rare path). Fetches the upload PDF and
  * resends it to the customer. Since booking tasks are always already paid,
  * transitions directly to "complete".
+ *
+ * With `{ resend: true }` it is the closed row's "Resend email": it only
+ * accepts a task that is already complete and delivered, emails the same
+ * invoice again, and stamps gst_invoice_sent_at. The state and the original
+ * tally_delivered_at are left alone.
  */
 export const dynamic = "force-dynamic";
 
@@ -39,6 +45,13 @@ export async function POST(
   if (!(await isHandoffV2Enabled(adminClient))) {
     return NextResponse.json({ error: "Tally handoff v2 is not enabled" }, { status: 409 });
   }
+
+  // Read the body once: a resend flag and optional one-time extra recipients.
+  const reqBody = await request.json().catch(() => ({})) as { extra_recipients?: unknown; resend?: unknown };
+  const isResend = reqBody.resend === true;
+  const extraRecipients: string[] = Array.isArray(reqBody.extra_recipients)
+    ? (reqBody.extra_recipients as unknown[]).filter((e): e is string => typeof e === "string" && e.length > 0)
+    : [];
 
   // ── Fetch task + booking ─────────────────────────────────────────────────
   const { data: taskRow } = await adminClient
@@ -76,11 +89,16 @@ export async function POST(
   // Send to this task's buyer: on an aggregator booking, the aggregator or the attendee.
   task.booking = asBuyer(task.booking, task.payer);
 
-  if (task.tally_delivered_at) {
+  if (isResend) {
+    if (task.handoff_state !== "complete" || !task.tally_delivered_at) {
+      return NextResponse.json(
+        { error: "Only a closed row whose invoice was already sent can be resent." },
+        { status: 409 },
+      );
+    }
+  } else if (task.tally_delivered_at) {
     return NextResponse.json({ error: "Invoice already delivered." }, { status: 409 });
-  }
-
-  if (task.handoff_state !== "ready_to_send") {
+  } else if (task.handoff_state !== "ready_to_send") {
     return NextResponse.json(
       { error: `Task is in state "${task.handoff_state}", not ready_to_send.` },
       { status: 409 },
@@ -119,13 +137,6 @@ export async function POST(
   }
 
   const pdfBuffer = Buffer.from(await fileBlob.arrayBuffer());
-
-  // ── Resolve recipient list ───────────────────────────────────────────────
-  let extraRecipients: string[] = [];
-  try {
-    const body = await request.json().catch(() => ({})) as { extra_recipients?: string[] };
-    if (Array.isArray(body.extra_recipients)) extraRecipients = body.extra_recipients;
-  } catch { /* body may be empty */ }
 
   // ── Compose email ────────────────────────────────────────────────────────
   const lead = task.booking?.lead;
@@ -170,8 +181,24 @@ export async function POST(
     return NextResponse.json({ error: `Email delivery failed: ${result.error.message}` }, { status: 500 });
   }
 
-  // ── Stamp delivery → complete ─────────────────────────────────────────────
   const now = new Date().toISOString();
+
+  if (isResend) {
+    await adminClient
+      .from("booking_gst_tasks")
+      .update({ gst_invoice_sent_at: now, updated_at: now })
+      .eq("id", id);
+    logAudit(adminClient, {
+      entityType: "booking",
+      entityId: task.booking_id,
+      action: "update",
+      performedBy: dbUser.id,
+      changes: { booking_gst_invoice_resent: { old: null, new: { task_id: id, invoice_number: invoiceNumber, recipients: allRecipients.length } } },
+    });
+    return NextResponse.json({ ok: true, emailed_to: allRecipients.join(","), handoff_state: "complete" });
+  }
+
+  // ── Stamp delivery → complete ─────────────────────────────────────────────
   await adminClient
     .from("booking_gst_tasks")
     .update({
