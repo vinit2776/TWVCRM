@@ -76,6 +76,22 @@ export async function GET(
     parentContract = parent;
   }
 
+  // The renewal made from this contract, for the "what's left" bar: once Renew
+  // is pressed the work moves to that contract, so the bar links there.
+  let renewalChild: { id: string; contract_number: string; status: string; created_at: string } | null = null;
+  if (["renewal_in_progress", "renewed"].includes(data.status)) {
+    const { data: child, error: childError } = await supabase
+      .from("contracts")
+      .select("id, contract_number, status, created_at")
+      .eq("parent_contract_id", id)
+      .not("status", "in", "(rejected,terminated)")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (childError) console.error("[contracts GET] renewal child lookup failed:", childError.message);
+    renewalChild = child;
+  }
+
   // Who decided the negotiated escalation, and when — shown on the renewal's
   // approval banner. Read through the user client: approval_requests is readable
   // by any signed-in user, and the name comes from the same join the rest of
@@ -110,6 +126,7 @@ export async function GET(
       ...actorNames,
       prorata_shortfall: prorataShortfall,
       parent_contract: parentContract,
+      renewal_child: renewalChild,
       escalation_decision: escalationDecision,
       renewal_prorata_blocking: renewalProrataGate?.blocking ?? false,
     },
