@@ -59,9 +59,8 @@ interface LinkedPo {
   status: string;
   total_amount?: number;
   created_at: string;
-  ordered_at?: string | null;
   procurement_vendors?: { id: string; name: string } | null;
-  po_delivery_receipts?: Array<{ id: string; status: string; received_at: string }>;
+  po_delivery_receipts?: Array<{ id: string; received_at: string }>;
   po_service_reports?: Array<{ id: string; service_date: string }>;
   vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number; auto_approved?: boolean | null; created_at?: string | null; approved_at?: string | null }>;
 }
@@ -399,7 +398,7 @@ export default function PurchaseRequestDetailPage() {
     spendPoRequired: pr.spend_po_required ?? null,
     pos: lifecycle
       ? lifecycle.linked_pos.map((po) => {
-          const receipts = (po.po_delivery_receipts ?? []).filter((dr) => dr.status === "received").map((dr) => dr.received_at);
+          const receipts = (po.po_delivery_receipts ?? []).map((dr) => dr.received_at);
           const reports = (po.po_service_reports ?? []).map((sr) => sr.service_date);
           const doneDates = [...receipts, ...reports].sort();
           return {
@@ -408,7 +407,10 @@ export default function PurchaseRequestDetailPage() {
             status: po.status,
             isService: po.po_type === "service",
             createdAt: po.created_at,
-            orderedAt: po.ordered_at ?? null,
+            // purchase_orders has no ordered-at column; the audit trail records the status change.
+            orderedAt: lifecycle.audit_trail
+              .filter((e) => e.entity_id === po.id && (e.changes?.status as { new?: unknown } | undefined)?.new === "ordered")
+              .map((e) => e.created_at).pop() ?? null,
             delivered: doneDates.length > 0,
             deliveredAt: doneDates[doneDates.length - 1] ?? null,
             bills: (po.vendor_bills ?? []).map((b) => ({
@@ -1229,7 +1231,7 @@ export default function PurchaseRequestDetailPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {lifecycle.linked_pos.map((po) => {
-                const hasDelivery = (po.po_delivery_receipts ?? []).some((dr) => dr.status === "received");
+                const hasDelivery = (po.po_delivery_receipts ?? []).length > 0;
                 const hasService = (po.po_service_reports ?? []).length > 0;
                 const bills = po.vendor_bills ?? [];
 
