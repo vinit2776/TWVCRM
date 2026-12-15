@@ -145,7 +145,7 @@ export default function ContractDetailPage({
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [terminateOpen, setTerminateOpen] = useState(false);
   const [startExitOpen, setStartExitOpen] = useState(false);
-  const { view: exitView, reload: reloadExit } = useExit(id);
+  const { view: exitView, loading: exitLoading, reload: reloadExit } = useExit(id);
   const [terminating, setTerminating] = useState(false);
   const [terminationReason, setTerminationReason] = useState("");
   const [uploadingSignedDoc, setUploadingSignedDoc] = useState(false);
@@ -212,6 +212,19 @@ export default function ContractDetailPage({
 
   const { user } = useCurrentUser();
   const userRole = user?.role ?? null;
+
+  // Arrived from "Start exit…" on the customer's page: open the form once
+  // everything has loaded, or go to the exit if one is already open.
+  const [startExitAsked, setStartExitAsked] = useState(false);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("start_exit") === "1") setStartExitAsked(true);
+  }, []);
+  useEffect(() => {
+    if (!startExitAsked || !contract || exitLoading || !userRole) return;
+    setStartExitAsked(false);
+    if (exitView) { router.push(`/contracts/${id}/exit`); return; }
+    if (exitStartKind(contract.status) && (EXIT_START_ROLES as readonly string[]).includes(userRole)) setStartExitOpen(true);
+  }, [startExitAsked, contract, exitLoading, exitView, userRole, router, id]);
   const canManage = canManageContracts(userRole);
   // Bumped when the People & Access panel changes something so the voucher and
   // door-access detail sections below it reload their own data.

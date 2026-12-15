@@ -20,7 +20,7 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onStarted: () => void;
-  /** Set for a contract already terminated: no dates to record, only the deposit to settle. */
+  /** Set for a contract that has already ended: no dates to record, only the deposit to settle. */
   releaseOnly?: boolean;
 }
 
@@ -61,7 +61,7 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
           <DialogTitle>{releaseOnly ? "Release deposit" : "Start exit"} for {contractNumber}</DialogTitle>
           <DialogDescription>
             {releaseOnly
-              ? "This contract is already terminated. This opens its exit so charges can be settled and the deposit released. No money moves until an admin approves."
+              ? "This contract has already ended. This opens its exit so charges can be settled and the deposit released. No money moves until an admin approves."
               : "Records the customer's notice. Door access and seats stay on until you complete the exit."}
           </DialogDescription>
         </DialogHeader>

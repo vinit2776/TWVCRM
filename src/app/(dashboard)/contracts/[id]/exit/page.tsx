@@ -97,7 +97,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
   const canComplete = (EXIT_COMPLETE_ROLES as readonly string[]).includes(role);
   const lastDayArrived = canCompleteOn(exit.last_day, new Date());
   const noticeDays = daysBetween(exit.notice_received_on, exit.last_day);
-  // Opened to release a deposit after the contract had already been terminated.
+  // Opened to release a deposit after the contract had already ended.
   const openedAfterwards = !!exit.completed_at && new Date(exit.completed_at) < new Date(exit.started_at);
 
   const completeExit = async () => {
@@ -151,7 +151,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </CardHeader>
         <CardContent className="space-y-1.5 text-sm">
           {openedAfterwards ? (
-            <div className="flex justify-between"><span className="text-muted-foreground">Terminated on</span><span>{formatDate(exit.last_day)}</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">{contract.status === "expired" ? "Expired on" : "Ended on"}</span><span>{formatDate(exit.last_day)}</span></div>
           ) : (
             <>
               <div className="flex justify-between"><span className="text-muted-foreground">Notice received</span><span>{formatDate(exit.notice_received_on)}</span></div>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canCompleteOn, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf, validateExitDates } from "../contract-exit";
+import { canCompleteOn, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf, shouldOpenExitOnEnd, validateExitDates } from "../contract-exit";
 
 describe("isEarlyExit", () => {
   it("is early only when the last day is before the contract end", () => {
@@ -63,13 +63,30 @@ describe("releasableDeposit", () => {
 });
 
 describe("exitStartKind", () => {
-  it("takes notice on contracts still to be closed, expired ones included", () => {
-    for (const s of ["active", "renewal_in_progress", "expired"]) expect(exitStartKind(s)).toBe("notice");
+  it("takes notice on contracts still running", () => {
+    for (const s of ["active", "renewal_in_progress"]) expect(exitStartKind(s)).toBe("notice");
   });
-  it("only releases the deposit on a terminated contract", () => {
+  it("only releases the deposit on a contract that has ended", () => {
     expect(exitStartKind("terminated")).toBe("release");
+    expect(exitStartKind("expired")).toBe("release");
   });
   it("offers nothing before activation or after renewal", () => {
     for (const s of ["draft", "sent", "viewed", "accepted", "rejected", "renewed"]) expect(exitStartKind(s)).toBeNull();
+  });
+});
+
+describe("shouldOpenExitOnEnd", () => {
+  const base = { hasLiveExit: false, otherLiveContracts: 0, depositAvailable: 45000 };
+  it("opens when deposit is left and nothing else is running", () => {
+    expect(shouldOpenExitOnEnd(base)).toBe(true);
+  });
+  it("leaves it when an exit already exists", () => {
+    expect(shouldOpenExitOnEnd({ ...base, hasLiveExit: true })).toBe(false);
+  });
+  it("leaves it pooled when the customer has another live contract or renewal", () => {
+    expect(shouldOpenExitOnEnd({ ...base, otherLiveContracts: 1 })).toBe(false);
+  });
+  it("leaves it when there is no deposit to return", () => {
+    expect(shouldOpenExitOnEnd({ ...base, depositAvailable: 0 })).toBe(false);
   });
 });
