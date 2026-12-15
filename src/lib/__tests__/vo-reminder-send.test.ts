@@ -40,6 +40,13 @@ describe("ccForPlan", () => {
     const cc = ccForPlan(5, pools, false, "c@x.test");
     expect(cc).toEqual(expect.arrayContaining(["mgr@twv.test", "adm@twv.test", "sales@twv.test"]));
   });
+  it("copies no admins or managers before the day-30 stage", () => {
+    for (const idx of [2, 3, 4]) {
+      const cc = ccForPlan(idx, pools, false, "c@x.test");
+      expect(cc).not.toContain("mgr@twv.test");
+      expect(cc).not.toContain("adm@twv.test");
+    }
+  });
   it("a capped backlog first email copies no management or sales", () => {
     const cc = ccForPlan(5, pools, true, "c@x.test");
     expect(cc).not.toContain("mgr@twv.test");

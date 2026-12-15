@@ -60,6 +60,14 @@ export interface CcPools {
 /** Index of the "Checking in" reminder (day 21): sales and coordinators are copied from here on. */
 export const SALES_CC_FROM_STAGE = 4;
 
+/**
+ * Index of the "Continued follow-up" reminder (day 30): admins and managers are
+ * copied only from here on. The owner asked for this (2026-12-15) because a CC is
+ * visible to the customer, and copying management from day 14 exposed their
+ * names and addresses too early.
+ */
+export const ADMIN_CC_FROM_STAGE = 5;
+
 export const STAGES: Stage[] = [
   {
     day: 0, toneLabel: "Friendly reminder",
@@ -82,18 +90,16 @@ export const STAGES: Stage[] = [
   {
     day: 14, toneLabel: "Escalation",
     subject: (ref, _due, amt) => `URGENT: Payment overdue — ${ref} · ₹${amt}`,
-    // Management is silently CC'd on this stage and above (see ccManagerAndAdmin
-    // below). The customer-facing body deliberately does NOT mention this —
-    // disclosing internal escalation paths reduces the urgency lever for
-    // subsequent stages and can come across as performative.
+    // Management is not copied until the day-30 stage (ADMIN_CC_FROM_STAGE).
+    // The customer-facing body never mentions internal escalation paths.
     intro: "This payment is now significantly overdue. Please clear the balance at the earliest, or write back if there is a specific issue we can help resolve. We'd appreciate a response either way so we can plan accordingly.",
-    ccAccounts: true, ccManagerAndAdmin: true, whatsApp: true,
+    ccAccounts: true, ccManagerAndAdmin: false, whatsApp: true,
   },
   {
     day: 21, toneLabel: "Checking in",
     subject: (ref, _due, amt) => `Checking in — ${ref} · ₹${amt}`,
     intro: "We've sent a few reminders about this payment and haven't heard back yet. We'd really appreciate a quick reply — even just to let us know when we can expect settlement, or if there's something we can help resolve. Our accounts team is available if you'd like to discuss.",
-    ccAccounts: true, ccManagerAndAdmin: true, whatsApp: true,
+    ccAccounts: true, ccManagerAndAdmin: false, whatsApp: true,
   },
   {
     day: 30, toneLabel: "Continued follow-up",
@@ -343,7 +349,7 @@ export async function sendOneReminder(
   const cc: string[] = [];
   if (stage.ccAccounts) cc.push(...ccPools.accounts);
   if (stage.ccManagerAndAdmin) cc.push(...ccPools.managerAndAdmin);
-  if (stageIdx >= 4) cc.push(...ccPools.adminOnly);
+  if (stageIdx >= ADMIN_CC_FROM_STAGE) cc.push(...ccPools.adminOnly);
   if (stageIdx >= SALES_CC_FROM_STAGE) cc.push(...ccPools.salesAndCoordinator);
   const uniqCc = Array.from(new Set(cc.filter((e) => e && e !== lead?.email)));
 
@@ -637,7 +643,7 @@ export async function sendConsolidatedReminder(
   const cc: string[] = [];
   if (stage.ccAccounts) cc.push(...ccPools.accounts);
   if (stage.ccManagerAndAdmin) cc.push(...ccPools.managerAndAdmin);
-  if (stageIdx >= 4) cc.push(...ccPools.adminOnly);
+  if (stageIdx >= ADMIN_CC_FROM_STAGE) cc.push(...ccPools.adminOnly);
   if (stageIdx >= SALES_CC_FROM_STAGE) cc.push(...ccPools.salesAndCoordinator);
   const uniqCc = Array.from(new Set(cc.filter((e) => e && e !== lead?.email)));
 
