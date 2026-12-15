@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { canManageContractAccess } from "@/lib/contract-proposal-roles";
+import { accessState } from "@/lib/access-state";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
@@ -709,6 +710,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
             const isRemoveLoading = actionLoading[`remove_${member.id}`];
             const isBlocked       = status === "blocked";
             const wizardGroup     = wizardGroupMap.get(member.id);
+            const groupCaps       = wizardGroup ? { fingerprint: wizardGroup.supports_biometric, card: wizardGroup.supports_card } : null;
+            const stateOf         = (st: string) => accessState({ status: st, caps: groupCaps, firstAccess: !!wizardGroup?.first_access_at });
 
             return (
               <div
@@ -726,10 +729,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-sm">{member.name}</span>
-                      <Badge variant={badge.variant} className="text-xs">{badge.label}</Badge>
-                      {status === "not_issued" && (
-                        <span className="text-xs text-amber-700">Issue it from People &amp; Access above</span>
-                      )}
+                      <Badge variant={badge.variant} className="text-xs">{stateOf(status).label}</Badge>
                       {wizardGroup && isMemberComplete(wizardGroup) && (
                         <Badge variant="outline" className="text-[10px] border-green-400 text-green-700 bg-green-50 gap-1">
                           <CheckCircle2 size={10} />
@@ -737,6 +737,11 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                         </Badge>
                       )}
                     </div>
+                    {stateOf(status).next && (
+                      <div className={cn("text-xs mt-1", stateOf(status).tone === "bad" ? "text-red-700" : "text-amber-700")}>
+                        Next: {stateOf(status).next}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
                       <span>{member.phone}</span>
                       {member.email && <span>{member.email}</span>}
@@ -758,7 +763,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                     {member.access.length > 0 && (
                       <div className="flex flex-wrap gap-2 mt-2">
                         {member.access.map((au) => {
-                          const s = STATUS_BADGE[au.enrollment_status] ?? STATUS_BADGE.pending;
+                          const s = accessState({ status: au.enrollment_status, caps: groupCaps, firstAccess: !!wizardGroup?.first_access_at });
                           const isActive =
                             au.enrollment_status === "biometric_enrolled" ||
                             au.enrollment_status === "fully_enrolled" ||
