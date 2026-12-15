@@ -17,6 +17,8 @@ import { useExit } from "@/components/contracts/exit/use-exit";
 import { ChargeDialog } from "@/components/contracts/exit/charge-dialog";
 import { SettlementCard } from "@/components/contracts/exit/settlement-card";
 import { ExitGuide } from "@/components/contracts/exit/exit-guide";
+import { EXITS_CHANGED_EVENT } from "@/hooks/use-sidebar-badges";
+import { AccountsCard, ClaimsVerifyCard, SalesClearanceCard } from "@/components/contracts/exit/step-cards";
 import {
   EXIT_CHARGE_ROLES, EXIT_CHARGE_TYPE_LABELS, EXIT_COMPLETE_ROLES, EXIT_START_ROLES, canCompleteOn, daysBetween, type ExitChargeType,
 } from "@/lib/contract-exit";
@@ -64,7 +66,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
     setBusy(true);
     const res = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     setBusy(false);
-    if (res.ok) { if (okMsg) toast.success(okMsg); refresh(); return true; }
+    if (res.ok) { if (okMsg) toast.success(okMsg); refresh(); window.dispatchEvent(new Event(EXITS_CHANGED_EVENT)); return true; }
     const err = await res.json().catch(() => null);
     toast.error(err?.error || "That didn't work");
     return false;
@@ -87,12 +89,15 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
     );
   }
 
-  const { exit, charges, settlement } = view;
+  const { exit, charges } = view;
   const inNotice = exit.status === "in_notice";
   const record = (view as { settlementRecord?: { status: string } | null }).settlementRecord ?? null;
-  // Once sent for approval the charges are locked (the server refuses changes too).
-  const chargesLocked = !!record && record.status !== "returned";
-  const canEditCharges = (EXIT_CHARGE_ROLES as readonly string[]).includes(role) && !chargesLocked;
+  // Once the refund is sent for approval every step is locked (the server refuses changes too).
+  const refundSent = !!record && record.status !== "returned";
+  // Claims lock once submitted to the manager, until the manager sends them back.
+  const p = view.process;
+  const isFloor = (EXIT_CHARGE_ROLES as readonly string[]).includes(role);
+  const canEditCharges = isFloor && !refundSent && !p.claimsSubmitted;
   const canStart = (EXIT_START_ROLES as readonly string[]).includes(role);
   const canComplete = (EXIT_COMPLETE_ROLES as readonly string[]).includes(role);
   const lastDayArrived = canCompleteOn(exit.last_day, new Date());
@@ -139,10 +144,10 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
 
       <ExitGuide view={view as never} lastDayArrived={lastDayArrived} />
 
-      <Card>
+      <Card id="exit-notice">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
-            Notice
+            1 · Notice
             <Badge variant="secondary" className={exit.status === "completed" ? "bg-gray-100 text-gray-700" : "bg-amber-100 text-amber-800"}>
               {exit.status === "completed" ? "Exit completed" : "In notice"}
             </Badge>
@@ -172,24 +177,32 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
         </CardContent>
       </Card>
 
+      <div className="grid gap-6 lg:grid-cols-2">
+        <SalesClearanceCard contractId={id} view={view} role={role} userId={user?.id ?? null} locked={refundSent} onChanged={refresh} />
+
       <Card id="exit-inspection">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
-            Area inspection
-            <Badge variant="secondary" className={exit.inspection_done_at ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}>
-              {exit.inspection_done_at ? `Done ${formatDate(exit.inspection_done_at)}` : "Open"}
+            3 · Floor inspection &amp; claims
+            <Badge variant="secondary" className={p.claimsSubmitted ? "bg-green-100 text-green-800" : inNotice ? "bg-gray-100 text-gray-700" : "bg-amber-100 text-amber-800"}>
+              {p.claimsSubmitted ? `Submitted ${formatDate(exit.claims_submitted_at as string)}` : inNotice ? "After the last day" : "Waiting on the Floor Incharge"}
             </Badge>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          {p.claimsReturned && (
+            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+              Sent back by {p.names.returned ?? "the manager"}: {exit.claims_return_reason}. Fix the claims and submit again.
+            </div>
+          )}
           {charges.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No charges added.</p>
+            <p className="text-sm text-muted-foreground">{p.claimsSubmitted ? "No claims: the space was fine." : "No claims added."}</p>
           ) : (
             <div className="overflow-x-auto rounded-md border">
               <table className="w-full text-sm">
                 <thead><tr className="border-b bg-muted/50 text-left">
-                  <th className="px-3 py-2 font-medium">Type</th><th className="px-3 py-2 font-medium">What</th>
-                  <th className="px-3 py-2 font-medium">By</th><th className="px-3 py-2 text-right font-medium">Amount</th><th className="px-3 py-2" />
+                  <th className="px-3 py-2 font-medium">Type</th><th className="px-3 py-2 font-medium">What and where</th>
+                  <th className="px-3 py-2 font-medium">By</th><th className="px-3 py-2 text-right font-medium">Amount before GST</th><th className="px-3 py-2" />
                 </tr></thead>
                 <tbody>
                   {charges.map((c) => (
@@ -201,9 +214,9 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
                       <td className="px-3 py-2 text-right">
                         {canEditCharges && (
                           <div className="flex justify-end gap-1">
-                            <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Edit charge" onClick={() => { setEditing(c); setChargeOpen(true); }}><Pencil className="h-3.5 w-3.5" /></Button>
-                            <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" aria-label="Remove charge" disabled={busy}
-                              onClick={() => { if (window.confirm("Remove this charge?")) call("DELETE", `/api/contracts/${id}/exit/charges/${c.id}`, undefined, "Charge removed"); }}><Trash2 className="h-3.5 w-3.5" /></Button>
+                            <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Edit claim" onClick={() => { setEditing(c); setChargeOpen(true); }}><Pencil className="h-3.5 w-3.5" /></Button>
+                            <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" aria-label="Remove claim" disabled={busy}
+                              onClick={() => { if (window.confirm("Remove this claim?")) call("DELETE", `/api/contracts/${id}/exit/charges/${c.id}`, undefined, "Claim removed"); }}><Trash2 className="h-3.5 w-3.5" /></Button>
                           </div>
                         )}
                       </td>
@@ -213,18 +226,28 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
               </table>
             </div>
           )}
-          <div className="flex justify-between text-sm font-medium"><span>Total charges</span><span>{formatCurrency(settlement.charges)}</span></div>
+          <div className="flex justify-between text-sm font-medium"><span>Total claims before GST</span><span>{formatCurrency(charges.reduce((n, c) => n + c.amount, 0))}</span></div>
+          {p.claimsSubmitted && (
+            <p className="text-xs text-muted-foreground">Submitted by {p.names.submitted ?? "the Floor Incharge"}. Claims are locked; the manager can send them back for changes.</p>
+          )}
           {canEditCharges && (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => { setEditing(null); setChargeOpen(true); }}><Plus className="mr-1 h-4 w-4" />Add charge</Button>
-              <Button size="sm" variant="outline" disabled={busy}
-                onClick={() => call("PATCH", `/api/contracts/${id}/exit`, { inspection_done: !exit.inspection_done_at }, exit.inspection_done_at ? "Inspection reopened" : "Inspection marked done")}>
-                {exit.inspection_done_at ? "Reopen inspection" : "Mark inspection done"}
+              <Button size="sm" variant="outline" onClick={() => { setEditing(null); setChargeOpen(true); }}><Plus className="mr-1 h-4 w-4" />Add claim</Button>
+              <Button size="sm" disabled={busy || inNotice} title={inNotice ? "The space is inspected after the last day, once the exit is completed" : undefined}
+                onClick={() => call("POST", `/api/contracts/${id}/exit/steps`, { action: "submit_claims" }, charges.length === 0 ? "No claims recorded. Accounts has been told." : "Submitted to the manager")}>
+                {charges.length === 0 ? "No claims: space is fine" : `Submit ${charges.length} claim${charges.length === 1 ? "" : "s"} to the manager`}
               </Button>
             </div>
           )}
+          {!isFloor && !p.claimsSubmitted && (
+            <p className="text-xs text-muted-foreground">The Floor Incharge walks the space after the customer leaves and lists any damage.</p>
+          )}
         </CardContent>
       </Card>
+      </div>
+
+      <ClaimsVerifyCard contractId={id} view={view} role={role} userId={user?.id ?? null} locked={refundSent} onChanged={refresh} />
+      <AccountsCard contractId={id} view={view} role={role} userId={user?.id ?? null} locked={refundSent} onChanged={refresh} />
 
       <SettlementCard contractId={id} view={view as never} role={role} onChanged={refresh} />
 
