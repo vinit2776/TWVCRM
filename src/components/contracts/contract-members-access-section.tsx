@@ -39,6 +39,7 @@ import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprin
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { canManageContractAccess } from "@/lib/contract-proposal-roles";
 import { accessState } from "@/lib/access-state";
+import { EnrollmentHistory } from "@/components/cosec/enrollment-history";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
@@ -472,6 +473,7 @@ function MemberLifecycle({
           </span>
         )}
       </div>
+      <EnrollmentHistory accessUserIds={group.allEntries.map((e) => e.id)} />
     </div>
   );
 }

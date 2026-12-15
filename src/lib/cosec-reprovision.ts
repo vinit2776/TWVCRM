@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { provisionUser } from "@/lib/cosec";
+import { recordEnrollmentEvent } from "@/lib/enrollment-events";
 import { provisionFlags, type DeviceCapabilityFlags } from "@/lib/device-capabilities";
 
 /** The door answered "device code 13": it holds no user with that ID (never saved, or wiped since). */
@@ -74,5 +75,6 @@ export async function reprovisionOnDevice(admin: SupabaseClient, row: AccessRow,
     .from("cosec_access_users")
     .update({ provisioned_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq("id", row.id);
+  await recordEnrollmentEvent(admin, { accessUserId: row.id, kind: "re_sent", detail: "The door had lost them; sent again" });
   return null;
 }
