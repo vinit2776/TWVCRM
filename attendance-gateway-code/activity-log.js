@@ -23,6 +23,9 @@ const ACTIONS = {
   login_blocked: { category: 'sign_in', label: 'Login blocked (too many attempts)' },
   logout: { category: 'sign_in', label: 'Logout' },
   password_changed: { category: 'sign_in', label: 'Changed password' },
+  email_entered: { category: 'sign_in', label: 'Entered a new email' },
+  email_confirmed: { category: 'sign_in', label: 'Confirmed email' },
+  account_email_failed: { category: 'sign_in', label: 'Email could not be sent' },
   punch_in: { category: 'attendance', label: 'Punch in' },
   punch_out: { category: 'attendance', label: 'Punch out' },
   break_start: { category: 'attendance', label: 'Break started' },
@@ -58,6 +61,7 @@ const ADMIN_ACTION_LABELS = {
   change_employee_id: 'Changed Emp ID #',
   change_account_role: 'Changed account role',
   reset_password: 'Reset password',
+  give_login_code: 'Gave a login code',
   upload_document: 'Uploaded document',
   set_device_pin: 'Set device PIN',
   add_holiday: 'Added holiday',
@@ -173,6 +177,9 @@ const SENTENCES = {
   login_blocked: '{A} was blocked from logging in after too many attempts',
   logout: '{A} logged out',
   password_changed: '{A} changed their password',
+  email_entered: '{A} entered a new email, not confirmed yet',
+  email_confirmed: '{A} confirmed their email',
+  account_email_failed: 'An email to {S} could not be sent',
   language_changed: '{A} changed their language',
   punch_in: { self: '{A} punched in', other: '{A} punched in {S}' },
   punch_out: { self: '{A} punched out', other: '{A} punched out {S}' },
@@ -194,6 +201,7 @@ const ADMIN_SENTENCES = {
   change_employee_id: "{A} changed {S's} Emp ID #",
   change_account_role: "{A} changed {S's} account role",
   reset_password: "{A} reset {S's} password",
+  give_login_code: '{A} gave {S} a login code',
   upload_document: '{A} uploaded a document for {S}',
   set_device_pin: "{A} set {S's} device PIN",
   add_holiday: '{A} added a holiday',
@@ -285,7 +293,7 @@ function sentenceText(parts) {
 // Details that only repeat the name already in the sentence aren't shown again.
 // set_device_pin is here for a second reason: entries written before the PIN was
 // hidden still hold it in `details`, and it must not be shown or exported now.
-const DETAILS_IN_SENTENCE = new Set(['edit_employee', 'reset_password', 'set_device_pin']);
+const DETAILS_IN_SENTENCE = new Set(['edit_employee', 'reset_password', 'give_login_code', 'set_device_pin']);
 function detailsShown(row) {
   if (row.category === 'admin' && DETAILS_IN_SENTENCE.has(row.action)) return '';
   return row.details || '';
