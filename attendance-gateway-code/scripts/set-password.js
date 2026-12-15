@@ -12,7 +12,8 @@
 // only fires when the users table is completely empty — so those credentials have
 // to be rotated out of band before the app is reachable from the internet.
 //
-// Also useful afterwards for resetting an employee who is locked out.
+// Only for logins with no employee profile (the main admin). Employees and managers log
+// in with a code: a manager or the admin gives one from Employee Registration.
 
 const crypto = require('crypto');
 const { createClient } = require('@libsql/client');
@@ -47,11 +48,16 @@ async function main() {
   });
 
   const existing = await client.execute({
-    sql: 'SELECT id FROM users WHERE username = ?',
+    sql: 'SELECT id, employee_id FROM users WHERE username = ?',
     args: [username],
   });
   if (existing.rows.length === 0) {
     console.error(`No user named "${username}".`);
+    process.exit(1);
+  }
+
+  if (existing.rows[0].employee_id) {
+    console.error(`"${username}" logs in with a code, not a password. Use "Give login code" on Employee Registration.`);
     process.exit(1);
   }
 
@@ -61,19 +67,6 @@ async function main() {
     sql: 'UPDATE users SET password_hash = ?, must_change_password = 1 WHERE username = ?',
     args: [hashPassword(password), username],
   });
-  // Cleared separately because these columns and this table only exist once the app has
-  // started on this database: a leftover expiry would refuse the password just set, and
-  // an unused reset link would undo it.
-  for (const sql of [
-    'UPDATE users SET temp_password_expires_at = NULL, default_password = NULL WHERE username = ?',
-    "UPDATE password_resets SET used_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE used_at IS NULL AND user_id = (SELECT id FROM users WHERE username = ?)",
-  ]) {
-    try {
-      await client.execute({ sql, args: [username] });
-    } catch (err) {
-      if (!/no such (column|table)/i.test(err.message)) throw err;
-    }
-  }
   // Any session issued against the old password is revoked, so a rotation actually
   // ends access rather than leaving an already-signed-in attacker in place.
   const killed = await client.execute({

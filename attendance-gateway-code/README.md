@@ -76,9 +76,9 @@ npm start              # http://localhost:3001
 npm test               # attendance-logic unit tests
 ```
 
-`SEED_DEMO_DATA=true` creates `admin` / `admin123` and `EMP-001..5` /
-`password123`. These are publicly-known credentials and must never be enabled on
-a deployment reachable from the internet — production uses
+`SEED_DEMO_DATA=true` creates `admin` / `admin123` and `EMP-001..5`, who log in with a
+code from the admin. The admin password is publicly known, so never enable it on a
+deployment reachable from the internet — production uses
 `ADMIN_BOOTSTRAP_PASSWORD` instead, which creates one admin account with a
 password only you know. Full list of variables: [.env.example](.env.example).
 
@@ -104,7 +104,8 @@ SEED_DEMO_DATA=true                     # demo logins, local only
 
 ```bash
 npm install
-npm start    # http://localhost:3001 — admin / admin123 (forces a password change)
+npm start    # http://localhost:3001 — admin / admin123 (forces a password change);
+             # for EMP-001..5, "Give login code" on Employee Registration
 npm test     # must pass before opening a PR
 ```
 
@@ -293,18 +294,20 @@ a new setting fails that test until it is classified.
 - `PUNCH_API_KEY` falls back to a random per-process key when unset, which changes
   on every cold start — unusable by a device, but not guessable by anyone else.
 - `POST` bodies are capped at 64KB (`MAX_BODY_BYTES`), returning 413.
-- Login is rate-limited on username **and** IP together, so nobody can lock a
-  real user out from an arbitrary network.
-- Passwords are self-service (`password-recovery.js`). `employees.email` is the
-  address on file; `employees.recovery_email` is the one its owner confirmed with a
-  6-digit code while signed in, and **the only one a reset link is sent to**. A
-  manager can set the first, never the second. Links work once, for 30 minutes; the
-  database holds only their hash, and `loggableUrl()` keeps the token out of the
-  request log. "Forgot password" answers the same way, and no faster, for an ID that
-  doesn't exist. Limits: 3 links an hour per account and network, 10 per account.
-- New accounts and manager resets get a random temporary password, shown once, that
-  expires after 7 days. They used to get a shared default; accounts still on it are
-  tagged on Employee Registration until someone resets them.
+- Employees and managers have **no password**: they log in with a 6-digit code
+  (`login-codes.js`), used once. Only logins with no employee profile (the main
+  admin) have one, so someone can still get in while email is down. That login is
+  rate-limited on username **and** IP together, so nobody can lock a real user out
+  from an arbitrary network.
+- `employees.email` is the address on file; `employees.confirmed_email` is the one its
+  owner confirmed with a code while signed in, and **the only one a login code is sent
+  to**. A manager can set the first, never the second. An emailed code lasts 30
+  minutes, takes 5 tries, and only works in the browser that asked for it.
+- The login page answers the same way, and no faster, for an ID that doesn't exist or
+  has no confirmed email. Limits on codes are in `login-codes.js`; the daily one per
+  account is what makes guessing a 6-digit code hopeless, so don't raise it lightly.
+- A manager's "Give login code" lasts 24 hours and logs the employee out everywhere
+  (so it also covers a lost phone).
 - `GET /api/employees` and `GET /api/attendance` need either the `X-API-Key` punch
   key or a logged-in session. An employee session sees only its own record and its
   own attendance; admins and managers see everyone. Neither route ever returns
