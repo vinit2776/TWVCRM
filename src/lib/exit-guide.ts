@@ -240,7 +240,8 @@ export function stepOpenedAt(key: ExitStepKey, t: ExitStepTimes): string {
   switch (key) {
     case "complete":
     case "sales": return t.started_at;
-    case "inspect": return latest(t.completed_at, t.claims_returned_at);
+    // Never before the exit itself was opened (an exit opened after the contract ended).
+    case "inspect": return latest(t.started_at, t.completed_at, t.claims_returned_at);
     case "verify": return latest(t.claims_submitted_at);
     case "accounts": return latest(t.claims_approved_at);
     case "refund": return latest(t.claims_approved_at, t.settlement_changed_at);
