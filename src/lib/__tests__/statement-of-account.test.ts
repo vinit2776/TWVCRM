@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { buildLedger, chargeDescriptions, soaFyOptions, soaRange, type SoaStatementInput } from "../statement-of-account";
+import {
+  adhocInvoiceStatements, buildLedger, chargeDescriptions, soaFyOptions, soaRange,
+  type SoaAdhocInvoiceInput, type SoaStatementInput,
+} from "../statement-of-account";
 
 const stmt = (o: Partial<SoaStatementInput> & { id: string }): SoaStatementInput => ({
   status: "finalized", statement_number: `BS-${o.id}`, gst_invoice_number: null, total_amount: 1000,
@@ -130,5 +133,36 @@ describe("statement of account", () => {
   it("counts an invoice delivered through Tally as customer-facing", () => {
     const ledger = buildLedger([stmt({ id: "t", proforma_sent_at: null, tally_delivered_at: "2026-06-12T05:00:00Z" })], [], soaRange(2026));
     expect(ledger.rows).toHaveLength(1);
+  });
+  describe("ad-hoc invoices", () => {
+    const inv = (o: Partial<SoaAdhocInvoiceInput> & { id: string }): SoaAdhocInvoiceInput => ({
+      invoice_number: `INV-${o.id}`, title: "Meeting room", status: "sent", total_amount: 2006,
+      created_at: "2026-08-17T05:00:00Z", items: [{ description: "Room 3, 2 hrs" }], ...o,
+    });
+
+    it("counts a receivables copy with no sent stamp once its invoice reads sent", () => {
+      const ledger = buildLedger([stmt({ id: "copy", proforma_sent_at: null, delivered: true })], [], soaRange(2026));
+      expect(ledger.rows).toHaveLength(1);
+      expect(ledger.closing).toBe(1000);
+    });
+
+    it("bills a sent or overdue invoice that has no receivables copy", () => {
+      const rows = adhocInvoiceStatements(
+        [inv({ id: "44", status: "overdue", total_amount: 12036 }), inv({ id: "45" })],
+        new Set(),
+      );
+      const ledger = buildLedger(rows, [], soaRange(2026), today);
+      expect(ledger.closing).toBe(14042);
+      expect(ledger.outstanding.map((o) => o.document)).toEqual(["PI INV-44", "PI INV-45"]);
+      expect(rows[1].charges).toEqual(["Room 3, 2 hrs"]);
+    });
+
+    it("leaves out drafts, cancelled, paid, and invoices already billed through a copy", () => {
+      const rows = adhocInvoiceStatements(
+        [inv({ id: "d", status: "draft" }), inv({ id: "c", status: "cancelled" }), inv({ id: "p", status: "paid" }), inv({ id: "m" })],
+        new Set(["m"]),
+      );
+      expect(rows).toHaveLength(0);
+    });
   });
 });
