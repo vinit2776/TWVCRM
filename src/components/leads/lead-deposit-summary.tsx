@@ -18,7 +18,9 @@ import { Button } from "@/components/ui/button";
 import { ShieldCheck, Loader2 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { CONTRACT_STATUS_LABELS } from "@/lib/constants";
+import { toast } from "sonner";
 import { DepositCollectDialog } from "@/components/contracts/deposit-collect-dialog";
+import { MoveDepositDialog } from "@/components/leads/move-deposit-dialog";
 
 interface ContractBreakdownRow {
   contract_id: string;
@@ -48,7 +50,7 @@ interface DepositSummary {
   unavailable_reason: string | null;
   contracts: ContractBreakdownRow[];
   breakdown: { unallocated: number };
-  transfers?: { id: string; direction: "in" | "out"; other_name: string; amount: number; pending: boolean }[];
+  transfers?: { id: string; direction: "in" | "out"; other_name: string; amount: number; pending: boolean; standalone?: boolean }[];
 }
 
 interface Props {
@@ -64,6 +66,23 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
   const [collectFor, setCollectFor] = useState<{ contractId: string; shortfall: number } | null>(null);
 
   const canCollect = ["admin", "manager", "accounts"].includes(currentUserRole ?? "");
+  const canMove = ["admin", "manager", "sales_rep"].includes(currentUserRole ?? "");
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const decide = async (id: string, kind: "approve" | "reject") => {
+    let body: string | undefined;
+    if (kind === "reject") {
+      const reason = window.prompt("Why is this move being cancelled?");
+      if (!reason?.trim()) return;
+      body = JSON.stringify({ reason: reason.trim() });
+    } else if (!window.confirm("Approve moving this deposit to the other customer? It can't be undone here.")) return;
+    setBusyId(id);
+    const res = await fetch(`/api/deposit-transfers/${id}/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    setBusyId(null);
+    if (res.ok) { toast.success(kind === "approve" ? "Approved" : "Cancelled"); load(); }
+    else { const err = await res.json().catch(() => null); toast.error(err?.error || "Couldn't save"); }
+  };
 
   const load = useCallback(() => {
     setLoading(true);
@@ -177,13 +196,38 @@ export function LeadDepositSummary({ leadId, currentUserRole }: Props) {
             {data.transfers.map((t) => (
               <p key={t.id} className="text-[11px] text-muted-foreground">
                 <strong className="text-foreground tabular-nums">{formatCurrency(t.amount)}</strong>{" "}
-                {t.direction === "out" ? "moved to" : "received from"} {t.other_name} at contract exit
+                {t.direction === "out" ? "moved to" : "received from"} {t.other_name}{t.standalone ? "" : " at contract exit"}
                 {t.pending && <span className="text-amber-700"> · awaiting approval</span>}
+                {t.pending && t.standalone && t.direction === "out" && canMove && (
+                  <span className="ml-2 inline-flex gap-1">
+                    {currentUserRole === "admin" && (
+                      <Button size="sm" variant="outline" className="h-5 px-2 text-[10px]" disabled={busyId === t.id} onClick={() => decide(t.id, "approve")}>Approve</Button>
+                    )}
+                    <Button size="sm" variant="ghost" className="h-5 px-2 text-[10px]" disabled={busyId === t.id} onClick={() => decide(t.id, "reject")}>Cancel</Button>
+                  </span>
+                )}
               </p>
             ))}
           </div>
         )}
       </CardContent>
+
+      {canMove && data.breakdown.unallocated > 0 && (
+        <div className="border-t px-4 py-2 text-[11px] text-muted-foreground flex items-center justify-between gap-2">
+          <span>{formatCurrency(data.breakdown.unallocated)} is free: no contract of this customer needs it.</span>
+          <Button size="sm" variant="outline" className="h-6 text-[11px]" onClick={() => setMoveOpen(true)}>Move to another customer</Button>
+        </div>
+      )}
+
+      {moveOpen && (
+        <MoveDepositDialog
+          leadId={leadId}
+          free={data.breakdown.unallocated}
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          onDone={load}
+        />
+      )}
 
       {collectFor && (
         <DepositCollectDialog
