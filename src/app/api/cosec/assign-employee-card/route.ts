@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { readCardFromDevice, setCardNumber, employeeCosecId } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { crmUserIdForAuth, recordEnrollmentEvent } from "@/lib/enrollment-events";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -79,6 +80,7 @@ export async function POST(request: NextRequest) {
   const propagated: string[] = [];
   const propagationFailed: string[] = [];
 
+  const actor = await crmUserIdForAuth(admin, user.id);
   for (const enrollment of enrollments ?? []) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const dev = enrollment.device as any;
@@ -109,6 +111,7 @@ export async function POST(request: NextRequest) {
         updated_at: now,
       })
       .eq("id", enrollment.id);
+    void recordEnrollmentEvent(admin, { accessUserId: enrollment.id, kind: "card_issued", detail: `Card ${cardNumber}`, performedBy: actor });
   }
 
   logAudit(admin, {

@@ -7,6 +7,8 @@ import { summarizeAuditEvent } from "@/lib/audit-labels";
 import { queryEntityDef } from "@/lib/queries/registry";
 import { loadEntitySummaries, entityKey, entityLabel } from "@/lib/queries/server";
 import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { loadOpenExits, type ExitTask } from "@/lib/exit-tasks-server";
+import { EXIT_STEP_OVERDUE_DAYS } from "@/lib/exit-guide";
 import { loadTaskSpendSummary, type TaskSpendSummary } from "@/lib/task-spend-summary";
 import { taskSpendDigestHtml } from "@/lib/task-spend-digest";
 import { isLate, type WaitingItem } from "@/lib/waiting-for-me-types";
@@ -118,6 +120,10 @@ export async function GET(request: Request) {
     // Left out, not fatal, if it cannot be read.
     loadTaskSpendSummary(supabase, todayIST.slice(0, 7)).then((r) => r.summary).catch(() => null),
   ]);
+  // Exit steps left 7+ days. Left out, not fatal, if it cannot be read.
+  const overdueExits = await loadOpenExits(supabase)
+    .then((tasks) => tasks.filter((t) => t.steps.some((st) => st.overdue)))
+    .catch(() => [] as ExitTask[]);
   const approvals = approvalsWaiting.items;
 
   // Build and send email
@@ -129,7 +135,7 @@ export async function GET(request: Request) {
     year: "numeric",
   });
 
-  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals, taskSpend);
+  const html = buildDigestHtml(dateLabel, todayIST, weekStart, yesterday, yesterdayIST, yesterdayLocations, today, lw, ly, wtd, locations, attention, portfolio, extended, receivables, storyboard, revenueBreakdown, yesterdayRevenueBreakdown, openQueries, approvals, taskSpend, overdueExits);
 
   // ?preview=1 renders the HTML without sending — used for local/staging QA so
   // testing against real (prod) data never fans out real emails to recipients.
@@ -1602,7 +1608,8 @@ function buildDigestHtml(
   yesterdayRevenueBreakdown: { transactions: RevenueTransaction[]; total: number; truncated: number },
   openQueries: DigestQueries,
   approvals: WaitingItem[],
-  taskSpend: TaskSpendSummary | null
+  taskSpend: TaskSpendSummary | null,
+  overdueExits: ExitTask[] = []
 ): string {
   const revenueToday = today.collections + today.bookingRevenue;
   const revenueYesterday = yesterday.collections + yesterday.bookingRevenue;
@@ -1808,6 +1815,19 @@ function buildDigestHtml(
       <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/approvals" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Approvals →</a></p>
     </div>` : "";
 
+  // ── Exit steps overdue ──────────────────────────────────────────────────
+  const exitsHtml = overdueExits.length > 0 ? `
+    ${sectionHeader(`Exit steps overdue, ${EXIT_STEP_OVERDUE_DAYS}+ days (${overdueExits.length})`)}
+    <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 16px;margin-bottom:24px;">
+      ${overdueExits.slice(0, 12).map((t) => t.steps.filter((st) => st.overdue).map((st) => `
+        <p style="margin:3px 0;color:#333;font-size:13px;">
+          • <span style="font-weight:600;">${escHtml(t.contractNumber)}</span> ${escHtml(t.customer)}: ${escHtml(st.title)}
+          <span style="color:#b91c1c;">· waiting on ${escHtml(st.waitingOn)} for ${st.days}d</span>
+        </p>`).join("")).join("")}
+      ${overdueExits.length > 12 ? `<p style="margin:6px 0 0;color:#888;font-size:12px;">and ${overdueExits.length - 12} more</p>` : ""}
+      <p style="margin:10px 0 0;"><a href="https://twv-crm.vercel.app/exits" style="color:#015E65;font-size:12px;font-weight:600;text-decoration:none;">Open Exits &amp; refunds →</a></p>
+    </div>` : "";
+
   // ── Team Activity ──────────────────────────────────────────────────────
   const teamHtml = extended.teamActivity.length > 0 ? `
     <div style="background:#f7f8fa;border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px;margin-bottom:24px;">
@@ -1984,6 +2004,7 @@ function buildDigestHtml(
 
     <!-- Waiting for approval -->
     ${approvalsHtml}
+    ${exitsHtml}
 
     ${taskSpendDigestHtml(taskSpend)}
 

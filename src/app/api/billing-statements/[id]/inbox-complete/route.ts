@@ -74,7 +74,7 @@ export async function POST(
     );
   }
 
-  await setHandoffState(supabase, id, "complete", `inbox_manual_close_by_${dbUser.role}`);
+  await setHandoffState(supabase, id, "complete", `inbox_manual_close_by_${dbUser.role}`, dbUser.id);
 
   return NextResponse.json({ ok: true, handoff_state: "complete" });
 }

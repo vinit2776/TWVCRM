@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { SETTLEMENT_VIEW_ROLES } from "@/lib/exit-settlement";
+import { SETTLEMENT_VIEW_ROLES, senderMayNotApprove } from "@/lib/exit-settlement";
 import { customerLabel, normalizeSettlement } from "@/lib/exit-settlement-server";
 
 /**
@@ -45,7 +45,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const checks = [
     { ok: !!e, label: `Notice recorded${e ? ` ${e.notice_received_on}, last day ${e.last_day}` : ""}` },
     { ok: e?.status === "completed", label: e?.status === "completed" ? `Exit completed ${String(e?.completed_at ?? "").slice(0, 10)} by ${e?.completed_user?.full_name ?? "staff"}` : "Exit not completed" },
-    { ok: !!e?.inspection_done_at, label: e?.inspection_done_at ? `Inspection marked done by ${e?.inspection_user?.full_name ?? "staff"}` : "Inspection not marked done" },
+    { ok: !!e?.sales_cleared_at, label: e?.sales_cleared_at ? `Sales clearance given ${String(e.sales_cleared_at).slice(0, 10)}` : "No sales clearance" },
+    { ok: !!e?.inspection_done_at, label: e?.inspection_done_at ? `Floor inspection submitted by ${e?.inspection_user?.full_name ?? "staff"}` : "Floor inspection not submitted" },
+    { ok: !!e?.claims_approved_at, label: e?.claims_approved_at ? `Claims approved ${String(e.claims_approved_at).slice(0, 10)}` : "Claims not approved by a manager" },
+    ...(e?.damage_invoice_id ? [{ ok: true, label: `Damages invoiced with GST; customer told ${e.customer_informed_on ?? ""} (${e.customer_informed_how ?? ""})` }] : []),
     { ok: settlement.retained_amount + settlement.refund_amount + settlement.transfer_amount <= settlement.deposit_amount + 0.01, label: "Refund, transfer and retained charges do not exceed the releasable deposit" },
     ...(e?.is_early_exit ? [{ ok: true, warn: true, label: "Early exit: before the contract end date (no penalty applied)" }] : []),
     ...(charges.some((x) => x.edited_after_add) ? [{ ok: true, warn: true, label: `${charges.filter((x) => x.edited_after_add).length} charge(s) edited after being added` }] : []),
@@ -68,7 +71,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       ].sort((x, y) => x.at.localeCompare(y.at)),
       checks,
       transfer_to_name: receiver ? customerLabel(receiver) : null,
-      needs_other_admin: settlement.transfer_amount > 0 && settlement.cleared_by === me.id,
+      needs_other_admin: senderMayNotApprove(settlement, me.id),
       self_cleared: !!settlement.cleared_by && settlement.cleared_by === settlement.approved_by,
     },
   });

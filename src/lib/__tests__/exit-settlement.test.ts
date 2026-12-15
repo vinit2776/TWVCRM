@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { clearanceBlockers, computeClearance, maskAccount, validateBankDetails } from "../exit-settlement";
+import { computeClearance, maskAccount, senderMayNotApprove, validateBankDetails } from "../exit-settlement";
 
 describe("computeClearance", () => {
   it("refunds the deposit left after charges", () => {
@@ -22,17 +22,6 @@ describe("computeClearance", () => {
   });
 });
 
-describe("clearanceBlockers", () => {
-  const ok = { exitStatus: "completed", inspectionDone: true, unpaidInvoices: 0, unbilledUsage: 0, hasLiveSettlement: false };
-  it("allows a completed, inspected, clean exit", () => {
-    expect(clearanceBlockers(ok)).toEqual([]);
-  });
-  it("lists every reason", () => {
-    const r = clearanceBlockers({ exitStatus: "in_notice", inspectionDone: false, unpaidInvoices: 100, unbilledUsage: 50, hasLiveSettlement: true });
-    expect(r).toHaveLength(5);
-  });
-});
-
 describe("validateBankDetails", () => {
   it("accepts a plain account and IFSC", () => {
     expect(validateBankDetails({ bank_account_name: "Acme", bank_account_number: "123456789012", bank_ifsc: "hdfc0001234" })).toBeNull();
@@ -46,4 +35,14 @@ describe("validateBankDetails", () => {
     expect(maskAccount("123456789012")).toBe("••••9012");
     expect(maskAccount(null)).toBe("");
   });
+});
+
+describe("senderMayNotApprove", () => {
+  const s = (refund: number, transfer: number) => ({ refund_amount: refund, transfer_amount: transfer, cleared_by: "u1" });
+  it("stops the sender approving a refund", () => expect(senderMayNotApprove(s(5000, 0), "u1")).toBe(true));
+  it("stops the sender approving a move to another customer", () => expect(senderMayNotApprove(s(0, 5000), "u1")).toBe(true));
+  it("lets another admin approve", () => expect(senderMayNotApprove(s(5000, 0), "u2")).toBe(false));
+  it("lets the sender approve when nothing leaves (owed / nil)", () => expect(senderMayNotApprove(s(0, 0), "u1")).toBe(false));
+  it("reads numeric strings from the database", () =>
+    expect(senderMayNotApprove({ refund_amount: "100.00", transfer_amount: "0", cleared_by: "u1" }, "u1")).toBe(true));
 });

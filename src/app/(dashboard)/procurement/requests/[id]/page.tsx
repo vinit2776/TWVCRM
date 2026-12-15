@@ -45,6 +45,8 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { PriceToleranceField } from "@/components/procurement/price-tolerance-field";
 import { QueryButton } from "@/components/queries/query-button";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { materialRequestNextStep } from "@/lib/click-confidence/material-request-next-step";
 
 type ActionType = "approve" | "reject" | "cancel" | "submit" | "resubmit";
 
@@ -58,9 +60,9 @@ interface LinkedPo {
   total_amount?: number;
   created_at: string;
   procurement_vendors?: { id: string; name: string } | null;
-  po_delivery_receipts?: Array<{ id: string; status: string; received_at: string }>;
+  po_delivery_receipts?: Array<{ id: string; received_at: string }>;
   po_service_reports?: Array<{ id: string; service_date: string }>;
-  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number; auto_approved?: boolean | null }>;
+  vendor_bills?: Array<{ id: string; bill_number: string; approval_status: string; payment_status: string; total_amount?: number; auto_approved?: boolean | null; created_at?: string | null; approved_at?: string | null }>;
 }
 
 interface AuditEvent {
@@ -78,79 +80,6 @@ interface LifecycleData {
   mr: { id: string; pr_number: string; status: string; created_at: string; approved_at?: string; rejection_reason?: string };
   linked_pos: LinkedPo[];
   audit_trail: AuditEvent[];
-}
-
-// ─── Lifecycle stage definitions ─────────────────────────────────────────────
-
-const LIFECYCLE_STAGES = [
-  "MR Raised",
-  "Submitted for Approval",
-  "Approved",
-  "Purchase Order(s) Created",
-  "Order(s) Dispatched / Service In Progress",
-  "Goods Received / Service Completed",
-  "Invoice / Bill Received",
-  "Bill Approved",
-  "Payment Processed",
-] as const;
-
-type StageStatus = "completed" | "current" | "pending" | "stopped";
-
-function computeStageStatuses(lc: LifecycleData): StageStatus[] {
-  const { mr, linked_pos } = lc;
-  const isStopped = mr.status === "rejected" || mr.status === "cancelled";
-
-  const checks: boolean[] = [
-    // 1. MR Raised — always done
-    true,
-    // 2. Submitted for Approval
-    mr.status !== "draft",
-    // 3. Approved
-    ["approved", "partially_ordered", "po_created"].includes(mr.status) && !!mr.approved_at,
-    // 4. PO Created
-    linked_pos.length > 0,
-    // 5. Order Dispatched
-    linked_pos.some((p) =>
-      ["ordered", "partially_received", "received", "invoice_received", "invoice_approved"].includes(p.status)
-    ),
-    // 6. Goods/Service Completed
-    linked_pos.some(
-      (p) =>
-        (p.po_delivery_receipts ?? []).some((dr) => dr.status === "received") ||
-        (p.po_service_reports ?? []).length > 0
-    ),
-    // 7. Bill Received
-    linked_pos.some((p) => (p.vendor_bills ?? []).length > 0),
-    // 8. Bill Approved
-    linked_pos.some((p) =>
-      (p.vendor_bills ?? []).some((b) => b.approval_status === "approved")
-    ),
-    // 9. Payment Processed
-    linked_pos.some((p) =>
-      (p.vendor_bills ?? []).some((b) => b.payment_status === "paid")
-    ),
-  ];
-
-  if (isStopped) {
-    // Find furthest completed index, mark as stopped from first false after that
-    const lastTrue = checks.lastIndexOf(true);
-    return checks.map((v, i) => {
-      if (i <= lastTrue && v) return "stopped";
-      return "pending";
-    });
-  }
-
-  // Find first false → that becomes "current", everything before is "completed", after is "pending"
-  const firstFalse = checks.indexOf(false);
-  if (firstFalse === -1) {
-    // All done
-    return checks.map(() => "completed");
-  }
-  return checks.map((v, i) => {
-    if (i < firstFalse) return "completed";
-    if (i === firstFalse) return "current";
-    return "pending";
-  });
 }
 
 // ─── Audit field humanizer ────────────────────────────────────────────────────
@@ -451,9 +380,47 @@ export default function PurchaseRequestDetailPage() {
 
   // Lifecycle derived data
   const displayAuditEvents = lifecycle ? buildDisplayAuditEvents(lifecycle.audit_trail) : [];
-  const stageStatuses = lifecycle ? computeStageStatuses(lifecycle) : null;
-  const nextStageIdx = stageStatuses ? stageStatuses.indexOf("current") : -1;
-  const isMrTerminated = pr.status === "rejected" || pr.status === "cancelled";
+  // Approve / Reject are admin or manager on the server, and admin only above the limit.
+  const canApproveThis = isApprover && (!isLargeAmount || userRole === "admin");
+  const submittedAt = lifecycle?.audit_trail
+    .filter((e) => e.entity_id === pr.id && (e.changes?.status as { new?: unknown } | undefined)?.new === "submitted")
+    .map((e) => e.created_at).pop() ?? null;
+  const nextStep = materialRequestNextStep({
+    status: pr.status,
+    amount: Number(pr.total_estimated_amount ?? 0),
+    approvalLimit: approvalThreshold,
+    createdAt: pr.created_at,
+    submittedAt,
+    approvedAt: pr.approved_at ?? null,
+    rejectionReason: pr.rejection_reason ?? null,
+    spendPaidOn: pr.spend_paid_on ?? null,
+    facilityIssueId: pr.facility_issue_id ?? null,
+    spendPoRequired: pr.spend_po_required ?? null,
+    pos: lifecycle
+      ? lifecycle.linked_pos.map((po) => {
+          const receipts = (po.po_delivery_receipts ?? []).map((dr) => dr.received_at);
+          const reports = (po.po_service_reports ?? []).map((sr) => sr.service_date);
+          const doneDates = [...receipts, ...reports].sort();
+          return {
+            id: po.id,
+            poNumber: po.po_number,
+            status: po.status,
+            isService: po.po_type === "service",
+            createdAt: po.created_at,
+            // purchase_orders has no ordered-at column; the audit trail records the status change.
+            orderedAt: lifecycle.audit_trail
+              .filter((e) => e.entity_id === po.id && (e.changes?.status as { new?: unknown } | undefined)?.new === "ordered")
+              .map((e) => e.created_at).pop() ?? null,
+            delivered: doneDates.length > 0,
+            deliveredAt: doneDates[doneDates.length - 1] ?? null,
+            bills: (po.vendor_bills ?? []).map((b) => ({
+              id: b.id, billNumber: b.bill_number, approvalStatus: b.approval_status, paymentStatus: b.payment_status,
+              totalAmount: b.total_amount ?? null, createdAt: b.created_at ?? null, approvedAt: b.approved_at ?? null,
+            })),
+          };
+        })
+      : null,
+  });
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -602,9 +569,9 @@ export default function PurchaseRequestDetailPage() {
               <Receipt className="h-4 w-4 mr-1" /> Bill Customer
             </Button>
           )}
-          {pr.status === "submitted" && !pr.spend_paid_on && (
+          {pr.status === "submitted" && !pr.spend_paid_on && isApprover && (
             <>
-              <Button
+              {canApproveThis && <Button
                 size="sm"
                 variant="default"
                 className="bg-green-600 hover:bg-green-700"
@@ -613,7 +580,7 @@ export default function PurchaseRequestDetailPage() {
                 title={ownTaskSpend ? "You raised this spend, so someone else has to approve it" : undefined}
               >
                 <CheckCircle className="h-4 w-4 mr-1" /> Approve
-              </Button>
+              </Button>}
               <Button
                 size="sm"
                 variant="outline"
@@ -671,6 +638,8 @@ export default function PurchaseRequestDetailPage() {
           {ownTaskSpend && pr.status === "submitted" ? " · you raised this, so someone else has to approve it" : ""}
         </div>
       )}
+      {/* What's left on this request. Wait for the PO list before speaking past approval. */}
+      {nextStep && !(lifecycleLoading && ["partially_ordered", "po_created"].includes(pr.status)) && <NextStepBar next={nextStep} />}
       <ChainLockBanner chain={cycle} ref={{ prId: id }} isAdmin={userRole === "admin"} onChanged={reloadChain} />
       {/* A past payment is never ordered, so the order-to-payment checklist could never clear. */}
       {!pr.spend_paid_on && !(pr.facility_issue_id && pr.spend_po_required === false) && cycle && cycle.state === "open" && ["approved", "partially_ordered", "po_created"].includes(pr.status) && <ChainStatusCard chain={cycle} />}
@@ -1262,7 +1231,7 @@ export default function PurchaseRequestDetailPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {lifecycle.linked_pos.map((po) => {
-                const hasDelivery = (po.po_delivery_receipts ?? []).some((dr) => dr.status === "received");
+                const hasDelivery = (po.po_delivery_receipts ?? []).length > 0;
                 const hasService = (po.po_service_reports ?? []).length > 0;
                 const bills = po.vendor_bills ?? [];
 
@@ -1363,135 +1332,6 @@ export default function PurchaseRequestDetailPage() {
                 );
               })}
             </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* ═══════════════════════════════════════════════════════════════════
-          Section B: Lifecycle Tracker
-      ════════════════════════════════════════════════════════════════════ */}
-      {lifecycle && (
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-2">
-              <ArrowRight className="h-4 w-4 text-muted-foreground" />
-              <CardTitle className="text-base">Lifecycle Tracker</CardTitle>
-              {isMrTerminated && (
-                <Badge variant="secondary" className="ml-auto text-xs bg-red-100 text-red-800">
-                  {pr.status === "rejected" ? "Rejected" : "Cancelled"}
-                </Badge>
-              )}
-              {!isMrTerminated && nextStageIdx !== -1 && stageStatuses && (
-                <Badge variant="secondary" className="ml-auto text-xs bg-amber-100 text-amber-800">
-                  Next: {LIFECYCLE_STAGES[nextStageIdx]}
-                </Badge>
-              )}
-            </div>
-          </CardHeader>
-          <CardContent>
-            {lifecycleLoading ? (
-              <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                <Loader2 className="h-4 w-4 animate-spin" /> Loading lifecycle…
-              </div>
-            ) : stageStatuses ? (
-              <>
-                {/* Desktop: horizontal stepper */}
-                <div className="hidden sm:flex items-start gap-0 overflow-x-auto pb-2">
-                  {LIFECYCLE_STAGES.map((stage, idx) => {
-                    const status = stageStatuses[idx];
-                    return (
-                      <div key={stage} className="flex items-start flex-1 min-w-0">
-                        <div className="flex flex-col items-center gap-1.5 flex-1 min-w-0">
-                          {/* Node */}
-                          <div
-                            className={`
-                              flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2
-                              ${status === "completed" ? "bg-green-500 border-green-500 text-white" : ""}
-                              ${status === "current" ? "bg-amber-400 border-amber-500 text-white animate-pulse" : ""}
-                              ${status === "pending" ? "bg-white border-gray-300 text-gray-400" : ""}
-                              ${status === "stopped" ? "bg-red-400 border-red-400 text-white" : ""}
-                            `}
-                          >
-                            {status === "completed" && <CheckCircle className="h-3.5 w-3.5" />}
-                            {status === "current" && <span>{idx + 1}</span>}
-                            {status === "pending" && <span>{idx + 1}</span>}
-                            {status === "stopped" && <XCircle className="h-3.5 w-3.5" />}
-                          </div>
-                          {/* Label */}
-                          <p
-                            className={`text-center text-xs leading-tight px-1 ${
-                              status === "completed" ? "text-green-700 font-medium" :
-                              status === "current" ? "text-amber-700 font-semibold" :
-                              status === "stopped" ? "text-red-600" :
-                              "text-muted-foreground"
-                            }`}
-                          >
-                            {stage}
-                          </p>
-                        </div>
-                        {/* Connector line (not after last) */}
-                        {idx < LIFECYCLE_STAGES.length - 1 && (
-                          <div
-                            className={`h-0.5 flex-shrink-0 w-4 mt-3.5 ${
-                              stageStatuses[idx] === "completed" ? "bg-green-400" :
-                              stageStatuses[idx] === "stopped" ? "bg-red-300" :
-                              "bg-gray-200"
-                            }`}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Mobile: vertical list */}
-                <div className="flex flex-col gap-0 sm:hidden">
-                  {LIFECYCLE_STAGES.map((stage, idx) => {
-                    const status = stageStatuses[idx];
-                    const isLast = idx === LIFECYCLE_STAGES.length - 1;
-                    return (
-                      <div key={stage} className="flex items-start gap-3">
-                        <div className="flex flex-col items-center">
-                          <div
-                            className={`
-                              flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2
-                              ${status === "completed" ? "bg-green-500 border-green-500 text-white" : ""}
-                              ${status === "current" ? "bg-amber-400 border-amber-500 text-white animate-pulse" : ""}
-                              ${status === "pending" ? "bg-white border-gray-300 text-gray-400" : ""}
-                              ${status === "stopped" ? "bg-red-400 border-red-400 text-white" : ""}
-                            `}
-                          >
-                            {status === "completed" && <CheckCircle className="h-3.5 w-3.5" />}
-                            {status === "current" && <span>{idx + 1}</span>}
-                            {status === "pending" && <span>{idx + 1}</span>}
-                            {status === "stopped" && <XCircle className="h-3.5 w-3.5" />}
-                          </div>
-                          {!isLast && (
-                            <div
-                              className={`w-0.5 h-6 ${
-                                status === "completed" ? "bg-green-300" :
-                                status === "stopped" ? "bg-red-200" :
-                                "bg-gray-200"
-                              }`}
-                            />
-                          )}
-                        </div>
-                        <p
-                          className={`pt-1 text-sm leading-tight ${
-                            status === "completed" ? "text-green-700 font-medium" :
-                            status === "current" ? "text-amber-700 font-semibold" :
-                            status === "stopped" ? "text-red-600" :
-                            "text-muted-foreground"
-                          }`}
-                        >
-                          {stage}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            ) : null}
           </CardContent>
         </Card>
       )}

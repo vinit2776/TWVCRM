@@ -53,3 +53,40 @@ test('decisionNoteSuffix quotes the note for the notification', () => {
   assert.equal(decisionNoteSuffix('Fine', ''), ' Note: "Fine"');
   assert.equal(decisionNoteSuffix('', 'priya'), '');
 });
+
+test('the apply-again waiver lasts 14 days after the rejection, for the same date only', () => {
+  const { refilingWaiverApplies } = require('../request-notes');
+  const prev = { date: '2026-11-03', decided_at: '2026-11-05 18:20:00' };
+  assert.equal(refilingWaiverApplies(prev, '2026-11-03', '2026-11-05'), true);
+  assert.equal(refilingWaiverApplies(prev, '2026-11-03', '2026-11-19'), true);
+  assert.equal(refilingWaiverApplies(prev, '2026-11-03', '2026-11-20'), false);
+  assert.equal(refilingWaiverApplies(prev, '2026-11-04', '2026-11-06'), false);
+  assert.equal(refilingWaiverApplies({ ...prev, decided_at: null }, '2026-11-03', '2026-11-06'), false);
+  assert.equal(refilingWaiverApplies(null, '2026-11-03', '2026-11-06'), false);
+});
+
+test('isDuplicateFollowUp recognises the unique-index error and nothing else', () => {
+  const { isDuplicateFollowUp } = require('../request-notes');
+  assert.equal(isDuplicateFollowUp(new Error('SQLITE_CONSTRAINT: UNIQUE constraint failed: leave_requests.previous_request_id')), true);
+  assert.equal(isDuplicateFollowUp(new Error('UNIQUE constraint failed: users.username')), false);
+  assert.equal(isDuplicateFollowUp(new Error('NOT NULL constraint failed: leave_requests.reason')), false);
+  assert.equal(isDuplicateFollowUp(undefined), false);
+});
+
+test('refileWaiverEnds is the last day the waiver applies', () => {
+  const { refileWaiverEnds, refilingWaiverApplies } = require('../request-notes');
+  const prev = { date: '2026-10-31', decided_at: '2026-11-01 10:00:00' };
+  assert.equal(refileWaiverEnds(prev), '2026-11-15');
+  assert.equal(refilingWaiverApplies(prev, '2026-10-31', refileWaiverEnds(prev)), true);
+  assert.equal(refilingWaiverApplies(prev, '2026-10-31', '2026-11-16'), false);
+  assert.equal(refileWaiverEnds({ date: '2026-10-31', decided_at: null }), null);
+});
+
+test('refileClosedNoteDate names the closing date for 30 days, then nothing', () => {
+  const { refileClosedNoteDate } = require('../request-notes');
+  const prev = { decided_at: '2026-11-01 10:00:00' }; // window closes 2026-11-15
+  assert.equal(refileClosedNoteDate(prev, '2026-11-20'), '2026-11-15');
+  assert.equal(refileClosedNoteDate(prev, '2026-12-15'), '2026-11-15');
+  assert.equal(refileClosedNoteDate(prev, '2026-12-16'), null);
+  assert.equal(refileClosedNoteDate({ decided_at: null }, '2026-11-20'), null);
+});

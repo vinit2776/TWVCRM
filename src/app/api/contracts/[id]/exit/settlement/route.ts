@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
-import { loadExitView } from "@/lib/contract-exit-server";
-import { clearanceBlockers, splitRelease, SETTLEMENT_CLEAR_ROLES, validateBankDetails } from "@/lib/exit-settlement";
+import { loadExitView, refundBlockersFor } from "@/lib/contract-exit-server";
+import { splitRelease, SETTLEMENT_CLEAR_ROLES, validateBankDetails } from "@/lib/exit-settlement";
 import { customerLabel, getLiveSettlement, notifyRoles } from "@/lib/exit-settlement-server";
 
 const MAX_PROOF_BYTES = 4 * 1024 * 1024;
@@ -48,13 +48,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!view) return NextResponse.json({ error: "No exit in progress for this contract." }, { status: 404 });
 
   const live = await getLiveSettlement(admin, view.exit.id);
-  const blockers = clearanceBlockers({
-    exitStatus: view.exit.status,
-    inspectionDone: !!view.exit.inspection_done_at,
-    unpaidInvoices: view.settlement.unpaidInvoices,
-    unbilledUsage: view.settlement.unbilledUsage,
-    hasLiveSettlement: !!live,
-  });
+  const blockers = refundBlockersFor(view, !!live);
   if (blockers.length > 0) return NextResponse.json({ error: blockers[0], blockers }, { status: 409 });
 
   const clr = splitRelease(view.depositAvailable, view.settlement.charges, parsed.data.refund_amount, parsed.data.transfer_amount);

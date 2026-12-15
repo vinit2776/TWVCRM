@@ -1,3 +1,4 @@
+import { recordEnrollmentEventFor } from "@/lib/enrollment-events";
 import { NextRequest, NextResponse } from "next/server";
 import { applyDoorChange } from "@/lib/door-sync";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -171,6 +172,7 @@ export async function POST(
               provisioned_at:    now,
               updated_at:        now,
             }, { onConflict: "device_id,cosec_user_id" });
+            await recordEnrollmentEventFor(admin, { deviceId: dev.id, cosecUserId, kind: "sent_to_door", detail: `Added to ${dev.label ?? "the door"}`, performedBy: dbUser?.id ?? null });
             return true;
           } catch (err) {
             console.error(`[members] provision failed on device ${dev.id}:`, err);

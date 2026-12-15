@@ -12,7 +12,8 @@
 // only fires when the users table is completely empty — so those credentials have
 // to be rotated out of band before the app is reachable from the internet.
 //
-// Also useful afterwards for resetting an employee who is locked out.
+// Only for logins with no employee profile (the main admin). Employees and managers log
+// in with a code: a manager or the admin gives one from Employee Registration.
 
 const crypto = require('crypto');
 const { createClient } = require('@libsql/client');
@@ -47,11 +48,16 @@ async function main() {
   });
 
   const existing = await client.execute({
-    sql: 'SELECT id FROM users WHERE username = ?',
+    sql: 'SELECT id, employee_id FROM users WHERE username = ?',
     args: [username],
   });
   if (existing.rows.length === 0) {
     console.error(`No user named "${username}".`);
+    process.exit(1);
+  }
+
+  if (existing.rows[0].employee_id) {
+    console.error(`"${username}" logs in with a code, not a password. Use "Give login code" on Employee Registration.`);
     process.exit(1);
   }
 

@@ -8,7 +8,7 @@ export async function GET() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const { data: me } = await supabase.from("users").select("role").eq("auth_id", user.id).maybeSingle();
+  const { data: me } = await supabase.from("users").select("id, role").eq("auth_id", user.id).maybeSingle();
   if (!me || !["admin", "manager", "sales_rep", "accounts"].includes(me.role)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
@@ -18,5 +18,6 @@ export async function GET() {
     .neq("status", "rejected")
     .order("requested_at", { ascending: false })
     .limit(50);
-  return NextResponse.json({ data: data ?? [] });
+  // `mine`: this person asked for it, so they can't approve it too (00821).
+  return NextResponse.json({ data: (data ?? []).map((r) => ({ ...r, mine: r.requested_by === me.id })) });
 }
