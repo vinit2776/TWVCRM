@@ -455,14 +455,21 @@ function StepPanel({
               <><CreditCard size={12} />Scan Card Now</>
             )}
           </Button>
-          {!cardLoading && (
+          {!cardLoading && (nfcOnly ? (
             <span className="text-xs text-muted-foreground">
               or{" "}
               <button onClick={onRefresh} className="underline underline-offset-2 hover:text-foreground transition-colors">
                 skip this step
               </button>
             </span>
-          )}
+          ) : (
+            <>
+              <Button size="sm" variant="outline" onClick={onRefresh} className="h-7 text-xs gap-1.5">
+                <Fingerprint size={12} />Fingerprint only, no card
+              </Button>
+              <span className="text-xs text-muted-foreground">A card can be issued later.</span>
+            </>
+          ))}
         </div>
       </div>
     );

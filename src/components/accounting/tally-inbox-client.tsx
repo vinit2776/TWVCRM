@@ -66,6 +66,7 @@ import { ActionFacts, ActionTip, SizeDot } from "@/components/click-confidence/a
 import { useActionCheck } from "@/components/click-confidence/action-check";
 import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
 import { TALLY_INBOX_ACTIONS as A } from "@/lib/click-confidence/tally-inbox-actions";
+import { statementSteps } from "@/lib/click-confidence/statement-next-step";
 
 type FilterTab = "all" | "cancellations" | "gst_to_issue" | "payment_to_record" | "to_verify" | "discrepancy" | "closed";
 
@@ -1799,66 +1800,14 @@ function EmptyState({ tab, totalOpen }: { tab: FilterTab; totalOpen: number }) {
 
 // ── Lifecycle tracker ──────────────────────────────────────────────────────
 
-type StepStatus = "done" | "current" | "pending";
-
-interface TrackerStep {
-  label: string;
-  status: StepStatus;
-}
-
-function buildSteps(labels: string[], doneFlags: boolean[]): TrackerStep[] {
-  return labels.map((label, i) => {
-    if (doneFlags[i]) return { label, status: "done" };
-    if (i === 0 || doneFlags[i - 1]) return { label, status: "current" };
-    return { label, status: "pending" };
-  });
-}
-
 function InboxRowLifecycleTracker({ row }: { row: InboxRow }) {
-  const state = row.handoff_state;
-  const paid = row.payment_status === "paid";
-  const isComplete = state === "complete";
-  const billingMode = row.contract?.billing_mode;
-
-  const inStates = (...ss: string[]) => !!state && ss.includes(state);
-
-  let steps: TrackerStep[];
-
-  if (billingMode === "gst_direct") {
-    // Flow 3: GST Direct — customer was never sent a proforma; GST invoice + payment link together
-    const gstReady  = inStates("ready_to_send", "gst_sent", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const linkSent  = inStates("gst_sent", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete") || paid;
-    const pmtDone   = paid || inStates("paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["GST\nRequested", "GST in\nTally", "Invoice +\nLink Sent", "Collect\nPayment", "Done"],
-      [true, gstReady, linkSent, pmtDone, isComplete],
-    );
-  } else if (row.pi_was_cancelled) {
-    // Flow 2: Override — PI was cancelled early so GST invoice is issued before payment
-    const gstReady  = inStates("ready_to_send", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const emailSent = inStates("gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const pmtDone   = paid || inStates("paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["PI\nCancelled", "GST in\nTally", "Link +\nEmail Sent", "Collect\nPayment", "Done"],
-      [true, gstReady, emailSent, pmtDone, isComplete],
-    );
-  } else {
-    // Flow 1: PI-first — payment received before GST invoice is uploaded
-    const pmtDone      = paid || inStates("pi_paid_awaiting_gst", "name_check_pending", "ready_to_send", "gst_sent", "paid_awaiting_receipt_record", "complete");
-    const gstReady     = inStates("ready_to_send", "gst_sent", "paid_awaiting_receipt_record", "complete");
-    const invoiceSent  = inStates("gst_sent", "paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["PI\nSent", "Collect\nPayment", "GST in\nTally", "Invoice\nSent", "Done"],
-      [true, pmtDone, gstReady, invoiceSent, isComplete],
-    );
-  }
-
-  const flowLabel =
-    billingMode === "gst_direct"
-      ? "GST Direct"
-      : row.pi_was_cancelled
-      ? "Override"
-      : "PI-first";
+  // Same step rules as the statement's "what's left" bar.
+  const { flowLabel, steps } = statementSteps({
+    handoffState: row.handoff_state,
+    paymentStatus: row.payment_status,
+    billingMode: row.contract?.billing_mode,
+    piWasCancelled: row.pi_was_cancelled,
+  });
 
   return (
     <div className="col-span-2 pt-2 pb-0.5">
