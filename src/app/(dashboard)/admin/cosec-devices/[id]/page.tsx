@@ -19,6 +19,7 @@ import { formatDate } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { accessState } from "@/lib/access-state";
+import { EnrollmentHistory } from "@/components/cosec/enrollment-history";
 import { EnrollOnDoorDialog } from "@/components/cosec/enroll-on-door-dialog";
 import { DoorCheckPanel } from "@/components/cosec/door-check-panel";
 
@@ -870,6 +871,7 @@ export default function CosecDeviceDetailPage() {
                             )}
                           </div>
                           {st.next && <div className={`text-xs mt-1 ${st.tone === "bad" ? "text-red-700" : "text-amber-700"}`}>Next: {st.next}</div>}
+                          <EnrollmentHistory accessUserIds={[user.id]} />
                           <div className="flex flex-wrap gap-3 mt-1 text-xs text-muted-foreground">
                             {user.phone && (
                               <span className="font-medium text-foreground">{user.phone}</span>

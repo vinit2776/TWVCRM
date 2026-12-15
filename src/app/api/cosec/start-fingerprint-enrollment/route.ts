@@ -5,6 +5,7 @@ import { deviceCaps } from "@/lib/device-capabilities";
 import { ENROLLMENT_ROLES, ENROLLMENT_WINDOW_SECONDS } from "@/lib/fingerprint-enrollment";
 import { logAudit } from "@/lib/audit";
 import { isMissingUserError, reprovisionOnDevice } from "@/lib/cosec-reprovision";
+import { recordEnrollmentEvent } from "@/lib/enrollment-events";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -77,6 +78,7 @@ export async function POST(request: NextRequest) {
     const { data: m } = await admin.from("contract_members").select("contract_id").eq("id", row.entity_id).maybeSingle();
     if (m?.contract_id) entityId = m.contract_id;
   }
+  void recordEnrollmentEvent(admin, { accessUserId: row.id, kind: "fingerprint_started", detail: `Started at ${dev.label ?? "the door"}`, performedBy: me.id });
   logAudit(admin, {
     entityType,
     entityId,
