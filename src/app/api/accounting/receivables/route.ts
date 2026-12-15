@@ -504,7 +504,11 @@ export async function fetchOtherReceivables(
       followup_enabled: inv.followup_enabled !== false,
       reminder_count: inv.reminder_count || 0,
       last_reminder_sent_at: inv.last_reminder_sent_at,
-      href: `/invoices/${inv.id}`,
+      // There is no page for a single ad-hoc invoice. It is managed from the
+      // lead's Proposals tab, or the case page when raised on a case.
+      href: lead?.id
+        ? `/leads/${lead.id}?tab=proposals`
+        : caseRow?.id ? `/cases/${caseRow.id}` : null,
     }));
   }
 

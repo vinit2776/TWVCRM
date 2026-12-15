@@ -44,6 +44,13 @@ export interface SoaStatementInput {
   reference?: string | null;
   /** What was charged, one entry per line of the invoice. */
   charges?: string[];
+  /**
+   * Known to have reached the customer by some route other than the stamps
+   * above. Set for an ad-hoc invoice's receivables copy once the invoice
+   * itself reads sent: emailing or "Mark as Sent" changes the invoice, not the
+   * copy, so the copy never carries a stamp of its own.
+   */
+  delivered?: boolean;
 }
 
 interface LineItemSection { type?: string; label?: string; items?: Record<string, unknown>[] }
@@ -155,7 +162,60 @@ export function soaFyOptions(today: Date = new Date()): SoaRange[] {
  */
 export function isCustomerFacing(s: SoaStatementInput, hasPayment = false): boolean {
   if (EXCLUDED_STATUSES.includes(s.status) || s.voided_at) return false;
-  return !!(s.proforma_sent_at || s.emailed_at || s.tally_delivered_at || s.gst_invoice_number || hasPayment);
+  return !!(s.delivered || s.proforma_sent_at || s.emailed_at || s.tally_delivered_at || s.gst_invoice_number || hasPayment);
+}
+
+/**
+ * Ad-hoc invoice states that mean the customer has the invoice. A draft was
+ * never sent and a cancelled one was withdrawn.
+ */
+export const ADHOC_DELIVERED_STATUSES = ["sent", "overdue", "paid"];
+
+export interface SoaAdhocInvoiceInput {
+  id: string;
+  invoice_number: string;
+  title: string | null;
+  status: string;
+  total_amount: number | string | null;
+  created_at: string;
+  items: { description?: string | null }[] | null;
+}
+
+/**
+ * Ledger lines for ad-hoc invoices that have no receivables copy yet. An
+ * invoice sent before copies existed (or handed over outside the CRM) still
+ * has to be on the customer's statement, or the balance reads lower than what
+ * they were billed.
+ *
+ * Only unpaid ones: every payment is recorded on a receivables copy (the
+ * payment step creates one if it is missing), so an invoice with no copy has
+ * no payment to set against it. A paid invoice with no copy would show as
+ * owed in full.
+ */
+export function adhocInvoiceStatements(
+  invoices: SoaAdhocInvoiceInput[],
+  invoiceIdsWithCopy: Set<string>,
+): SoaStatementInput[] {
+  return invoices
+    .filter((inv) => !invoiceIdsWithCopy.has(inv.id) && ["sent", "overdue"].includes(inv.status))
+    .map((inv) => ({
+      id: `adhoc-invoice:${inv.id}`,
+      status: "finalized",
+      statement_number: inv.invoice_number,
+      gst_invoice_number: null,
+      total_amount: inv.total_amount,
+      voided_at: null,
+      proforma_sent_at: null,
+      emailed_at: null,
+      finalized_at: inv.created_at,
+      created_at: inv.created_at,
+      period_start: null,
+      period_end: null,
+      statement_type: "usage",
+      delivered: true,
+      reference: inv.title ? `Invoice ${inv.invoice_number} · ${inv.title}` : `Invoice ${inv.invoice_number}`,
+      charges: [...new Set((inv.items || []).map((i) => String(i.description || "").trim()).filter(Boolean))],
+    }));
 }
 
 const statementDate = (s: SoaStatementInput): string =>

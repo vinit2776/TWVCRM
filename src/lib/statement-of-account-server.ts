@@ -4,7 +4,7 @@ import {
   BRAND_DARK, BRAND_TEAL, addBrandHeader, addFooter, createPdfContext, formatCurrency, formatDate,
 } from "@/lib/pdf-utils";
 import {
-  AGING_BUCKETS, buildLedger, chargeDescriptions, soaRange, type SoaLedger, type SoaPaymentInput, type SoaStatementInput,
+  ADHOC_DELIVERED_STATUSES, AGING_BUCKETS, adhocInvoiceStatements, buildLedger, chargeDescriptions, soaRange, type SoaAdhocInvoiceInput, type SoaLedger, type SoaPaymentInput, type SoaStatementInput,
 } from "@/lib/statement-of-account";
 
 export const STATEMENT_COLUMNS =
@@ -13,7 +13,7 @@ export const STATEMENT_COLUMNS =
    contract:contracts!billing_statements_contract_id_fkey(contract_number),
    booking:bookings!billing_statements_booking_id_fkey(booking_number),
    proposal:proposals!billing_statements_proposal_id_fkey(proposal_number),
-   invoice:proforma_invoices!billing_statements_invoice_id_fkey(invoice_number)`;
+   invoice:proforma_invoices!billing_statements_invoice_id_fkey(invoice_number, status)`;
 
 export interface LeadParty {
   name: string;
@@ -37,13 +37,15 @@ export function mapStatements(statements: unknown[] | null): SoaStatementInput[]
       contract: { contract_number: string } | null;
       booking: { booking_number: string } | null;
       proposal: { proposal_number: string } | null;
-      invoice: { invoice_number: string } | null;
+      invoice: { invoice_number: string; status: string | null } | null;
     };
     const reference = r.contract ? `Contract ${r.contract.contract_number}`
       : r.booking ? `Booking ${r.booking.booking_number}`
       : r.proposal ? `Proposal ${r.proposal.proposal_number}`
       : r.invoice ? `Invoice ${r.invoice.invoice_number}` : null;
-    return { ...r, reference, charges: chargeDescriptions(r.line_items, r.usage_charges) };
+    // An ad-hoc invoice's copy carries no sent stamp; the invoice's own status says it went out.
+    const delivered = !!r.invoice?.status && ADHOC_DELIVERED_STATUSES.includes(r.invoice.status);
+    return { ...r, reference, delivered, charges: chargeDescriptions(r.line_items, r.usage_charges) };
   });
 }
 
@@ -59,6 +61,15 @@ export async function loadSoaPayments(admin: SupabaseClient, statementIds: strin
     out.push(...((data || []) as SoaPaymentInput[]));
   }
   return out;
+}
+
+async function loadAdhocInvoices(admin: SupabaseClient, leadId: string): Promise<SoaAdhocInvoiceInput[]> {
+  const { data, error } = await admin
+    .from("proforma_invoices")
+    .select("id, invoice_number, title, status, total_amount, created_at, items")
+    .eq("lead_id", leadId);
+  if (error) throw new Error(error.message);
+  return (data || []) as SoaAdhocInvoiceInput[];
 }
 
 /**
@@ -82,9 +93,10 @@ export async function loadStatementOfAccount(
     const { data } = await admin.from(table).select("id").eq("lead_id", leadId);
     return (data || []).map((r) => r.id as string);
   };
-  const [contracts, proposals, invoices, bookings] = await Promise.all([
-    idsOf("contracts"), idsOf("proposals"), idsOf("proforma_invoices"), idsOf("bookings"),
+  const [contracts, proposals, adhocInvoices, bookings] = await Promise.all([
+    idsOf("contracts"), idsOf("proposals"), loadAdhocInvoices(admin, leadId), idsOf("bookings"),
   ]);
+  const invoices = adhocInvoices.map((inv) => inv.id);
 
   const owners: Array<[string, string[]]> = [
     ["contract_id", contracts], ["proposal_id", proposals], ["invoice_id", invoices], ["booking_id", bookings],
@@ -98,8 +110,16 @@ export async function loadStatementOfAccount(
     .is("voided_at", null);
   if (error) throw new Error(error.message);
 
-  const stmts = mapStatements(statements);
-  const payments = await loadSoaPayments(admin, stmts.map((s) => s.id));
+  const mapped = mapStatements(statements);
+  const payments = await loadSoaPayments(admin, mapped.map((s) => s.id));
+  // Copies of every status count here, drafts and voided included: an invoice
+  // whose copy was voided is settled through that copy, not billed again.
+  const { data: copies, error: copiesErr } = invoices.length
+    ? await admin.from("billing_statements").select("invoice_id").in("invoice_id", invoices)
+    : { data: [], error: null };
+  if (copiesErr) throw new Error(copiesErr.message);
+  const withCopy = new Set((copies || []).map((c) => c.invoice_id as string));
+  const stmts = [...mapped, ...adhocInvoiceStatements(adhocInvoices, withCopy)];
 
   const name = lead.company || [lead.first_name, lead.last_name].filter(Boolean).join(" ") || "Customer";
   const address = [lead.street, lead.city, lead.state, lead.zip_code].filter(Boolean).join(", ") || null;
