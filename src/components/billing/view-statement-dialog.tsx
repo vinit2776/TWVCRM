@@ -871,7 +871,21 @@ export function ViewStatementDialog({
             {/* Universal handoff lifecycle (visible on every statement,
                 regardless of tally_handoff_v2 state — the panel reads from
                 /api/accounting/inbox?id=… and gracefully degrades). */}
-            <StatementLifecyclePanel statementId={statement.id} fallbackStatus={statement.status} />
+            <StatementLifecyclePanel
+              statementId={statement.id}
+              fallbackStatus={statement.status}
+              nextStepFacts={{
+                status: statement.status,
+                dueDate: statement.due_date ?? null,
+                proformaSentAt: statement.proforma_sent_at ?? null,
+                since: statement.proforma_sent_at ?? statement.finalized_at ?? null,
+                writtenOff: !!statement.written_off_at,
+                partyName: customerName || null,
+                billingMode: statement.contract?.billing_mode ?? null,
+                totalAmount: statement.total_amount,
+                paymentStatus: statement.payment_status ?? null,
+              }}
+            />
 
             {/* Collapsible chronological history — fetches timeline events
                 only when the user expands the disclosure. */}
