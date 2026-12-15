@@ -18,6 +18,8 @@ import {
 import { formatDate } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { EnrollOnDoorDialog } from "@/components/cosec/enroll-on-door-dialog";
+import { DoorCheckPanel } from "@/components/cosec/door-check-panel";
 
 const CosecDeviceChart = dynamic(
   () => import("@/components/admin/cosec-device-chart"),
@@ -727,6 +729,9 @@ export default function CosecDeviceDetailPage() {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
+          {device.device_category === "entry_point" && device.is_enabled && (
+            <EnrollOnDoorDialog deviceId={device.id} deviceLabel={device.label} locationName={device.location?.name ?? null} />
+          )}
           <Button size="sm" variant="outline" onClick={handlePing} disabled={pinging}>
             {pinging ? <Loader2 size={14} className="animate-spin mr-1" /> : <Wifi size={14} className="mr-1" />}Ping
           </Button>
@@ -741,6 +746,8 @@ export default function CosecDeviceDetailPage() {
           </Button>
         </div>
       </div>
+
+      <DoorCheckPanel deviceId={device.id} />
 
       {/* ── Summary stats ──────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
