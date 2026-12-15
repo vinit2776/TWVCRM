@@ -31,9 +31,16 @@ function authGuard(request: NextRequest): boolean {
   return authHeader === `Bearer ${process.env.TALLY_AGENT_TOKEN}`;
 }
 
+// The bridge is read-only: it must never be handed a job that writes to Tally.
+// Applies to every bridge version, so older installs stop receiving jobs too.
+const BRIDGE_READ_ONLY = true;
+
 export async function GET(request: NextRequest) {
   if (!authGuard(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (BRIDGE_READ_ONLY) {
+    return NextResponse.json({ jobs: [], reason: "tally_sync_paused" });
   }
 
   const supabase = createAdminClient();

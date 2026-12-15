@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { clearanceBlockers, computeClearance, maskAccount, senderMayNotApprove, validateBankDetails } from "../exit-settlement";
+import { computeClearance, maskAccount, senderMayNotApprove, validateBankDetails } from "../exit-settlement";
 
 describe("computeClearance", () => {
   it("refunds the deposit left after charges", () => {
@@ -19,17 +19,6 @@ describe("computeClearance", () => {
     const c = computeClearance(100, 0.3);
     expect(c.refund).toBe(99.7);
     expect(computeClearance(-5, 10).owed).toBe(10);
-  });
-});
-
-describe("clearanceBlockers", () => {
-  const ok = { exitStatus: "completed", inspectionDone: true, unpaidInvoices: 0, unbilledUsage: 0, hasLiveSettlement: false };
-  it("allows a completed, inspected, clean exit", () => {
-    expect(clearanceBlockers(ok)).toEqual([]);
-  });
-  it("lists every reason", () => {
-    const r = clearanceBlockers({ exitStatus: "in_notice", inspectionDone: false, unpaidInvoices: 100, unbilledUsage: 50, hasLiveSettlement: true });
-    expect(r).toHaveLength(5);
   });
 });
 

@@ -16,7 +16,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { EMAIL_FROM, EMAIL_REPLY_TO, resend } from "@/lib/mailer";
 import { isProductionDatabase } from "@/lib/environment";
-import { STAGES, SALES_CC_FROM_STAGE, daysOverdueFromDueDate, fetchCcPools, hasReachedCustomer, pickStageIndex, type CcPools } from "@/lib/payment-reminder";
+import { STAGES, SALES_CC_FROM_STAGE, ADMIN_CC_FROM_STAGE, daysOverdueFromDueDate, fetchCcPools, hasReachedCustomer, pickStageIndex, type CcPools } from "@/lib/payment-reminder";
 import { fetchInvoiceAttachment, type ReminderAttachment } from "@/lib/reminder-invoice-attachment";
 import { buildStatementOfAccountPdf } from "@/lib/statement-of-account-server";
 import { currentFyStartYear } from "@/lib/statement-of-account";
@@ -71,7 +71,7 @@ export function ccForPlan(stageIndex: number, pools: CcPools, cappedForBacklog: 
   if (stage.ccAccounts) cc.push(...pools.accounts);
   if (!cappedForBacklog) {
     if (stage.ccManagerAndAdmin) cc.push(...pools.managerAndAdmin);
-    if (stageIndex >= 4) cc.push(...pools.adminOnly);
+    if (stageIndex >= ADMIN_CC_FROM_STAGE) cc.push(...pools.adminOnly);
     if (stageIndex >= SALES_CC_FROM_STAGE) cc.push(...pools.salesAndCoordinator);
   }
   return Array.from(new Set(cc.filter((e) => e && e !== to)));

@@ -64,6 +64,7 @@ import {
   MessageCircleQuestion,
   MessageCircle,
   Scale,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { activeHref } from "@/lib/nav-active";
@@ -98,6 +99,7 @@ const BADGE_LABELS: Record<SidebarBadgeKey, (n: number) => string> = {
   queries_awaiting: (n) => `${n} ${n === 1 ? "query" : "queries"} waiting on you`,
   payments_to_verify: (n) => `${n} reported ${n === 1 ? "payment" : "payments"} to verify`,
   approvals_waiting: (n) => `${n} ${n === 1 ? "approval" : "approvals"} waiting for you`,
+  exits_waiting: (n) => `${n} ${n === 1 ? "exit step" : "exit steps"} waiting on you`,
 };
 
 type NavSection = {
@@ -158,6 +160,7 @@ const navSections: NavSection[] = [
       // report is scoped to admin/manager/accounts only, not sales_rep/floor_manager/viewer.
       { href: "/accounting/billing-reconciliation", label: "Billing Reconciliation", icon: FileSpreadsheet, roles: ["admin", "manager", "accounts"] },
       { href: "/accounting/deposit-review", label: "Deposit Review", icon: ShieldCheck, roles: ["admin", "accounts"] },
+      { href: "/exits", label: "Exits & refunds", icon: LogOut, roles: ["admin", "manager", "sales_rep", "floor_manager", "accounts"], badge: "exits_waiting" },
       { href: "/accounting", label: "Acc Payables",             icon: Calculator,  roles: [...LEGACY_ROLES, "accounts"] },
       { href: "/accounting/inbox", label: "Tally Inbox",         icon: Inbox,       roles: ["admin", "manager", "accounts", "office_admin"], badge: "payments_to_verify" },
       { href: "/accounting/tally-reconciliation", label: "Tally Reconciliation", icon: Scale, roles: ["admin", "manager", "accounts", "office_admin"] },
@@ -240,7 +243,6 @@ const navSections: NavSection[] = [
       { href: "/facility/team-kpi",      label: "Team KPI",            icon: TrendingUp,    roles: ["coordinator", "admin", "manager", "it_manager", "fms", "viewer"] },
       { href: "/facility/settings",      label: "Facility Settings",   icon: Settings,      roles: ["admin", "it_manager", "it_team"] },
       { href: "/admin/employees",        label: "Employees",           icon: UsersRound,    roles: ["admin", "manager", "office_admin", "floor_manager", "fms"] },
-      { href: "/admin/staff-enrollment", label: "Staff Enrollment",    icon: UserPlus,      roles: ["admin", "manager", "office_admin", "it_manager", "it_technician"] },
       { href: "/admin/cosec-devices",    label: "COSEC Devices",       icon: Fingerprint,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
       { href: "/admin/cosec-access",     label: "Access Enrollments",  icon: ShieldCheck,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
       { href: "/admin/access-profiles",  label: "Access Profiles",     icon: ShieldCheck,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },

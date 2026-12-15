@@ -1,39 +1,83 @@
 import { describe, it, expect } from "vitest";
-import { exitGuide, type ExitGuideFacts } from "@/lib/exit-guide";
+import { daysWaiting, exitGuide, refundBlockers, stepOpenedAt, stepOwnerRoles, type ExitGuideFacts } from "@/lib/exit-guide";
 import { splitRelease } from "@/lib/exit-settlement";
 import { buildDepositBreakdown } from "@/lib/deposit-breakdown";
 
 const facts: ExitGuideFacts = {
-  exitStatus: "completed", lastDay: "2026-12-31", lastDayArrived: true, inspectionDone: true,
-  unpaidInvoices: 0, unbilledUsage: 0, releasable: 52000, settlement: null,
+  exitStatus: "completed", lastDay: "2026-12-31", lastDayArrived: true,
+  salesCleared: true, claimsSubmitted: true, claimsReturned: false, claimsApproved: true,
+  approvedClaimsTotal: 10000, customerInformed: true, damageInvoiceRaised: true,
+  unpaidInvoices: 0, unbilledUsage: 0, releasable: 33200, settlement: null,
 };
-const current = (f: Partial<ExitGuideFacts>) => exitGuide({ ...facts, ...f }).find((s) => s.state === "current")?.key;
-const sent = { status: "pending_approval", refund_amount: 0, transfer_amount: 26000, kept_amount: 26000, owed_amount: 0 };
+const currents = (f: Partial<ExitGuideFacts>) => exitGuide({ ...facts, ...f }).filter((s) => s.state === "current").map((s) => s.key);
+const sent = { status: "pending_approval", refund_amount: 33200, transfer_amount: 0, kept_amount: 0, owed_amount: 0 };
 
 describe("exitGuide", () => {
-  it("points at the first thing not done", () => {
-    expect(current({ exitStatus: "in_notice" })).toBe("complete");
-    expect(current({ inspectionDone: false })).toBe("inspect");
-    expect(current({ unpaidInvoices: 39067 })).toBe("dues");
-    expect(current({})).toBe("release");
-    expect(current({ settlement: sent })).toBe("approve");
-    expect(current({ settlement: { ...sent, status: "approved", refund_amount: 100 } })).toBe("finish");
+  it("runs sales clearance while the exit is in notice, the floor only once it's completed", () => {
+    expect(currents({ exitStatus: "in_notice", salesCleared: false, claimsSubmitted: false, claimsApproved: false })).toEqual(["complete", "sales"]);
   });
 
-  it("ticks every step once nothing the CRM tracks is left, and still says what to do next", () => {
-    const steps = exitGuide({ ...facts, settlement: { ...sent, status: "closed" } });
+  it("runs sales and floor side by side once completed", () => {
+    expect(currents({ salesCleared: false, claimsSubmitted: false, claimsApproved: false })).toEqual(["sales", "inspect"]);
+  });
+
+  it("goes floor → manager → accounts → refund", () => {
+    expect(currents({ claimsApproved: false })).toEqual(["verify"]);
+    expect(currents({ customerInformed: false, damageInvoiceRaised: false })).toEqual(["accounts"]);
+    expect(currents({})).toEqual(["refund"]);
+    expect(currents({ settlement: sent })).toEqual(["refund"]);
+  });
+
+  it("sends the floor back when the manager returns the claims", () => {
+    expect(currents({ claimsReturned: true, claimsApproved: false })).toEqual(["inspect"]);
+  });
+
+  it("needs no invoice when there are no claims, but still needs dues cleared", () => {
+    expect(currents({ approvedClaimsTotal: 0, customerInformed: false, damageInvoiceRaised: false })).toEqual(["refund"]);
+    expect(currents({ approvedClaimsTotal: 0, unpaidInvoices: 11800 })).toEqual(["accounts"]);
+  });
+
+  it("holds the refund until sales has cleared, even when accounts is done", () => {
+    expect(currents({ salesCleared: false })).toEqual(["sales"]);
+  });
+
+  it("tells accounts what to do next, in order", () => {
+    const help = (f: Partial<ExitGuideFacts>) => exitGuide({ ...facts, ...f }).find((s) => s.key === "accounts")?.help;
+    expect(help({ customerInformed: false, damageInvoiceRaised: false })).toMatch(/Tell the customer/);
+    expect(help({ damageInvoiceRaised: false })).toMatch(/Raise the GST invoice/);
+    expect(help({ unpaidInvoices: 11800 })).toMatch(/use the deposit/);
+  });
+
+  it("ticks every step once paid, and still says what to do next", () => {
+    const steps = exitGuide({ ...facts, settlement: { ...sent, status: "paid", kept_amount: 1000 } });
     expect(steps.every((s) => s.state === "done")).toBe(true);
     expect(steps.at(-1)).toMatchObject({ showHelp: true, help: expect.stringContaining("Apply pooled deposit") });
   });
 
-  it("goes back to the release step when the admin returns it", () => {
-    expect(current({ settlement: { ...sent, status: "returned" } })).toBe("release");
+  it("says why there's nothing to refund", () => {
+    const step = exitGuide({ ...facts, releasable: 0 }).find((s) => s.key === "refund");
+    expect(step?.help).toMatch(/Nothing is left to refund/);
   });
 
-  it("says a second admin is needed only when money moves to another customer", () => {
-    const who = (t: number) => exitGuide({ ...facts, settlement: { ...sent, transfer_amount: t } }).find((s) => s.key === "approve")?.who;
-    expect(who(26000)).toBe("An admin other than the sender");
-    expect(who(0)).toBe("Admin");
+  it("goes back to the refund step when the admin returns it", () => {
+    const step = exitGuide({ ...facts, settlement: { ...sent, status: "returned" } }).find((s) => s.key === "refund");
+    expect(step).toMatchObject({ state: "current", help: expect.stringContaining("returned") });
+  });
+});
+
+describe("refundBlockers", () => {
+  const ok = {
+    exitStatus: "completed", salesCleared: true, claimsSubmitted: true, claimsReturned: false, claimsApproved: true,
+    approvedClaimsTotal: 10000, customerInformed: true, damageInvoiceRaised: true, unpaidInvoices: 0, unbilledUsage: 0, hasLiveSettlement: false,
+  };
+  it("lets a finished exit through", () => {
+    expect(refundBlockers(ok)).toEqual([]);
+  });
+  it("names each step still open", () => {
+    expect(refundBlockers({ ...ok, salesCleared: false })).toEqual(["Sales hasn't given clearance yet."]);
+    expect(refundBlockers({ ...ok, claimsApproved: false })).toEqual(["A manager hasn't approved the claims yet."]);
+    expect(refundBlockers({ ...ok, damageInvoiceRaised: false })).toEqual(["Accounts hasn't raised the GST invoice for the claims."]);
+    expect(refundBlockers({ ...ok, approvedClaimsTotal: 0, customerInformed: false, damageInvoiceRaised: false })).toEqual([]);
   });
 });
 
@@ -61,5 +105,26 @@ describe("deposit breakdown", () => {
       ["Refunded or retained at exit", -1000],
       ["Already applied to other dues", -5000],
     ]);
+  });
+});
+
+describe("who an open step waits on", () => {
+  it("names the main owner first, so each role's count is its own work", () => {
+    expect(stepOwnerRoles("inspect", null)[0]).toBe("floor_manager");
+    expect(stepOwnerRoles("verify", null)[0]).toBe("manager");
+    expect(stepOwnerRoles("accounts", null)[0]).toBe("accounts");
+    expect(stepOwnerRoles("refund", null)[0]).toBe("sales_rep");
+    expect(stepOwnerRoles("refund", "pending_approval")).toEqual(["admin"]);
+    expect(stepOwnerRoles("refund", "approved")[0]).toBe("accounts");
+  });
+  it("counts days from when the step became someone's turn", () => {
+    const t = { started_at: "2027-01-01T00:00:00Z", completed_at: "2027-01-15T00:00:00Z", claims_returned_at: "2027-01-18T00:00:00Z", claims_submitted_at: null, claims_approved_at: null };
+    expect(stepOpenedAt("sales", t)).toBe("2027-01-01T00:00:00Z");
+    expect(stepOpenedAt("inspect", t)).toBe("2027-01-18T00:00:00Z");
+    expect(daysWaiting("2027-01-18T00:00:00Z", new Date("2027-01-25T12:00:00Z"))).toBe(7);
+  });
+  it("doesn't count days before the exit was opened, for one opened after the contract ended", () => {
+    const t = { started_at: "2026-12-15T07:00:00Z", completed_at: "2026-07-31T00:00:00Z", claims_returned_at: null };
+    expect(stepOpenedAt("inspect", t)).toBe("2026-12-15T07:00:00Z");
   });
 });

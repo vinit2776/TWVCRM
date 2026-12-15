@@ -2,14 +2,38 @@
 
 import { Fragment } from "react";
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, Clock, AlertTriangle } from "lucide-react";
-import { ACTOR_LABELS, type NextStep } from "@/lib/click-confidence/statement-next-step";
+import { ArrowRight, CheckCircle2, Clock, AlertTriangle, CircleSlash, Info } from "lucide-react";
+import { ACTOR_LABELS, type NextStep } from "@/lib/click-confidence/next-step";
 
 /**
  * "What's left" on a record: the step tracker, then three lines (who acts now,
  * how to move it on, what finishes it) and how long it has waited. Red when late.
  */
 export function NextStepBar({ next }: { next: NextStep }) {
+  if (next.info) {
+    return (
+      <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 flex items-start gap-2">
+        <Info className="h-4 w-4 mt-0.5 flex-shrink-0 text-sky-600" aria-hidden />
+        <span>
+          {next.waitingOn}
+          {next.action?.href && (
+            <>
+              {" "}
+              <Link href={next.action.href} className="font-medium underline underline-offset-2">{next.action.label}</Link>
+            </>
+          )}
+        </span>
+      </div>
+    );
+  }
+  if (next.stopped) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 flex items-start gap-2">
+        <CircleSlash className="h-4 w-4 mt-0.5 flex-shrink-0 text-slate-500" aria-hidden />
+        <span>{next.waitingOn}</span>
+      </div>
+    );
+  }
   if (next.finished) {
     return (
       <div className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900 flex items-start gap-2">

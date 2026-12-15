@@ -7,6 +7,7 @@
  * every live enrollment automatically. Per-device user state stays in
  * cosec_access_users, so there is no second copy of the credential status.
  */
+import { recordEnrollmentEventFor } from "@/lib/enrollment-events";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { provisionUser, employeeCosecId, generatePin } from "@/lib/cosec";
 import { deviceCaps, pinPlan } from "@/lib/device-capabilities";
@@ -250,6 +251,7 @@ export async function pushEnrollment(
           .update({ state: "done", attempts: t.attempts + 1, last_error: null, last_attempt_at: now, done_at: now })
           .eq("id", t.id);
         await logEnrollmentEvent(admin, enrollmentId, "device_done", `${label}: created on the device`, { deviceId: t.device_id });
+        await recordEnrollmentEventFor(admin, { deviceId: t.device_id, cosecUserId, kind: "sent_to_door", detail: `Added to ${label}`, performedBy: opts.performedBy });
         return null;
       } catch (err) {
         const message = err instanceof Error ? err.message : "Device error";

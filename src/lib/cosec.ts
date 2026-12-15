@@ -169,6 +169,10 @@ function xmlBlocks(xml: string, tag: string): string[] {
 }
 
 function assertResponseCode(text: string, context: string) {
+  // Some firmware answers HTTP 200 with a plain error line, e.g. Request Failed: Invalid Command "name=A.B".
+  // That has no Response-Code, so without this it would read as success.
+  const failed = text.match(/Request Failed:\s*([^\n<]*)/i);
+  if (failed) throw new Error(`The door rejected the request: ${failed[1].replace(/&quot;/g, '"').trim()} (${context})`);
   // Text responses: "Response-Code=0" means success
   const code = text.match(/Response-Code=(\d+)/i)?.[1];
   if (code && code !== "0") {
@@ -230,12 +234,24 @@ export interface ProvisionUserParams {
   userGroup?: number;        // 0-999 for grouping employees by dept
 }
 
+/**
+ * The name as a door will accept it. Some firmware rejects punctuation such as the dot in
+ * "SAKTHIVEL.N" (Invalid Command), so keep letters, digits and single spaces, 15 characters max.
+ */
+export function deviceSafeName(name: string): string {
+  const cleaned = name.replace(/[^A-Za-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 15).trim();
+  return cleaned || "User";
+}
+
+/** Settings a firmware may not have (for example no keypad): if refused, send the rest without them. */
+const OPTIONAL_USER_PARAMS = ["self-enrollment-enable", "by-pass-finger"];
+
 export async function provisionUser(device: CosecDevice, params: ProvisionUserParams): Promise<void> {
   const p: Record<string, string | number> = {
     action: "set",
     "user-id": params.cosecUserId,
     "ref-user-id": params.cosecRefId,
-    name: params.name.slice(0, 15),
+    name: deviceSafeName(params.name),
     "user-active": params.userActive ? 1 : 0,
   };
 
@@ -256,8 +272,21 @@ export async function provisionUser(device: CosecDevice, params: ProvisionUserPa
   if (params.card1) p["card1"] = params.card1;
   if (params.userGroup !== undefined) p["user-group"] = params.userGroup;
 
-  const text = await cosecGet(device, "users", p);
+  let text = await cosecGet(device, "users", p);
+  for (let i = 0; i < OPTIONAL_USER_PARAMS.length; i++) {
+    const refused = text.match(/Invalid Command\s*(?:"|&quot;)([\w-]+)=/i)?.[1];
+    if (!refused || !OPTIONAL_USER_PARAMS.includes(refused) || !(refused in p)) break;
+    delete p[refused];
+    text = await cosecGet(device, "users", p);
+  }
   assertResponseCode(text, `provisionUser(${params.cosecUserId})`);
+}
+
+/** True when the door holds this user ID, false when it answers code 13 (no such user). */
+export async function deviceHasUser(device: CosecDevice, cosecUserId: string): Promise<boolean> {
+  const text = await cosecGet(device, "users", { action: "get", format: "xml", "user-id": cosecUserId });
+  assertResponseCode(text.replace(/<Response-Code>13<\/Response-Code>/i, ""), `deviceHasUser(${cosecUserId})`);
+  return parseUserDetails(text) !== null;
 }
 
 export async function setUserActive(device: CosecDevice, cosecUserId: string, active: boolean): Promise<void> {
@@ -594,6 +623,7 @@ export async function listAllUsersFromDevice(device: CosecDevice): Promise<Cosec
     count: 5000,
   }, 45000);
 
+  if (/Request Failed/i.test(xml)) throw new Error("This door does not support listing its users");
   const blocks = xmlBlocks(xml, "UserInfo");
   const users: CosecLiveUser[] = [];
 

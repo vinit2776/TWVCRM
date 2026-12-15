@@ -47,10 +47,11 @@ export function ReportStateChip({ row }: { row: ReportRow }) {
     gray: "bg-gray-100 text-gray-600",
   };
   const cap = unit.charAt(0).toUpperCase() + unit.slice(1);
+  const visits = s.next?.visits ? ` · ${s.next.visits.have} of ${s.next.visits.required} visit reports in` : "";
   const cycleTag = s.next ? `${cap} ${s.next.cycle}${s.next.total ? ` of ${s.next.total}` : ""} · ` : "";
   const [colour, label]: [keyof typeof tone, string] =
-    s.next && s.next.overdueDays > 0 ? ["red", `${cycleTag}report overdue ${s.next.overdueDays}d`]
-    : s.next?.started ? ["amber", s.next.to ? `${cycleTag}report due by ${formatDate(s.next.to)}` : `${cycleTag}report due`]
+    s.next && s.next.overdueDays > 0 ? ["red", `${cycleTag}report overdue ${s.next.overdueDays}d${visits}`]
+    : s.next?.started ? ["amber", s.next.to ? `${cycleTag}report due by ${formatDate(s.next.to)}${visits}` : `${cycleTag}report due${visits}`]
     : s.bill === "rejected" ? ["red", "Invoice rejected"]
     : s.invoiceDue ? ["amber", "Invoice due"]
     : s.bill === "approval" ? ["blue", "Invoice awaiting approval"]
@@ -145,7 +146,7 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
         </a>
       ))}
 
-      <ServiceReportDialog open={reportOpen} onOpenChange={setReportOpen} po={row} reports={row.service_reports} onSaved={onChanged} />
+      <ServiceReportDialog open={reportOpen} onOpenChange={setReportOpen} po={row} reports={row.service_reports} assets={assets} defaultAssetId={defaultAssetId} onSaved={onChanged} />
       <RaiseBreakdownDialog
         open={raiseOpen}
         onOpenChange={setRaiseOpen}

@@ -1,5 +1,6 @@
 import { serviceBillingStep } from "@/lib/procurement/amc-billing";
 import { cycleSpan, type ServiceReportPo } from "@/lib/procurement/service-report-period";
+import { unlockProgress, visitReportsInCycle, visitsRequiredPerCycle, type VisitReportEvent } from "@/lib/procurement/amc-visit-reports";
 
 export interface ReportStatePo extends ServiceReportPo {
   po_type?: string | null;
@@ -7,6 +8,7 @@ export interface ReportStatePo extends ServiceReportPo {
   amc_terminated_at?: string | null;
   cycle_count?: number | null;
   opening_cycles?: number | null;
+  amc_visits_covered?: number | null;
 }
 
 export interface ReportStateBill {
@@ -25,6 +27,8 @@ export interface AmcReportState {
     /** False while the cycle's first day is still ahead. */
     started: boolean;
     overdueDays: number;
+    /** Visit reports in for this cycle against what it needs; set only when it needs more than one. */
+    visits?: { required: number; have: number };
   } | null;
   /** A report is filed and its invoice is not. */
   invoiceDue: boolean;
@@ -83,4 +87,22 @@ export function amcReportState(
     invoiceDue: serviceBillingStep(reports.length, tied.length, po.cycle_count).nextAction === "upload_invoice",
     bill,
   };
+}
+
+/**
+ * Adds "2 of 3 visit reports in" to the next cycle of a contract that needs several. Left alone
+ * when the cycle needs one report, as every cycle did before, or when there is no next cycle.
+ */
+export function withVisitProgress(
+  state: AmcReportState | null,
+  po: ReportStatePo,
+  events: VisitReportEvent[],
+  assetIds: string[]
+): AmcReportState | null {
+  if (!state?.next?.from || !state.next.to) return state;
+  const opening = Math.max(0, po.opening_cycles ?? 0);
+  const required = visitsRequiredPerCycle(po.amc_visits_covered, (po.cycle_count ?? 0) + opening);
+  if (required <= 1) return state;
+  const p = unlockProgress(required, visitReportsInCycle(events, { from: state.next.from, to: state.next.to }, assetIds));
+  return { ...state, next: { ...state.next, visits: { required: p.required, have: p.have } } };
 }
