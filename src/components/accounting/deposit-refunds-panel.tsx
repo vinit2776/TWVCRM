@@ -29,6 +29,8 @@ interface Row {
   bank_ifsc?: string | null;
   proposal: { proposal_number: string; lead: { first_name?: string; last_name?: string; company?: string } | null } | null;
   proposal_id: string;
+  /** The viewer asked for this refund, so another admin approves it. */
+  mine?: boolean;
 }
 
 type Action = { kind: "reject" | "pay"; row: Row } | null;
@@ -88,7 +90,10 @@ export function DepositRefundsPanel({ role }: { role: string | null }) {
             <div className="flex shrink-0 items-center gap-2">
               <span className="font-medium">{formatCurrency(Number(r.amount))}</span>
               <Badge variant="secondary" className={DEPOSIT_REFUND_STATUS_COLORS[r.status]}>{DEPOSIT_REFUND_STATUS_LABELS[r.status]}</Badge>
-              {r.status === "pending_approval" && canApprove && (
+              {r.status === "pending_approval" && canApprove && r.mine && (
+                <span className="text-xs text-amber-700">You asked for this, so another admin approves it</span>
+              )}
+              {r.status === "pending_approval" && canApprove && !r.mine && (
                 <>
                   <Button size="sm" className="h-7" onClick={() => approve(r)} disabled={busy === r.id}>
                     {busy === r.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />} Approve

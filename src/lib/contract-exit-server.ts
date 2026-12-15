@@ -54,6 +54,8 @@ export interface UnpaidInvoice {
   /** Deposit already asked to be used against this invoice, awaiting approval. */
   deposit_pending: number;
   due_date: string | null;
+  /** An ad-hoc invoice (proforma_invoices) on the customer, not on a contract. */
+  adhoc: boolean;
 }
 
 export interface ExitView {
@@ -110,8 +112,10 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
     : { data: [] };
 
   const chain = await renewalChainContractIds(admin, contractId);
+  const leadId = (thisContract?.lead_id as string | null) ?? null;
+  const adhoc = await loadAdhocInvoiceOwners(admin, leadId, chain);
 
-  const [chargesRes, balanceRes, statementsRes, unbilled] = await Promise.all([
+  const [chargesRes, balanceRes, statementsRes, adhocStatementsRes, unbilled] = await Promise.all([
     admin
       .from("contract_exit_charges")
       .select("*, added_user:users!contract_exit_charges_added_by_fkey(full_name)")
@@ -127,6 +131,19 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
       .in("payment_status", ["unpaid", "partially_paid"])
       .is("voided_at", null)
       .order("due_date", { ascending: true, nullsFirst: false }),
+    // The customer's ad-hoc invoices (damage, extra services…) are dues on exit
+    // too: the deposit pool is per customer, so they must be settled or paid
+    // from the deposit before any of it is refunded.
+    adhoc.invoiceIds.length > 0
+      ? admin
+          .from("billing_statements")
+          .select("id, contract_id, invoice_id, statement_number, gst_invoice_number, total_amount, due_date")
+          .in("invoice_id", adhoc.invoiceIds)
+          .is("contract_id", null)
+          .in("status", ["finalized", "exported"])
+          .in("payment_status", ["unpaid", "partially_paid"])
+          .is("voided_at", null)
+      : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
     fetchUnbilledCharges(admin, contractId).catch((err) => {
       console.error("[contract-exit] unbilled usage failed", err);
       return [];
@@ -138,7 +155,17 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
     return { ...(rest as unknown as ExitChargeRow), amount: Number(c.amount), added_by_name: added_user?.full_name ?? null };
   });
 
-  const statements = statementsRes.data ?? [];
+  type StatementRow = { id: string; contract_id: string | null; invoice_id?: string | null; statement_number: string | null; gst_invoice_number: string | null; total_amount: number; due_date: string | null };
+  const seen = new Set<string>();
+  const statements = [
+    ...((statementsRes.data ?? []) as StatementRow[]).map((s) => ({ ...s, adhoc: false, owner: s.contract_id as string })),
+    ...((adhocStatementsRes.data ?? []) as unknown as StatementRow[]).map((s) => ({
+      ...s,
+      adhoc: true,
+      // The contract a deposit adjustment is filed under (resolve_statement_deposit_contract, 00820).
+      owner: adhoc.contractFor.get(s.invoice_id ?? "") ?? adhoc.fallbackContractId ?? contractId,
+    })),
+  ].filter((s) => (seen.has(s.id) ? false : (seen.add(s.id), true)));
   const ids = statements.map((s) => s.id as string);
   const paid = new Map<string, number>();
   if (ids.length > 0) {
@@ -166,7 +193,8 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
   const unpaidInvoices: UnpaidInvoice[] = statements.map((s) => ({
     deposit_pending: pendingAdjustments.get(s.id as string) ?? 0,
     id: s.id as string,
-    contract_id: s.contract_id as string,
+    contract_id: s.owner,
+    adhoc: s.adhoc,
     reference: (s.gst_invoice_number as string | null) ?? (s.statement_number as string | null) ?? null,
     balance_due: balanceDue(s.total_amount as number, paid.get(s.id as string) ?? 0),
     due_date: (s.due_date as string | null) ?? null,
@@ -191,6 +219,33 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
     exit, charges, unpaidInvoices, depositAvailable, depositPool, reservedForOthers, reservedContracts,
     depositCollected: Number(bal?.deposit_collected ?? 0),
     unbilledUsage, settlement,
+  };
+}
+
+/**
+ * The customer's ad-hoc invoices: raised on the customer (lead), or attributed
+ * to a contract in this renewal chain. Returns each invoice's contract for
+ * filing a deposit adjustment, and the customer's latest contract as the
+ * fallback, the same order resolve_statement_deposit_contract uses.
+ */
+async function loadAdhocInvoiceOwners(admin: SupabaseClient, leadId: string | null, chain: string[]) {
+  const filters = [
+    ...(leadId ? [`lead_id.eq.${leadId}`] : []),
+    ...(chain.length > 0 ? [`contract_id.in.(${chain.join(",")})`] : []),
+  ];
+  if (filters.length === 0) return { invoiceIds: [] as string[], contractFor: new Map<string, string>(), fallbackContractId: null };
+  const [{ data: invoices }, { data: latest }] = await Promise.all([
+    admin.from("proforma_invoices").select("id, contract_id").or(filters.join(",")),
+    leadId
+      ? admin.from("contracts").select("id").eq("lead_id", leadId).order("created_at", { ascending: false }).limit(1).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const contractFor = new Map<string, string>();
+  for (const i of invoices ?? []) if (i.contract_id) contractFor.set(i.id as string, i.contract_id as string);
+  return {
+    invoiceIds: (invoices ?? []).map((i) => i.id as string),
+    contractFor,
+    fallbackContractId: ((latest as { id: string } | null)?.id ?? null) as string | null,
   };
 }
 

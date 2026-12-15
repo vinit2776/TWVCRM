@@ -4,6 +4,7 @@ import { eligibleApprovers } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 import type { WaitingDecision, WaitingForMe, WaitingItem } from "@/lib/waiting-for-me-types";
 import { VOUCHER_REPLACEMENT_LATE_AFTER_MS } from "@/lib/voucher-replacement-approval";
+import { senderMayNotApprove } from "@/lib/exit-settlement";
 
 /**
  * "What is waiting for me": one list, filtered to what the signed-in person can
@@ -361,12 +362,14 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("proposal_deposit_refunds")
-            .select("id, amount, requested_at, proposals(proposal_number)")
+            .select("id, amount, requested_by, requested_at, proposals(proposal_number)")
             .eq("status", "pending_approval")
             .order("requested_at", { ascending: true })
             .limit(100),
         (rows) =>
-          rows.map((r) =>
+          rows
+            .filter((r) => r.requested_by !== user.id)
+            .map((r) =>
             mk("deposit_refund", "Deposit refund", r.id, `Deposit refund · ${str(one(r.proposals)?.proposal_number as string, "proposal")}`, inr(r.amount), "/accounting?tab=vendor-payments", r.requested_at, false, {
               approve: post(`/api/deposit-refunds/${r.id}/approve`),
               reject: { request: post(`/api/deposit-refunds/${r.id}/reject`), label: "Reject", reasonKeys: ["reason"], minLength: 10 },
@@ -383,12 +386,15 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("exit_settlements")
-            .select("id, refund_amount, cleared_at, created_at, contracts(contract_number)")
+            .select("id, refund_amount, transfer_amount, cleared_by, cleared_at, created_at, contracts(contract_number)")
             .eq("status", "pending_approval")
             .order("created_at", { ascending: true })
             .limit(100),
         (rows) =>
-          rows.map((r) =>
+          rows
+            // The sender of a refund can't approve it (00821), so it isn't waiting for them.
+            .filter((r) => !senderMayNotApprove({ refund_amount: r.refund_amount as number, transfer_amount: r.transfer_amount as number, cleared_by: r.cleared_by as string | null }, user.id))
+            .map((r) =>
             mk("exit_settlement", "Exit settlement", r.id, `Exit settlement · ${str(one(r.contracts)?.contract_number as string, "contract")}`, inr(r.refund_amount), `/accounting/exit-settlements/${r.id}`, r.cleared_at ?? r.created_at, false, {
               approve: post(`/api/exit-settlements/${r.id}/approve`),
               reject: { request: post(`/api/exit-settlements/${r.id}/return`), label: "Return for changes", reasonKeys: ["reason"], minLength: 1 },
