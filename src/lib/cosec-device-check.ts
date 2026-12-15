@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { listAllUsersFromDevice } from "@/lib/cosec";
+import { deviceHasUser } from "@/lib/cosec";
 import { reprovisionOnDevice } from "@/lib/cosec-reprovision";
 
 export interface MissingPerson { access_user_id: string; cosec_user_id: string; user_type: string; name: string }
@@ -30,14 +30,19 @@ export async function checkDoor(admin: SupabaseClient, deviceId: string): Promis
     .not("enrollment_status", "in", "(deleted,blocked)");
   const expected = (rows ?? []) as Record<string, unknown>[];
 
-  let live;
+  // Ask the door about each expected person. Some firmware cannot list its users, but every one
+  // answers a lookup by ID (code 13 means it does not hold them).
+  const target = { ip: device.device_ip, port: device.device_port, password: device.device_password };
+  const absent: Record<string, unknown>[] = [];
   try {
-    live = await listAllUsersFromDevice({ ip: device.device_ip, port: device.device_port, password: device.device_password });
+    for (let i = 0; i < expected.length; i += 5) {
+      const batch = expected.slice(i, i + 5);
+      const held = await Promise.all(batch.map((r) => deviceHasUser(target, r.cosec_user_id as string)));
+      batch.forEach((r, j) => { if (!held[j]) absent.push(r); });
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "The door did not answer", expected: expected.length, missing: [], rows: [], device };
   }
-  const onDoor = new Set(live.map((u) => u.userId));
-  const absent = expected.filter((r) => !onDoor.has(r.cosec_user_id as string));
 
   // Names for the screen.
   const memberIds = absent.filter((r) => r.user_type === "member").map((r) => r.entity_id as string);
