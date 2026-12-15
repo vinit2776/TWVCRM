@@ -12,7 +12,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft, Loader2, Truck, FileText, Calendar, CreditCard, Package, ExternalLink,
-  CheckCircle2, XCircle, Clock, Send, Activity, CheckCircle,
+  CheckCircle2, XCircle, Clock, Send,
   ClipboardList, ChevronDown, ChevronUp, FilePlus, AlertTriangle, RefreshCcw,
   AlertCircle, Pencil, Lock, MessageCircleQuestion,
 } from "lucide-react";
@@ -61,6 +61,8 @@ import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/l
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
 import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
 import { PaymentTracker } from "@/components/procurement/payment-tracker";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { vendorBillNextStep } from "@/lib/click-confidence/vendor-bill-next-step";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -556,7 +558,9 @@ export default function VendorBillDetailPage() {
   // Accepted vendor deductions (snapshotted at approval) lower what is owed.
   const acceptedDeductionsGross = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
   const remaining = Number(bill.total_amount) + billGst - acceptedDeductionsGross - Number(bill.amount_paid);
-  const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
+  // Approve, Approve Balance and Reject are admin only on the server; don't offer them to anyone else.
+  const canApprove = currentUserRole === "admin";
+  const canSetGst = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
     .filter((p) => !p.reversed_at).length;
   const editLockReason = billEditLockReason({
@@ -598,60 +602,31 @@ export default function VendorBillDetailPage() {
     return Object.keys(changes).some((k) => k.includes("payment_confirmation_email"));
   }) ?? false;
 
-  const BILL_LIFECYCLE_STAGES = [
-    "MR Raised",
-    "MR Approved",
-    "PO Created",
-    isGoods ? "Goods Received" : "Service Completed",
-    "Invoice Received",
-    "Invoice Approved",
-    "Payment Recorded",
-    "Fully Settled",
-    "Confirmation Sent",
-  ];
-
-  type StageStatus = "completed" | "current" | "stopped" | "pending";
-
-  function getLifecycleStatuses(): StageStatus[] {
-    const completions = [
-      true, // Invoice exists so MR was raised (or can be without MR; show as complete)
-      !!(chain?.mr?.approved_at),
-      !!(chain?.po),
-      isGoods ? (chain?.deliveryChallans?.length ?? 0) > 0 : (chain?.serviceReports?.length ?? 0) > 0,
-      true, // We're on the bill page
-      bill!.approval_status === "approved" || bill!.approval_status === "rejected",
-      bill!.payment_status !== "unpaid",
-      bill!.payment_status === "paid",
-      confirmationSent,
-    ];
-
-    const statuses: StageStatus[] = [];
-    let foundCurrent = false;
-
-    for (let i = 0; i < BILL_LIFECYCLE_STAGES.length; i++) {
-      if (i === 5 && bill!.approval_status === "rejected") {
-        statuses.push("stopped");
-        foundCurrent = true;
-        continue;
-      }
-      if (foundCurrent) {
-        statuses.push("pending");
-        continue;
-      }
-      if (completions[i]) {
-        statuses.push("completed");
-      } else {
-        statuses.push("current");
-        foundCurrent = true;
-      }
-    }
-
-    return statuses;
-  }
-
-  const lifecycleStatuses = getLifecycleStatuses();
-  const nextStageIndex = lifecycleStatuses.findIndex((s) => s === "current");
-  const nextStageName = nextStageIndex >= 0 ? BILL_LIFECYCLE_STAGES[nextStageIndex] : null;
+  const standingPaymentDates = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null; payment_date?: string | null }>)
+    .filter((p) => !p.reversed_at && p.payment_date).map((p) => p.payment_date as string).sort();
+  const gstFields = (bill as VendorBill & { gst_set_at?: string | null; gst_zero_confirmed?: boolean | null });
+  const nextStep = vendorBillNextStep({
+    billId: bill.id,
+    approvalStatus: bill.approval_status,
+    paymentStatus: bill.payment_status,
+    totalPayable: Number(bill.total_amount) + billGst - acceptedDeductionsGross,
+    remaining,
+    createdAt: bill.created_at,
+    approvedAt: bill.approved_at ?? null,
+    lastPaymentDate: standingPaymentDates[standingPaymentDates.length - 1] ?? bill.payment_date ?? null,
+    confirmationSent,
+    // Same test the payment route uses before it accepts a payment.
+    gstSet: !!gstFields.gst_set_at || billGst > 0 || !!gstFields.gst_zero_confirmed,
+    onHold,
+    holdReason: onHold ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason ?? null : null,
+    claimsUndecided: !!deductionApproveBlock,
+    balanceAwaitingApproval: bill.approval_status === "approved" && bill.approved_amount != null && Number(bill.approved_amount) < Number(bill.total_amount),
+    rejectionOutcome: bill.rejection_outcome ?? null,
+    rejectionReason: bill.rejection_reason ?? null,
+    hasPo: !!bill.po_id,
+    withdrawnAt: bill.withdrawn_at ?? null,
+    withdrawnReason: bill.withdrawn_reason ?? null,
+  });
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -794,6 +769,9 @@ export default function VendorBillDetailPage() {
           )}
         </div>
       </div>
+
+      {/* What's left on this bill. Once paid, wait for the chain so "confirmation sent" is known. */}
+      {(chain || bill.payment_status !== "paid") && <NextStepBar next={nextStep} />}
 
       <ChainLockBanner chain={cycle} ref={{ billId: id }} isAdmin={currentUserRole === "admin"} onChanged={() => { fetchAll(); reloadChain(); }} />
 
@@ -1136,7 +1114,7 @@ export default function VendorBillDetailPage() {
                     <span>Total Payable</span>
                     <span>{formatCurrency(baseAmt + gstAmt)}</span>
                   </div>
-                  {canApprove && bill.payment_status !== "paid" && (
+                  {canSetGst && bill.payment_status !== "paid" && (
                     <button
                       type="button"
                       onClick={() => { setGstAmountInput(gstAmt > 0 ? String(gstAmt) : ""); setGstZeroConfirm(false); setGstDialog(true); }}
@@ -1276,116 +1254,6 @@ export default function VendorBillDetailPage() {
           onChanged={fetchAll}
         />
       )}
-
-      {/* Transaction Lifecycle */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Activity className="h-4 w-4 text-muted-foreground" />
-              Transaction Lifecycle
-            </CardTitle>
-            {nextStageName && (
-              <Badge variant="secondary" className="bg-amber-100 text-amber-800 border-0 text-xs">
-                Next: {nextStageName}
-              </Badge>
-            )}
-            {!nextStageName && lifecycleStatuses.every((s) => s === "completed") && (
-              <Badge variant="secondary" className="bg-green-100 text-green-800 border-0 text-xs">
-                Complete
-              </Badge>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          {/* Desktop horizontal stepper */}
-          <div className="hidden md:flex items-start gap-0 overflow-x-auto pb-2">
-            {BILL_LIFECYCLE_STAGES.map((stage, i) => {
-              const status = lifecycleStatuses[i];
-              return (
-                <div key={stage} className="flex items-start flex-1 min-w-0">
-                  <div className="flex flex-col items-center flex-1 min-w-0">
-                    <div className="relative flex items-center justify-center">
-                      {status === "completed" && (
-                        <div className="w-7 h-7 rounded-full bg-green-500 flex items-center justify-center shrink-0">
-                          <CheckCircle className="h-4 w-4 text-white" />
-                        </div>
-                      )}
-                      {status === "current" && (
-                        <div className="w-7 h-7 rounded-full bg-amber-400 flex items-center justify-center shrink-0 ring-4 ring-amber-100 animate-pulse">
-                          <div className="w-2.5 h-2.5 rounded-full bg-white" />
-                        </div>
-                      )}
-                      {status === "stopped" && (
-                        <div className="w-7 h-7 rounded-full bg-red-500 flex items-center justify-center shrink-0">
-                          <XCircle className="h-4 w-4 text-white" />
-                        </div>
-                      )}
-                      {status === "pending" && (
-                        <div className="w-7 h-7 rounded-full border-2 border-muted-foreground/30 bg-background flex items-center justify-center shrink-0">
-                          <div className="w-2 h-2 rounded-full bg-muted-foreground/30" />
-                        </div>
-                      )}
-                    </div>
-                    <p className={`text-[10px] mt-1.5 text-center leading-tight px-1 ${
-                      status === "completed" ? "text-green-700 font-medium" :
-                      status === "current" ? "text-amber-700 font-semibold" :
-                      status === "stopped" ? "text-red-600 font-medium" :
-                      "text-muted-foreground"
-                    }`}>
-                      {stage}
-                    </p>
-                  </div>
-                  {i < BILL_LIFECYCLE_STAGES.length - 1 && (
-                    <div className={`h-px w-4 mt-3.5 shrink-0 ${
-                      lifecycleStatuses[i] === "completed" ? "bg-green-400" : "bg-muted-foreground/20"
-                    }`} />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Mobile vertical list */}
-          <div className="flex flex-col gap-2 md:hidden">
-            {BILL_LIFECYCLE_STAGES.map((stage, i) => {
-              const status = lifecycleStatuses[i];
-              return (
-                <div key={stage} className="flex items-center gap-3">
-                  {status === "completed" && (
-                    <div className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center shrink-0">
-                      <CheckCircle className="h-3.5 w-3.5 text-white" />
-                    </div>
-                  )}
-                  {status === "current" && (
-                    <div className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center shrink-0 ring-2 ring-amber-100 animate-pulse">
-                      <div className="w-2 h-2 rounded-full bg-white" />
-                    </div>
-                  )}
-                  {status === "stopped" && (
-                    <div className="w-6 h-6 rounded-full bg-red-500 flex items-center justify-center shrink-0">
-                      <XCircle className="h-3.5 w-3.5 text-white" />
-                    </div>
-                  )}
-                  {status === "pending" && (
-                    <div className="w-6 h-6 rounded-full border-2 border-muted-foreground/30 bg-background flex items-center justify-center shrink-0">
-                      <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground/30" />
-                    </div>
-                  )}
-                  <span className={`text-sm ${
-                    status === "completed" ? "text-green-700 font-medium" :
-                    status === "current" ? "text-amber-700 font-semibold" :
-                    status === "stopped" ? "text-red-600 font-medium" :
-                    "text-muted-foreground"
-                  }`}>
-                    {stage}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
 
       {/* AMC details, so an AMC invoice is never approved blind */}
       {chain?.po && chain.po.po_type === "service" && chain.po.amc_start_date && (
