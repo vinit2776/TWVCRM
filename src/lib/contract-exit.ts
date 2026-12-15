@@ -17,18 +17,31 @@ export const EXIT_CHARGE_TYPE_LABELS: Record<ExitChargeType, string> = {
 export const EXIT_START_ROLES = ["admin", "manager", "sales_rep"] as const;
 /** Who may add, edit or remove inspection charges. */
 export const EXIT_CHARGE_ROLES = ["admin", "manager", "sales_rep", "floor_manager"] as const;
-/** Who may complete (terminate) an exit or cancel one. */
-export const EXIT_COMPLETE_ROLES = ["admin", "manager"] as const;
+/** Who may complete (terminate) an exit or cancel one. Sales owns the customer, so they can close it out. */
+export const EXIT_COMPLETE_ROLES = ["admin", "manager", "sales_rep"] as const;
 
 /**
  * How an exit can be opened on a contract in this status. "notice": the contract
- * is still to be closed, so the exit records dates and is completed later
- * (expired ones included). "release": it is already terminated, so the exit
- * opens as completed and only settles the charges and the deposit.
+ * is still running, so the exit records dates and is completed later.
+ * "release": it has already ended (terminated, or expired by the nightly job,
+ * which removes access and frees the seats), so the exit opens as completed
+ * and only settles the charges and the deposit.
  */
 export function exitStartKind(status: string): "notice" | "release" | null {
-  if (["active", "renewal_in_progress", "expired"].includes(status)) return "notice";
-  return status === "terminated" ? "release" : null;
+  if (["active", "renewal_in_progress"].includes(status)) return "notice";
+  return ["terminated", "expired"].includes(status) ? "release" : null;
+}
+
+/** Statuses in which a customer's other contract still needs the pooled deposit. */
+export const CUSTOMER_LIVE_CONTRACT_STATUSES = ["active", "renewal_in_progress", "draft", "sent", "viewed", "accepted"] as const;
+
+/**
+ * Whether the CRM should open an exit by itself when a contract ends without one
+ * (terminated directly, or expired by the nightly job). Only when there is deposit
+ * left to return and the customer has nothing else running that keeps it pooled.
+ */
+export function shouldOpenExitOnEnd(f: { hasLiveExit: boolean; otherLiveContracts: number; depositAvailable: number }): boolean {
+  return !f.hasLiveExit && f.otherLiveContracts === 0 && f.depositAvailable > 0;
 }
 
 const DAY_MS = 86_400_000;
