@@ -236,9 +236,47 @@ test('manager code: shown once, replaces the last, expires, signs out other devi
   if (first !== second) assert.match((await b.enter('EMP-004', first)).html, /isn't right/);
   await db.execute("UPDATE login_codes SET expires_at = 1 WHERE kind = 'manager'");
   assert.match((await b.enter('EMP-004', second)).html, /expired/);
-  assert.match((await b.enter('EMP-004', await managerCode('EMP-004'))).url, /^\/dashboard/);
+  assert.match((await b.enter('EMP-004', await managerCode('EMP-004'))).url, /^\/email-setup/, 'in, and asked to confirm an email again');
   const log = await one("SELECT * FROM activity_log WHERE action = 'give_login_code' AND employee_id = 'EMP-004' LIMIT 1");
   assert.ok(log, 'recorded');
+});
+
+test("a manager's code takes back an email someone else switched to", async () => {
+  const thief = await setUp('EMP-005', 'five@example.com', '10.0.9.1');
+  await thief.post('/email-setup/send', { email: 'thief@example.com' });
+  await thief.post('/email-setup/confirm', { code: lastCode() });
+  assert.equal((await one("SELECT confirmed_email FROM employees WHERE id = 'EMP-005'")).confirmed_email, 'thief@example.com');
+  const owner = browser('10.0.9.2');
+  assert.match((await owner.enter('EMP-005', await managerCode('EMP-005'))).url, /^\/email-setup/, 'asked to confirm an email again');
+  assert.equal((await one("SELECT confirmed_email FROM employees WHERE id = 'EMP-005'")).confirmed_email, null);
+  assert.equal((await thief.get('/dashboard')).url, '/login');
+  mail = [];
+  await browser('10.0.9.3').ask('EMP-005');
+  assert.equal(mail.length, 0, 'no login code goes to the old address');
+});
+
+test('an email typed in capitals is the same address', async () => {
+  const phone = await setUp('EMP-002', 'Two@Example.com', '10.0.10.1');
+  assert.equal((await one("SELECT confirmed_email FROM employees WHERE id = 'EMP-002'")).confirmed_email, 'two@example.com');
+  assert.equal(R.emailState({ email: 'Two@Example.com', confirmed_email: 'two@example.com' }), 'confirmed');
+  mail = [];
+  await phone.post('/email-setup/send', { email: 'TWO@example.com' });
+  assert.equal(mail.length, 0, 'no code: nothing changed');
+});
+
+test('the language switch only returns to a page on this site', async () => {
+  const phone = await setUp('EMP-001', 'one-lang@example.com', '10.0.11.1');
+  const where = async (back) => {
+    const res = await realFetch(`${base}/settings/language?return=${encodeURIComponent(back)}`, {
+      method: 'POST', redirect: 'manual',
+      headers: { Cookie: `session=${phone.cookies.session}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'lang=en',
+    });
+    return res.headers.get('location');
+  };
+  assert.equal(await where('/attendance?x=1'), '/attendance?x=1');
+  assert.equal(await where('//evil.example'), '/dashboard');
+  assert.equal(await where('/\\evil.example'), '/dashboard');
+  assert.equal(await where('https://evil.example'), '/dashboard');
 });
 
 test('registering someone gives them a login code', async () => {

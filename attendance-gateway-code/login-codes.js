@@ -66,7 +66,7 @@ function emailState(employee) {
   const onFile = (employee && employee.email) || '';
   const confirmed = (employee && employee.confirmed_email) || '';
   if (!confirmed) return onFile ? 'unconfirmed' : 'none';
-  return onFile === confirmed ? 'confirmed' : 'changing';
+  return onFile.toLowerCase() === confirmed.toLowerCase() ? 'confirmed' : 'changing';
 }
 
 function escapeHtml(s) {

@@ -1082,6 +1082,14 @@ async function accountByUsername(username) {
 function usesPassword(account) {
   return !!account && !account.employee_id;
 }
+// Lets an email finish after the response has gone. Uses Vercel's request context, the
+// way its @vercel/functions package does (not added: it brings two dozen dependencies).
+// Where there is none, as when run locally, the email is waited for instead.
+async function sendAfterResponse(sending) {
+  const context = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  if (context && typeof context.waitUntil === 'function') return context.waitUntil(sending);
+  await sending;
+}
 // Emails a login code if this ID has a confirmed address. Returns an i18n error key when
 // too many were asked for, else null, and never says whether one was sent.
 const loginIdKey = (username) => LOGIN_CODES.hashRequestToken(username.trim().toUpperCase());
@@ -1101,7 +1109,9 @@ async function requestLoginCode(username, ip, requestToken) {
   const code = LOGIN_CODES.generateCode();
   await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, request_hash, ip, created_at, expires_at) VALUES ('email', ?, ?, ?, ?, ?, ?, ?)")
     .run(to ? account.id : 0, idKey, hashPassword(code), LOGIN_CODES.hashRequestToken(requestToken), ip, now, now + LOGIN_CODES.CODE_TTL_MS);
-  if (to) await sendAccountEmail(to, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id);
+  // Not waited for on Vercel: a slow email service would make the response for an ID with
+  // an email slower than the 1.5s floor, and give away which IDs have one.
+  if (to) await sendAfterResponse(sendAccountEmail(to, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id));
   return null;
 }
 // Returns { account } or { error: i18n key }. Accepts any live code emailed to this browser
@@ -5281,7 +5291,7 @@ async function renderEmployeeRegistration(user, error, justCreated, renamed) {
   const credentialsCard = justCreated ? `
     <div class="card" style="border-color:#2E7D32;">
       <div style="font-weight:700;margin-bottom:6px;">Login details for ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})</div>
-      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. The login code is shown only once, works once, and lasts 24 hours. They enter their ID, then this code, and confirm their email so later codes go straight to them.${justCreated.signedOut ? ' They have been logged out on their other devices.' : ''}</div>
+      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. The login code is shown only once, works once, and lasts 24 hours. They enter their ID, then this code, and confirm their email so later codes go straight to them.${justCreated.signedOut ? ' They have been logged out on their other devices and will be asked to confirm their email again.' : ''}</div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <code id="newEmpCreds" style="flex:1;min-width:220px;display:block;background:#F5F6F8;padding:10px;border-radius:6px;white-space:pre-line;">URL: ${escapeHtml(justCreated.loginUrl || '')}
 Employee ID: ${escapeHtml(justCreated.id)}
@@ -7076,7 +7086,8 @@ async function handleRequest(req, res) {
       }));
     }
     if (parsed.pathname === '/email-setup/send' && req.method === 'POST') {
-      const email = ((await readFormBody(req)).email || '').trim();
+      // Lower case, so Name@Gmail.com and name@gmail.com are one address, not a change.
+      const email = ((await readFormBody(req)).email || '').trim().toLowerCase();
       if (!isValidEmail(email) || email.length > 200) {
         return sendHtml(res, renderEmailSetup(user, employee, { error: t(lang, 'auth.error_email'), other: true, typed: email }));
       }
@@ -7118,7 +7129,9 @@ async function handleRequest(req, res) {
       langCookie['Set-Cookie'] = langCookieHeader(lang);
       if (lang !== user.language) await logActivity('language_changed', user.employeeId, lang === 'ta' ? 'Tamil' : 'English');
     }
-    res.writeHead(302, { Location: (parsed.searchParams.get('return')) || '/dashboard', ...langCookie });
+    // Only a path on this site: "//other.site" or "/\other.site" would send people elsewhere.
+    const back = parsed.searchParams.get('return') || '';
+    res.writeHead(302, { Location: /^\/(?![/\\])/.test(back) ? back : '/dashboard', ...langCookie });
     return res.end();
   }
 
@@ -7944,10 +7957,17 @@ async function handleRequest(req, res) {
     const employeeId = form.employee_id;
     const employee = await getEmployee(employeeId);
     if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
-    if (!(await db.prepare('SELECT id FROM users WHERE employee_id = ?').get(employeeId))) { res.writeHead(404); return res.end('This employee has no login'); }
+    const account = await db.prepare('SELECT id FROM users WHERE employee_id = ?').get(employeeId);
+    if (!account) { res.writeHead(404); return res.end('This employee has no login'); }
     // Also revokes any session the employee currently holds: if this is because the phone
     // was lost, leaving it signed in would defeat the point.
-    await db.prepare('DELETE FROM sessions WHERE employee_id = ?').run(employeeId);
+    // The confirmed email goes too: if someone else switched it to their own address, they
+    // would otherwise keep getting this person's login codes. They confirm one again.
+    await db.batch([
+      { sql: 'DELETE FROM sessions WHERE employee_id = ?', args: [employeeId] },
+      { sql: 'UPDATE employees SET confirmed_email = NULL WHERE id = ?', args: [employeeId] },
+      { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), account.id] },
+    ]);
     await logAdminAction(user.username, 'give_login_code', 'employee', employeeId, employee.name);
     return showLoginCode(employeeId, true);
   }
