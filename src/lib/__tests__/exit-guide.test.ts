@@ -54,6 +54,11 @@ describe("exitGuide", () => {
     expect(steps.at(-1)).toMatchObject({ showHelp: true, help: expect.stringContaining("Apply pooled deposit") });
   });
 
+  it("says why there's nothing to refund", () => {
+    const step = exitGuide({ ...facts, releasable: 0 }).find((s) => s.key === "refund");
+    expect(step?.help).toMatch(/Nothing is left to refund/);
+  });
+
   it("goes back to the refund step when the admin returns it", () => {
     const step = exitGuide({ ...facts, settlement: { ...sent, status: "returned" } }).find((s) => s.key === "refund");
     expect(step).toMatchObject({ state: "current", help: expect.stringContaining("returned") });
