@@ -871,7 +871,21 @@ export function ViewStatementDialog({
             {/* Universal handoff lifecycle (visible on every statement,
                 regardless of tally_handoff_v2 state — the panel reads from
                 /api/accounting/inbox?id=… and gracefully degrades). */}
-            <StatementLifecyclePanel statementId={statement.id} fallbackStatus={statement.status} />
+            <StatementLifecyclePanel
+              statementId={statement.id}
+              fallbackStatus={statement.status}
+              nextStepFacts={{
+                status: statement.status,
+                dueDate: statement.due_date ?? null,
+                proformaSentAt: statement.proforma_sent_at ?? null,
+                since: statement.proforma_sent_at ?? statement.finalized_at ?? null,
+                writtenOff: !!statement.written_off_at,
+                partyName: customerName || null,
+                billingMode: statement.contract?.billing_mode ?? null,
+                totalAmount: statement.total_amount,
+                paymentStatus: statement.payment_status ?? null,
+              }}
+            />
 
             {/* Collapsible chronological history — fetches timeline events
                 only when the user expands the disclosure. */}
@@ -923,7 +937,11 @@ export function ViewStatementDialog({
                   accounted={statement.accounted}
                   finalized_at={statement.finalized_at}
                   gst_invoice_number={statement.gst_invoice_number}
-                  variant="full"
+                  proforma_sent_at={statement.proforma_sent_at}
+                  pi_cancelled_at={statement.pi_cancelled_at}
+                  // The next-step bar above says what to do next; a second hint
+                  // here only repeats it, or contradicts it.
+                  hideNext
                 />
               </div>
               <div>

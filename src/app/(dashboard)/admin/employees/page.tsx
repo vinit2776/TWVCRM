@@ -95,11 +95,11 @@ interface ProvisionResult {
 // ── Status helpers ─────────────────────────────────────────────────────────────
 
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending:            { label: "Pending",         className: "bg-gray-100 text-gray-600" },
-  provisioned:        { label: "Provisioned",     className: "bg-blue-50 text-blue-700 border-blue-200" },
-  biometric_enrolled: { label: "Biometric",       className: "bg-green-50 text-green-700 border-green-200" },
-  card_enrolled:      { label: "Card active",     className: "bg-purple-50 text-purple-700 border-purple-200" },
-  fully_enrolled:     { label: "Card + Bio",      className: "bg-green-100 text-green-800 border-green-300" },
+  pending:            { label: "Not on the door yet",         className: "bg-gray-100 text-gray-600" },
+  provisioned:        { label: "On the door, no credential yet",     className: "bg-blue-50 text-blue-700 border-blue-200" },
+  biometric_enrolled: { label: "Fingerprint enrolled",       className: "bg-green-50 text-green-700 border-green-200" },
+  card_enrolled:      { label: "Card issued",     className: "bg-purple-50 text-purple-700 border-purple-200" },
+  fully_enrolled:     { label: "Fingerprint and card",      className: "bg-green-100 text-green-800 border-green-300" },
   blocked:            { label: "Blocked",         className: "bg-red-50 text-red-700 border-red-200" },
 };
 
@@ -697,9 +697,9 @@ export default function EmployeesPage() {
                         {emp.enrollments.map(e => {
                           const cfg = STATUS_CONFIG[e.enrollment_status] ?? STATUS_CONFIG.pending;
                           return (
-                            <span key={e.device_id} className={`text-xs px-1.5 py-0.5 rounded border ${cfg.className}`}>
+                            <Link key={e.device_id} href={`/admin/cosec-devices/${e.device_id}`} title="Open this door to enroll or fix" className={`text-xs px-1.5 py-0.5 rounded border hover:underline ${cfg.className}`}>
                               {e.location_name} — {e.device_label} · {cfg.label}
-                            </span>
+                            </Link>
                           );
                         })}
                       </div>
@@ -748,7 +748,7 @@ export default function EmployeesPage() {
                         {emp.crm_user_id ? "CRM link" : "Link CRM user"}
                       </Button>
                     )}
-                    {!emp.is_crm_user && (pendingCount > 0 || failures.length > 0) && emp.is_active && (
+                    {!emp.is_crm_user && failures.length > 0 && emp.is_active && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -761,7 +761,7 @@ export default function EmployeesPage() {
                         ) : (
                           <MonitorSmartphone className="h-3.5 w-3.5 mr-1" />
                         )}
-                        {failures.length > 0 ? "Retry failed" : `Enroll (${pendingCount} missing)`}
+                        Retry failed
                       </Button>
                     )}
 

@@ -256,7 +256,7 @@ export default function StaffEnrollmentDetailPage() {
         </Card>
       )}
 
-      {data.pushed_at && !cancelled && data.stage !== "partial" && (() => {
+      {data.pushed_at && !cancelled && (() => {
         const live = data.targets.filter(t => t.state === "done" && !t.blocked_reason);
         const suspended = data.targets.filter(t => t.blocked_reason);
         const cardDoors = live.filter(t => t.caps?.card);

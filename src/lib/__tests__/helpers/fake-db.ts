@@ -48,9 +48,15 @@ export function fakeDb(tables: Tables, opts: { unique?: Record<string, string[]>
     b.gte = (c: string, v: unknown) => { filters.push((r) => (r[c] as string) >= (v as string)); return b; };
     b.order = (col: string, o?: { ascending?: boolean }) => { orderBy = { col, asc: o?.ascending ?? true }; return b; };
     b.limit = (n: number) => { max = n; return b; };
-    b.maybeSingle = async () => ({ data: read()[0] ?? null, error: null });
+    // eslint-disable-next-line prefer-const
+    let run: () => { data: unknown; error: unknown };
+    // insert(...).select().single() returns the row that was inserted.
+    b.maybeSingle = async () => {
+      if (mode === "insert") { run(); return { data: { ...tables[table][tables[table].length - 1] }, error: null }; }
+      return { data: read()[0] ?? null, error: null };
+    };
     b.single = b.maybeSingle;
-    const run = () => {
+    run = () => {
       if (mode === "update") {
         const targets = raw();
         for (const col of opts.unique?.[table] ?? []) {

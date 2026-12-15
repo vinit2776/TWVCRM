@@ -18,6 +18,9 @@ import {
 import { formatDate } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { accessState } from "@/lib/access-state";
+import { EnrollOnDoorDialog } from "@/components/cosec/enroll-on-door-dialog";
+import { DoorCheckPanel } from "@/components/cosec/door-check-panel";
 
 const CosecDeviceChart = dynamic(
   () => import("@/components/admin/cosec-device-chart"),
@@ -113,11 +116,11 @@ interface DenialSummary {
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const STATUS_CONFIG: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  pending:            { label: "Pending",            variant: "secondary" },
-  provisioned:        { label: "Provisioned",        variant: "outline" },
-  biometric_enrolled: { label: "Biometric Enrolled", variant: "default" },
-  card_enrolled:      { label: "Card Enrolled",      variant: "default" },
-  fully_enrolled:     { label: "Fully Enrolled",     variant: "default" },
+  pending:            { label: "Not on the door yet",   variant: "secondary" },
+  provisioned:        { label: "On the door, no credential yet", variant: "outline" },
+  biometric_enrolled: { label: "Fingerprint enrolled", variant: "default" },
+  card_enrolled:      { label: "Card issued",         variant: "default" },
+  fully_enrolled:     { label: "Fingerprint and card", variant: "default" },
   blocked:            { label: "Blocked",            variant: "destructive" },
   deleted:            { label: "Deleted",            variant: "secondary" },
 };
@@ -727,6 +730,9 @@ export default function CosecDeviceDetailPage() {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
+          {device.device_category === "entry_point" && device.is_enabled && (
+            <EnrollOnDoorDialog deviceId={device.id} deviceLabel={device.label} locationName={device.location?.name ?? null} />
+          )}
           <Button size="sm" variant="outline" onClick={handlePing} disabled={pinging}>
             {pinging ? <Loader2 size={14} className="animate-spin mr-1" /> : <Wifi size={14} className="mr-1" />}Ping
           </Button>
@@ -741,6 +747,8 @@ export default function CosecDeviceDetailPage() {
           </Button>
         </div>
       </div>
+
+      <DoorCheckPanel deviceId={device.id} />
 
       {/* ── Summary stats ──────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -829,6 +837,11 @@ export default function CosecDeviceDetailPage() {
             <div className="space-y-2">
               {users.map(user => {
                 const cfg = STATUS_CONFIG[user.enrollment_status] || STATUS_CONFIG.pending;
+                const st = accessState({
+                  status: user.enrollment_status,
+                  caps: device ? { fingerprint: device.supports_biometric !== false, card: device.supports_card !== false } : null,
+                  firstAccess: true, // this list has no first-entry data, so only say what is missing
+                });
                 const isBlocked = user.enrollment_status === "blocked";
                 const isLoading = actionLoading[user.id];
                 const isReprovLoading = actionLoading[`reprov_${user.id}`];
@@ -856,6 +869,7 @@ export default function CosecDeviceDetailPage() {
                               </Badge>
                             )}
                           </div>
+                          {st.next && <div className={`text-xs mt-1 ${st.tone === "bad" ? "text-red-700" : "text-amber-700"}`}>Next: {st.next}</div>}
                           <div className="flex flex-wrap gap-3 mt-1 text-xs text-muted-foreground">
                             {user.phone && (
                               <span className="font-medium text-foreground">{user.phone}</span>
@@ -867,7 +881,7 @@ export default function CosecDeviceDetailPage() {
                             {user.biometric_enrolled_at && <span className="flex items-center gap-1"><Fingerprint size={10} />Enrolled {formatDate(user.biometric_enrolled_at)}</span>}
                             {user.card_enrolled_at && <span>Card issued {formatDate(user.card_enrolled_at)}</span>}
                             {user.valid_until && <span>Valid until {formatDate(user.valid_until)}</span>}
-                            {user.provisioned_at && !user.biometric_enrolled_at && <span>Provisioned {formatDate(user.provisioned_at)}</span>}
+                            {user.provisioned_at && !user.biometric_enrolled_at && <span>Sent to the door {formatDate(user.provisioned_at)}</span>}
                             {user.blocked_at && <span className="text-red-500">Blocked {formatDate(user.blocked_at)}</span>}
                           </div>
                         </div>

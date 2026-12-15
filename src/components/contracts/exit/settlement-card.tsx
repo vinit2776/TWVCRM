@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { clearanceBlockers, computeClearance, splitRelease, SETTLEMENT_CLEAR_ROLES, SETTLEMENT_STATUS_LABELS } from "@/lib/exit-settlement";
+import { computeClearance, splitRelease, SETTLEMENT_CLEAR_ROLES, SETTLEMENT_STATUS_LABELS } from "@/lib/exit-settlement";
+import { EXIT_DAMAGE_GST_PERCENT, refundBlockers } from "@/lib/exit-guide";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { EMPTY_RELEASE, ReleaseSplitFields, type ReleaseChoice } from "@/components/contracts/exit/release-split";
 import type { ExitView } from "@/lib/contract-exit-server";
@@ -37,9 +38,9 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
   const live = !!rec && rec.status !== "returned";
   const { settlement } = view;
   const clr = computeClearance(view.depositAvailable, settlement.charges);
-  const blockers = clearanceBlockers({
+  const blockers = refundBlockers({
+    ...view.process,
     exitStatus: view.exit.status,
-    inspectionDone: !!view.exit.inspection_done_at,
     unpaidInvoices: settlement.unpaidInvoices,
     unbilledUsage: settlement.unbilledUsage,
     hasLiveSettlement: live,
@@ -95,7 +96,7 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
     <Card id="exit-settlement">
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-base">
-          Release the deposit
+          6 · Refund
           {rec ? (
             <Badge variant="secondary" className={STATUS_STYLE[rec.status]}>{SETTLEMENT_STATUS_LABELS[rec.status]}</Badge>
           ) : (
@@ -110,7 +111,13 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
             The customer&apos;s pooled deposit is {formatCurrency(view.depositPool)}. {formatCurrency(view.reservedForOthers)} is held back for {view.reservedContracts.join(", ")}.
           </p>
         )}
-        <div className="flex justify-between"><span className="text-muted-foreground">Inspection charges ({view.charges.length})</span><span>− {formatCurrency(live && rec ? rec.charges_total : settlement.charges)}</span></div>
+        {live && rec ? (
+          rec.charges_total > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Inspection charges</span><span>− {formatCurrency(rec.charges_total)}</span></div>
+        ) : view.process.damageInvoiceRaised ? (
+          <div className="flex justify-between"><span className="text-muted-foreground">Claims</span><span>on invoice {view.process.damageInvoiceNumber ?? ""}, settled below</span></div>
+        ) : settlement.charges > 0 && (
+          <div className="flex justify-between"><span className="text-muted-foreground">Claims with {EXIT_DAMAGE_GST_PERCENT}% GST, once invoiced</span><span>− {formatCurrency(settlement.charges)}</span></div>
+        )}
         <div className="mt-2 flex justify-between border-t pt-2 font-medium">
           {(live && rec ? rec.outcome : clr.outcome) === "owed" ? (
             <><span>Customer owes after the deposit</span><span>{formatCurrency(live && rec ? rec.owed_amount : clr.owed)}</span></>
@@ -131,9 +138,9 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
             <p className="font-medium">Clear these first.</p>
             {view.unpaidInvoices.map((i) => (
               <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
-                <span>Unpaid invoice {i.reference ?? ""} · {formatCurrency(i.balance_due)}</span>
+                <span>Unpaid {i.adhoc ? "ad-hoc " : ""}invoice {i.reference ?? ""} · {formatCurrency(i.balance_due)}</span>
                 <span className="flex items-center gap-2">
-                  <Link href={`/billing?contract_id=${i.contract_id}`} className="underline">Record payment</Link>
+                  <Link href={i.adhoc ? `/billing?statement=${i.id}` : `/billing?contract_id=${i.contract_id}`} className="underline">Record payment</Link>
                   {i.deposit_pending > 0 ? (
                     <Link href={`/contracts/${i.contract_id}`} className="underline">{formatCurrency(i.deposit_pending)} of deposit awaiting approval</Link>
                   ) : canUseDeposit && view.depositPool > 0 && (
@@ -190,7 +197,7 @@ export function SettlementCard({ contractId, view, role, onChanged }: { contract
               {sending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Send for approval
             </Button>
-            <p className="text-xs text-muted-foreground">An admin reviews every step of this exit. Charges lock once it is sent. The customer is not contacted.</p>
+            <p className="text-xs text-muted-foreground">An admin other than you approves it, then accounts pays to these bank details. Every step locks once it is sent. The customer is not contacted.</p>
           </div>
         )}
       </CardContent>

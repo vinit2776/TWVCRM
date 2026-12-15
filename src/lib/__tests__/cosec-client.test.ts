@@ -70,3 +70,55 @@ describe("employeeRefIdCandidates", () => {
     expect(ids.every((n) => n >= 50001 && n <= 89999)).toBe(true);
   });
 });
+
+import { deviceSafeName, provisionUser, deviceHasUser } from "../cosec";
+
+describe("deviceSafeName", () => {
+  it("drops punctuation a door rejects, keeps a readable 15 character name", () => {
+    expect(deviceSafeName("SAKTHIVEL.N")).toBe("SAKTHIVEL N");
+    expect(deviceSafeName("Priya  Dharshini-Raman")).toBe("Priya Dharshini");
+    expect(deviceSafeName("...")).toBe("User");
+  });
+});
+
+describe("provisionUser against firmware that answers errors with HTTP 200", () => {
+  const dev = { ip: "5.6.7.8", port: 10600, password: "x" };
+  function stub(replies: string[]) {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(replies[Math.min(urls.length - 1, replies.length - 1)], { status: 200 });
+    }));
+    return urls;
+  }
+  const base = { cosecUserId: "M1", cosecRefId: 9, name: "SAKTHIVEL.N", userActive: false };
+
+  it("sends a door-safe name", async () => {
+    const urls = stub(["Response-Code=0"]);
+    await provisionUser(dev, base);
+    expect(urls[0]).toContain("name=SAKTHIVEL%20N");
+  });
+
+  it("treats Request Failed as an error instead of success", async () => {
+    stub(['Request Failed: Invalid Command "user-pin=1234"']);
+    await expect(provisionUser(dev, { ...base, pin: "1234" })).rejects.toThrow(/rejected the request/);
+  });
+
+  it("retries without a setting the firmware does not have", async () => {
+    const urls = stub(['Request Failed: Invalid Command "self-enrollment-enable=0"', "Response-Code=0"]);
+    await provisionUser(dev, { ...base, selfEnrollmentEnable: false });
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain("self-enrollment-enable=0");
+    expect(urls[1]).not.toContain("self-enrollment-enable");
+  });
+});
+
+describe("deviceHasUser", () => {
+  const dev = { ip: "5.6.7.9", port: 10600, password: "x" };
+  it("is false for code 13 and true when the door returns the user", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<COSEC_API><Response-Code>13</Response-Code></COSEC_API>", { status: 200 })));
+    expect(await deviceHasUser(dev, "M1")).toBe(false);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<COSEC_API><user-id>M1</user-id><name>A</name></COSEC_API>", { status: 200 })));
+    expect(await deviceHasUser(dev, "M1")).toBe(true);
+  });
+});

@@ -4,6 +4,7 @@ import { startFingerEnrollment } from "@/lib/cosec";
 import { deviceCaps } from "@/lib/device-capabilities";
 import { ENROLLMENT_ROLES, ENROLLMENT_WINDOW_SECONDS } from "@/lib/fingerprint-enrollment";
 import { logAudit } from "@/lib/audit";
+import { isMissingUserError, reprovisionOnDevice } from "@/lib/cosec-reprovision";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -35,7 +36,7 @@ export async function POST(request: NextRequest) {
 
   const { data: row } = await admin
     .from("cosec_access_users")
-    .select("id, cosec_user_id, enrollment_status, user_type, entity_id, device:cosec_devices(*)")
+    .select("id, cosec_user_id, cosec_ref_id, enrollment_status, user_type, entity_id, access_pin, valid_until, device:cosec_devices(*)")
     .eq("id", parsed.data.access_user_id)
     .single();
   if (!row) return NextResponse.json({ error: "Enrollment not found" }, { status: 404 });
@@ -50,8 +51,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "This door has no fingerprint reader" }, { status: 422 });
   }
 
+  const target = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
   try {
-    await startFingerEnrollment({ ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, row.cosec_user_id);
+    try {
+      await startFingerEnrollment(target, row.cosec_user_id);
+    } catch (err) {
+      // The CRM may think the person is on the door while the door has lost them (reset or
+      // replaced controller). Put them back from the CRM record and try once more.
+      if (!isMissingUserError(err)) throw err;
+      const failed = await reprovisionOnDevice(admin, row, dev);
+      if (failed) {
+        return NextResponse.json({ error: `The door had lost this person and they could not be put back: ${failed}` }, { status: 422 });
+      }
+      await startFingerEnrollment(target, row.cosec_user_id);
+    }
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Could not start enrollment" }, { status: 422 });
   }

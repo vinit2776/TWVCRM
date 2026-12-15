@@ -54,7 +54,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
  * POST /api/contracts/[id]/exit — record the customer's notice and start the exit.
  * Nothing is sent to the customer. Every active CRM user gets an internal notice.
  *
- * On a contract already terminated it opens a completed exit instead, so the
+ * On a contract that has already ended (terminated or expired) it opens a completed exit instead, so the
  * deposit can still be released. No team notice: nothing about access changes.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -84,8 +84,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: "This contract already has an exit in progress." }, { status: 409 });
   }
 
+  // Already ended: the exit is dated the day it ended (end date for an expired one).
+  const expired = contract.status === "expired" && !!contract.end_date;
   const endedAt = kind === "release" ? ((contract.terminated_at as string | null) ?? new Date().toISOString()) : null;
-  const endedOn = endedAt ? istDateOf(new Date(endedAt)) : null;
+  const endedOn = endedAt ? (expired ? String(contract.end_date).slice(0, 10) : istDateOf(new Date(endedAt))) : null;
   const notice_received_on = endedOn ?? parsed.data.notice_received_on ?? "";
   const last_day = endedOn ?? parsed.data.last_day ?? "";
   const dates = validateExitDates(notice_received_on, last_day);
@@ -145,7 +147,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   if (body.cancel) {
     if (!(EXIT_COMPLETE_ROLES as readonly string[]).includes(me.role)) {
-      return NextResponse.json({ error: "Only admins and managers can cancel an exit." }, { status: 403 });
+      return NextResponse.json({ error: "Only admins, managers and sales reps can cancel an exit." }, { status: 403 });
     }
     if (exit.status !== "in_notice") return NextResponse.json({ error: "A completed exit can't be cancelled." }, { status: 400 });
     if (!body.cancel_reason) return NextResponse.json({ error: "A reason is required to cancel." }, { status: 400 });

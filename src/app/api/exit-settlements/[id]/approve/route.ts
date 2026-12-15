@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
-import { SETTLEMENT_APPROVE_ROLES } from "@/lib/exit-settlement";
+import { SETTLEMENT_APPROVE_ROLES, senderMayNotApprove } from "@/lib/exit-settlement";
 import { loadSettlementForAction, notifyRoles, requireRole } from "@/lib/exit-settlement-server";
 
 /**
@@ -18,6 +18,9 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const admin = createAdminClient();
   const loaded = await loadSettlementForAction(admin, id);
   if (!loaded) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (senderMayNotApprove(loaded.settlement, me.id)) {
+    return NextResponse.json({ error: "You sent this for approval, so another admin has to approve it." }, { status: 409 });
+  }
 
   const { data, error } = await admin.rpc("approve_exit_settlement", { p_settlement_id: id, p_approved_by: me.id });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
