@@ -36,6 +36,8 @@ interface LifecycleProps {
   gst_invoice_viewed_at?: string | null;
   /** compact = badge only; full = badge + next-action hint below */
   variant?: "compact" | "full";
+  /** Hide the next-action hint, where a next-step bar already says it */
+  hideNext?: boolean;
 }
 
 type Stage =
@@ -211,7 +213,7 @@ export function BillingLifecycleStatus(props: LifecycleProps) {
       </span>
 
       {/* Next-action hint — shown in full variant, or always when there's a next action */}
-      {next && (
+      {next && !props.hideNext && (
         <span className="text-[10px] text-muted-foreground pl-1 flex items-center gap-1 whitespace-nowrap">
           <Clock className="h-2.5 w-2.5 shrink-0" />
           {next}

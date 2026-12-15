@@ -937,10 +937,11 @@ export function ViewStatementDialog({
                   accounted={statement.accounted}
                   finalized_at={statement.finalized_at}
                   gst_invoice_number={statement.gst_invoice_number}
-                  // Badge only: the next-step bar above says what to do next.
-                  // The "full" hint guessed from fields that miss proforma_sent_at
-                  // and handoff_state, so it could contradict the bar.
-                  variant="compact"
+                  proforma_sent_at={statement.proforma_sent_at}
+                  pi_cancelled_at={statement.pi_cancelled_at}
+                  // The next-step bar above says what to do next; a second hint
+                  // here only repeats it, or contradicts it.
+                  hideNext
                 />
               </div>
               <div>
