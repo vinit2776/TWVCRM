@@ -273,8 +273,8 @@ export async function notifyAllUsers(
   );
 }
 
-/** Tell active users in these roles (in-app and push). Internal only. */
-export async function notifyRoles(
+/** Tell active users in these roles about an exit (in-app and push). Internal only. */
+export async function notifyExitRoles(
   admin: SupabaseClient,
   roles: readonly string[],
   n: { title: string; body: string; url: string; contractId: string }
@@ -351,7 +351,7 @@ export async function openExitForEndedContract(
 
     const lead = c.lead as unknown as { first_name: string | null; last_name: string | null; company: string | null } | null;
     const customer = lead?.company || `${lead?.first_name ?? ""} ${lead?.last_name ?? ""}`.trim() || "Customer";
-    await notifyRoles(admin, EXIT_OPENED_NOTIFY_ROLES, {
+    await notifyExitRoles(admin, EXIT_OPENED_NOTIFY_ROLES, {
       title: `Deposit to return: ${customer} (${c.contract_number})`,
       body: `Contract ${expired ? "expired" : "terminated"} · ₹${Math.round(available).toLocaleString("en-IN")} deposit held · the exit is open, follow its steps`,
       url: `/contracts/${p.contractId}/exit`,
