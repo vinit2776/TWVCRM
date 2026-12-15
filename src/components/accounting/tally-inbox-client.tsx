@@ -955,7 +955,11 @@ export function TallyInboxClient() {
     setActionError(null);
     setSentConfirmedBookingId(null);
     try {
-      const res = await fetch(`/api/booking-gst-tasks/${taskId}/inbox-send`, { method: "POST" });
+      const res = await fetch(`/api/booking-gst-tasks/${taskId}/inbox-send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resend: true }),
+      });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       setSentConfirmedBookingId(taskId);
