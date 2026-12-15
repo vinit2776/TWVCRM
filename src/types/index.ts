@@ -808,6 +808,8 @@ export interface Contract {
   // Renewal chain
   parent_contract_id?: string | null;
   parent_contract?: { id: string; contract_number: string } | null;
+  /** The renewal made from this contract (GET /api/contracts/[id], renewing or renewed only). */
+  renewal_child?: { id: string; contract_number: string; status: string; created_at: string } | null;
   is_renewal?: boolean;
   renewal_sequence?: number;
   // Escalation waiver
