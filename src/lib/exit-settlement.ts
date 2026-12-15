@@ -78,25 +78,6 @@ export function splitRelease(releasable: number, charges: number, refund: number
   };
 }
 
-export interface ClearanceFacts {
-  exitStatus: string;
-  inspectionDone: boolean;
-  unpaidInvoices: number;
-  unbilledUsage: number;
-  hasLiveSettlement: boolean;
-}
-
-/** Reasons clearing is refused. Empty means it may go ahead. */
-export function clearanceBlockers(f: ClearanceFacts): string[] {
-  const out: string[] = [];
-  if (f.hasLiveSettlement) out.push("This exit has already been sent for approval.");
-  if (f.exitStatus !== "completed") out.push("Complete the exit first (access removed on the last day).");
-  if (!f.inspectionDone) out.push("Mark the inspection done.");
-  if (f.unpaidInvoices > 0) out.push("Settle the unpaid invoices first (record a payment, or use the deposit against them above).");
-  if (f.unbilledUsage > 0) out.push("Invoice the unbilled usage first (Billing, Unbilled).");
-  return out;
-}
-
 export interface BankDetails { bank_account_name: string; bank_account_number: string; bank_ifsc: string }
 
 export function validateBankDetails(b: Partial<BankDetails>): string | null {

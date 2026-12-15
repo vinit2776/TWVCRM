@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { canCompleteOn, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf, shouldOpenExitOnEnd, validateExitDates } from "../contract-exit";
+import {
+  buildDamageInvoice, canCompleteOn, claimsLockedReason, computeSettlement, daysBetween, exitStartKind, isEarlyExit, istDateOf,
+  mayApproveClaims, shouldOpenExitOnEnd, validateExitDates,
+} from "../contract-exit";
 
 describe("isEarlyExit", () => {
   it("is early only when the last day is before the contract end", () => {
@@ -88,5 +91,37 @@ describe("shouldOpenExitOnEnd", () => {
   });
   it("leaves it when there is no deposit to return", () => {
     expect(shouldOpenExitOnEnd({ ...base, depositAvailable: 0 })).toBe(false);
+  });
+});
+
+describe("buildDamageInvoice", () => {
+  it("bills the approved amounts with GST and leaves waived claims out", () => {
+    const inv = buildDamageInvoice([
+      { charge_type: "painting", description: "Cabin 3 walls", amount: 6000, approved_amount: 6000 },
+      { charge_type: "carpet_repair", description: "Burn mark", amount: 5000, approved_amount: 4000 },
+      { charge_type: "missing_item", description: "2 access cards", amount: 1000, approved_amount: 0 },
+    ], 18);
+    expect(inv.items.map((i) => [i.description, i.total])).toEqual([
+      ["Painting: Cabin 3 walls", 6000],
+      ["Carpet repair: Burn mark", 4000],
+    ]);
+    expect(inv).toMatchObject({ subtotal: 10000, taxAmount: 1800, total: 11800 });
+  });
+  it("rounds the total to whole rupees", () => {
+    expect(buildDamageInvoice([{ charge_type: "other", description: "x", amount: 333.33 }], 18).total).toBe(393);
+  });
+});
+
+describe("claim sign-off rules", () => {
+  it("locks claims once submitted", () => {
+    expect(claimsLockedReason({ claims_submitted_at: null })).toBeNull();
+    expect(claimsLockedReason({ claims_submitted_at: "2027-01-16T10:00:00Z" })).toMatch(/send them back/);
+  });
+  it("needs a manager who neither listed, changed nor submitted the claims", () => {
+    const charges = [{ added_by: "floor", updated_by: null }, { added_by: "floor", updated_by: "mgr1" }];
+    expect(mayApproveClaims("mgr2", { claims_submitted_by: "floor" }, charges)).toBe(true);
+    expect(mayApproveClaims("mgr1", { claims_submitted_by: "floor" }, charges)).toBe(false);
+    expect(mayApproveClaims("floor", { claims_submitted_by: "floor" }, charges)).toBe(false);
+    expect(mayApproveClaims("mgr2", { claims_submitted_by: "mgr2" }, [])).toBe(false);
   });
 });
