@@ -18,6 +18,7 @@ export type Actor =
   | "office_admin"
   | "procurement"
   | "requester"
+  | "sales"
   | "nobody";
 
 export const ACTOR_LABELS: Record<Actor, string> = {
@@ -30,6 +31,7 @@ export const ACTOR_LABELS: Record<Actor, string> = {
   office_admin: "The office admin",
   procurement: "Procurement",
   requester: "The requester",
+  sales: "Sales",
   nobody: "Nobody",
 };
 
