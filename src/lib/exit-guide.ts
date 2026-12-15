@@ -61,7 +61,7 @@ export const EXIT_STEP_WHO: Record<ExitStepKey, string> = {
 };
 
 export const EXIT_STEP_TITLES: Record<ExitStepKey, string> = {
-  complete: "Exit completed",
+  complete: "Complete the exit",
   sales: "Sales clearance",
   inspect: "Floor inspection & claims",
   verify: "Manager verifies claims",
