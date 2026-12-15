@@ -1658,6 +1658,7 @@ export default function ContractDetailPage({
 
       <NextStepBar
         next={contractNextStep({
+          id: contract.id,
           status: contract.status,
           displayStatus: contractDisplayStatus(contract),
           customer: contract.lead?.company || [contract.lead?.first_name, contract.lead?.last_name].filter(Boolean).join(" ") || "The customer",

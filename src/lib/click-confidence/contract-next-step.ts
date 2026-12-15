@@ -33,6 +33,7 @@ export interface ActivationBlocker {
 }
 
 export interface ContractFacts {
+  id?: string;
   status: string;
   /** "withdrawn" for a contract ended before it ever started. */
   displayStatus: string;
@@ -125,10 +126,14 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
     const end = f.endDate ?? null;
     if (f.renewalDeclined) {
       const when = f.renewalDeclinedAt ? ` on ${shortDate(f.renewalDeclinedAt)}` : "";
+      const endPassed = !!end && daysUntil(end, now) < 0;
       const text = s === "expired"
         ? `Stopped: renewal declined${when}, and it ended${end ? ` on ${shortDate(end)}` : ""}. Any deposit is settled on the exit page.`
-        : `Running until ${end ? shortDate(end) : "its end date"}. Renewal declined${when}, so it ends then; the exit is handled on the exit page.`;
-      return line(text, s === "expired" ? "stopped" : "info", undefined, RENEWAL_LABELS, [true, true, false]);
+        : endPassed
+          ? `Renewal declined${when}, and its end date (${shortDate(end!)}) has passed. It closes when the exit is finished on the exit page.`
+          : `Running until ${end ? shortDate(end) : "its end date"}. Renewal declined${when}, so it ends then; the exit is handled on the exit page.`;
+      const exitLink: NextStepAction | undefined = f.exitOpen && f.id ? { label: "Open the exit", href: `/contracts/${f.id}/exit` } : undefined;
+      return line(text, s === "expired" ? "stopped" : "info", exitLink, RENEWAL_LABELS, [true, true, false]);
     }
     if (s === "expired" && f.exitOpen) {
       return line(`Stopped: it ended${end ? ` on ${shortDate(end)}` : ""} and the exit is open. Any deposit is settled on the exit page.`, "stopped", undefined, RENEWAL_LABELS, [true, true, false]);

@@ -116,6 +116,9 @@ describe("contractNextStep", () => {
     const n = contractNextStep({ ...base, status: "active", displayStatus: "active", endDate: "2027-01-16", renewalDeclined: true }, NOW);
     expect(n.info).toBe(true);
     expect(n.waitingOn).toMatch(/Renewal declined/);
+    const past = contractNextStep({ ...base, id: "c1", status: "active", displayStatus: "active", endDate: "2026-11-11", renewalDeclined: true, exitOpen: true }, NOW);
+    expect(past.waitingOn).toMatch(/has passed/);
+    expect(past.action?.href).toBe("/contracts/c1/exit");
   });
 
   it("renewal in progress and renewed link to the renewal contract", () => {
