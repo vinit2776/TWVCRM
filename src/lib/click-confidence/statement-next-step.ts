@@ -163,6 +163,7 @@ export function statementNextStep(f: StatementFacts, now: Date = new Date()): Ne
   });
 
   if (f.isVoided || f.status === "voided") return done("Nothing. This statement is voided.");
+  if (f.status === "discarded") return done("Nothing. This statement was discarded.");
   if (f.writtenOff) return done("Nothing. The balance was written off.");
   if (f.gstWaived) return done("Nothing. It was recategorized as a security deposit, so no GST invoice is needed.");
   if (f.handoffState === "complete") return done("Nothing. The invoice, payment and Tally entry are all done.");
@@ -242,6 +243,14 @@ export function statementNextStep(f: StatementFacts, now: Date = new Date()): Ne
   }
 
   // No handoff state yet: the statement hasn't gone out, or it's PI-first and unpaid.
+  if (f.paymentStatus === "paid") {
+    // Paid statements normally move to the Tally Inbox by themselves; one that
+    // hasn't is unusual, so say so instead of pointing at a button that may be
+    // switched off while CRM GST issuance is on standby.
+    return ourSide("accounts", "Accounts to issue the GST invoice. This paid statement has no Tally Inbox step yet, which is unusual.",
+      "Use Generate & Send GST Invoice below if it is switched on; otherwise ask an admin to check it.",
+      "The GST invoice reaches the customer and is entered in Tally.");
+  }
   if (!f.status || f.status === "draft") {
     return ourSide("billing", "Someone to review this draft and finalize it.",
       "Check the lines, then press Finalize below.",

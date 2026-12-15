@@ -70,11 +70,18 @@ describe("what's left", () => {
     expect(statementNextStep({ ...base, handoffState: "complete", paymentStatus: "paid" }, NOW).finished).toBe(true);
     expect(statementNextStep({ ...base, isVoided: true }, NOW).finished).toBe(true);
     expect(statementNextStep({ ...base, writtenOff: true }, NOW).finished).toBe(true);
+    expect(statementNextStep({ ...base, status: "discarded" }, NOW).finished).toBe(true);
   });
 
   it("a hold or a cancellation comes before the normal flow", () => {
     expect(statementNextStep({ ...base, isHeld: true, holdReason: "dispute" }, NOW).actor).toBe("approver");
     expect(statementNextStep({ ...base, handoffState: "gst_sent", cancellationRequested: true }, NOW).waitingOn).toMatch(/credit note/);
+  });
+
+  it("paid with no Tally step yet waits on Accounts for the GST invoice, not the proforma", () => {
+    const n = statementNextStep({ ...base, paymentStatus: "paid" }, NOW);
+    expect(n.actor).toBe("accounts");
+    expect(n.waitingOn).toMatch(/GST invoice/);
   });
 
   it("the balance accounts for part payments", () => {
