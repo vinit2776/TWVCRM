@@ -1,6 +1,9 @@
 "use client";
 
-import { cycleSpan, outsideCycleWarning } from "@/lib/procurement/service-report-period";
+import { Foldable } from "@/components/procurement/foldable";
+import { ButtonTip } from "@/components/procurement/button-tip";
+import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
+import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, receiptHref, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
@@ -49,9 +52,11 @@ import { PoTypeChip } from "@/components/procurement/po-type-chip";
 import { poSkipsDelivery } from "@/lib/procurement/recurring-bill-po";
 import { ConvertToServiceDialog, type ConvertBill } from "@/components/procurement/convert-to-service-dialog";
 import { CONVERTIBLE_STATUSES } from "@/lib/procurement/convert-to-service";
-import { createClient as createBrowserClient } from "@/lib/supabase/client";
+import { FileAttachment, FileDropzone, uploadFile } from "@/components/procurement/file-picker";
 import type { PurchaseOrder, AuditLog, PoServiceReport, AmcServiceEvent, AmcStatus } from "@/types";
 import { AmcEventDialog } from "@/components/procurement/amc-event-dialog";
+import { RaiseBreakdownDialog, VendorReportDialog } from "@/components/procurement/breakdown-dialogs";
+import { BreakdownRows } from "@/components/procurement/breakdown-list";
 import { countedVisitsByAsset } from "@/lib/procurement/amc-lines";
 import { AmcLifecycleStrip } from "@/components/procurement/amc-lifecycle-strip";
 import { computeAmcLifecycle } from "@/lib/amc-lifecycle";
@@ -60,8 +65,6 @@ import { QueryButton } from "@/components/queries/query-button";
 import { isPreApproved, PRE_APPROVED_LABEL } from "@/components/procurement/pre-approved-badge";
 import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
 
-const ACCEPTED_FILE_TYPES = ["application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"];
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
 type ActionType =
   | "mark_ordered"
@@ -213,16 +216,6 @@ const TIMELINE_DOT_COLORS: Record<TimelineItem["type"], string> = {
 };
 
 // ─── File validation helper ───────────────────────────────────────────────────
-function validateFile(file: File): string | null {
-  if (!ACCEPTED_FILE_TYPES.includes(file.type)) {
-    return "Only PDF, JPEG, PNG, or WebP files are accepted";
-  }
-  if (file.size > MAX_FILE_SIZE) {
-    return "File size must be under 10 MB";
-  }
-  return null;
-}
-
 // ─── PO PDF company helper ─────────────────────────────────────────────────────
 // po.companies is joined server-side by GET /api/procurement/orders/[id] and is NOT NULL
 // in the DB, but the type allows null — guard defensively rather than crash on a stale/bad fetch.
@@ -248,82 +241,6 @@ function getCompanyForPdf(po: PurchaseOrder): CompanyForPdf | null {
   };
 }
 
-// ─── File upload helper ───────────────────────────────────────────────────────
-async function uploadFile(file: File, bucket: string): Promise<string> {
-  const supabase = createBrowserClient();
-  const ext = file.name.split(".").pop() ?? "pdf";
-  const filePath = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-  const { error } = await supabase.storage.from(bucket).upload(filePath, file);
-  if (error) throw new Error(error.message);
-  const { data } = supabase.storage.from(bucket).getPublicUrl(filePath);
-  return data.publicUrl;
-}
-
-// ─── File attachment display ──────────────────────────────────────────────────
-function FileAttachment({
-  file,
-  onRemove,
-}: {
-  file: File;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2.5">
-      <FileText className="h-4 w-4 text-primary flex-shrink-0" />
-      <span className="text-sm flex-1 truncate">{file.name}</span>
-      <span className="text-xs text-muted-foreground">
-        {(file.size / 1024).toFixed(0)} KB
-      </span>
-      <button
-        type="button"
-        onClick={onRemove}
-        className="ml-1 text-muted-foreground hover:text-destructive"
-      >
-        <X className="h-4 w-4" />
-      </button>
-    </div>
-  );
-}
-
-function FileDropzone({
-  fileRef,
-  label,
-  required,
-  onChange,
-}: {
-  fileRef: React.RefObject<HTMLInputElement | null>;
-  label: string;
-  required?: boolean;
-  onChange: (file: File) => void;
-}) {
-  return (
-    <div
-      className="flex items-center justify-center rounded-md border-2 border-dashed border-muted-foreground/25 px-4 py-5 cursor-pointer hover:border-muted-foreground/50 transition-colors"
-      onClick={() => fileRef.current?.click()}
-    >
-      <div className="text-center">
-        <Paperclip className="h-5 w-5 text-muted-foreground mx-auto mb-1" />
-        <p className="text-sm text-muted-foreground">
-          {label}
-        </p>
-      </div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".pdf,.jpg,.jpeg,.png,.webp"
-        className="sr-only"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (!f) return;
-          const err = validateFile(f);
-          if (err) { toast.error(err); e.target.value = ""; return; }
-          onChange(f);
-        }}
-      />
-    </div>
-  );
-}
-
 // ─── Main page ────────────────────────────────────────────────────────────────
 export default function PurchaseOrderDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -338,6 +255,7 @@ export default function PurchaseOrderDetailPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLog[]>([]);
 
   const [actionDialog, setActionDialog] = useState<ActionType | null>(null);
+  const [fixReport, setFixReport] = useState<{ id: string; invoicePending: boolean } | null>(null);
 
   // Mark Ordered
   // (no extra state needed)
@@ -410,20 +328,14 @@ export default function PurchaseOrderDetailPage() {
   const editInvFileRef = useRef<HTMLInputElement>(null);
 
 
-  // Record Service Report
-  const [srCycleNumber, setSrCycleNumber] = useState("");
-  const [srServiceDate, setSrServiceDate] = useState("");
-  const [srFile, setSrFile] = useState<File | null>(null);
-  const [srNotes, setSrNotes] = useState("");
-  const [srUploading, setSrUploading] = useState(false);
-  const srFileRef = useRef<HTMLInputElement>(null);
-
   // AMC Events
   const [amcEvents, setAmcEvents] = useState<AmcServiceEvent[]>([]);
   const [amcEventsLoaded, setAmcEventsLoaded] = useState(false);
   const [amcEventsLoading, setAmcEventsLoading] = useState(false);
   const [voidEvent, setVoidEvent] = useState<AmcServiceEvent | null>(null);
   const [showAmcEventDialog, setShowAmcEventDialog] = useState(false);
+  const [showRaiseBreakdown, setShowRaiseBreakdown] = useState(false);
+  const [attendedBreakdown, setAttendedBreakdown] = useState<{ id: string; issue_description: string; event_date: string } | null>(null);
   // AMC contact edit mode
   const [amcEditMode, setAmcEditMode] = useState(false);
   // Termination reason — captured in the confirm dialog before calling the API
@@ -447,6 +359,12 @@ export default function PurchaseOrderDetailPage() {
       setPo(json.data);
       setAuditEvents(json.audit_events ?? []);
     } else {
+      const err = await res.json().catch(() => ({}));
+      if (err.code === "amc_amounts_restricted") {
+        toast.info(err.error);
+        router.replace("/procurement/amc");
+        return;
+      }
       toast.error("Failed to load purchase order");
       router.push("/procurement/orders");
     }
@@ -470,6 +388,8 @@ export default function PurchaseOrderDetailPage() {
       setAmcEventsLoading(false);
     }
   }, [id, amcEventsLoaded]);
+
+  useEffect(() => { if (po?.po_type === "service") fetchAmcEvents(); }, [po, fetchAmcEvents]);
 
   const saveAmcDetails = async () => {
     setAmcSaving(true);
@@ -692,55 +612,6 @@ export default function PurchaseOrderDetailPage() {
       await fetchPo();
     } finally {
       setEditDcSaving(false);
-    }
-  };
-
-  // ── Record Service Report ──────────────────────────────────────────────────
-  const submitServiceReport = async () => {
-    const cycleNum = parseInt(srCycleNumber);
-    if (!srCycleNumber || isNaN(cycleNum) || cycleNum < 1) {
-      toast.error("Cycle number is required"); return;
-    }
-    if (!srServiceDate) { toast.error("Enter the date the service visit happened"); return; }
-    if (!srFile) { toast.error("Please upload the service report file"); return; }
-
-    setSrUploading(true);
-    try {
-      let fileUrl: string;
-      try {
-        fileUrl = await uploadFile(srFile, "service-reports");
-      } catch (err) {
-        toast.error(`File upload failed: ${err instanceof Error ? err.message : "Unknown error"}`);
-        return;
-      }
-
-      const res = await fetch("/api/procurement/service-reports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          po_id: po?.id,
-          cycle_number: cycleNum,
-          service_date: srServiceDate,
-          report_file_url: fileUrl,
-          notes: srNotes.trim() || null,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        toast.error(typeof json.error === "string" ? json.error : "Failed to record service report");
-        return;
-      }
-
-      toast.success(`Service report for Cycle ${cycleNum} recorded`);
-      setActionDialog(null);
-      setSrCycleNumber("");
-      setSrServiceDate("");
-      setSrFile(null);
-      setSrNotes("");
-      if (srFileRef.current) srFileRef.current.value = "";
-      await fetchPo();
-    } finally {
-      setSrUploading(false);
     }
   };
 
@@ -1013,6 +884,65 @@ export default function PurchaseOrderDetailPage() {
   })();
   const perAssetUsed = countedVisitsByAsset(amcEvents, poAssets.map((a) => a.id));
 
+  // Service billing: next step + one row per cycle.
+  const cyclesCard = po.po_type === "service" && (
+        <ServiceCyclesCard
+          accentBar={accent.bar}
+          status={po.status}
+          terminated={!!po.amc_terminated_at}
+          billingCycle={po.billing_cycle ?? null}
+          cycleCount={po.cycle_count ?? null}
+          openingCycles={po.opening_cycles ?? 0}
+          unitCostPerCycle={po.unit_cost_per_cycle ?? null}
+          reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
+          bills={(po.vendor_bills ?? []) as CycleBill[]}
+          onRecordReport={() => {
+            setFixReport(null);
+            setActionDialog("record_service_report");
+          }}
+          onUploadInvoice={() => {
+            // The banner only offers this when a report is waiting for its invoice,
+            // so preselect the oldest one instead of making the user pick it.
+            const invoiced = new Set((po.vendor_bills ?? []).map((bl) => bl.service_report_id).filter(Boolean));
+            const open = [...((po.po_service_reports as PoServiceReport[] | undefined) ?? [])]
+              .sort((x, y) => x.cycle_number - y.cycle_number)
+              .find((sr) => !invoiced.has(sr.id));
+            setInvServiceReportId(open?.id ?? "");
+            setInvDate(today);
+            setInvAmount(String(po.unit_cost_per_cycle || ""));
+            setActionDialog("add_invoice");
+          }}
+          onEditInvoice={openEditInvoice}
+          canTie={user?.role === "admin"}
+          onFixReport={canRecordServiceReport(user?.role) ? (id, invoicePending) => { setFixReport({ id, invoicePending }); setActionDialog("record_service_report"); } : undefined}
+          onChanged={fetchPo}
+        />
+  );
+  // On an AMC the next step is what people come for, so it leads and the reference blocks fold away.
+  const billingFirst = isAmcPo && po.po_type === "service";
+  const reloadAmcEvents = () => { setAmcEventsLoaded(false); fetchAmcEvents(); fetchPo(); };
+  const breakdownsCard = isAmcPo && (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Wrench className="h-4 w-4 text-muted-foreground" /> Breakdowns and repairs
+        </CardTitle>
+        <p className="text-xs text-muted-foreground">
+          Something stopped working between scheduled visits. Most are covered by the AMC and need nothing more than a log. A breakdown never releases a service payment.
+        </p>
+      </CardHeader>
+      <CardContent>
+        {!amcEventsLoaded ? (
+          <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>
+        ) : amcEvents.some((e) => e.event_type === "breakdown" && !e.voided_at) ? (
+          <BreakdownRows poId={po.id} rows={amcEvents.filter((e) => e.event_type === "breakdown")} role={currentUserRole} onChanged={reloadAmcEvents} />
+        ) : (
+          <p className="text-sm text-muted-foreground">No breakdowns logged.</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <PageBreadcrumb
@@ -1120,14 +1050,28 @@ export default function PurchaseOrderDetailPage() {
             </Button>
           )}
           {isAmcPo && po.status === "ordered" && !po.amc_terminated_at && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setShowAmcEventDialog(true)}
-              disabled={actionLoading}
-            >
-              <Wrench className="h-4 w-4 mr-1" /> Log Breakdown Visit
-            </Button>
+            <>
+              <ButtonTip action="breakdown">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowRaiseBreakdown(true)}
+                  disabled={actionLoading}
+                >
+                  <Wrench className="h-4 w-4 mr-1" /> Report a breakdown
+                </Button>
+              </ButtonTip>
+              <ButtonTip action="visit">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowAmcEventDialog(true)}
+                  disabled={actionLoading}
+                >
+                  Log scheduled visit
+                </Button>
+              </ButtonTip>
+            </>
           )}
           {po.po_type !== "service" && !["cancelled", "partially_cancelled", "invoice_received"].includes(po.status) && (
             <Button
@@ -1225,6 +1169,10 @@ export default function PurchaseOrderDetailPage() {
         );
       })()}
 
+      {billingFirst && cyclesCard}
+      {billingFirst && breakdownsCard}
+
+      <Foldable fold={billingFirst} title="Order and amounts">
       {/* Details grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <Card>
@@ -1350,7 +1298,9 @@ export default function PurchaseOrderDetailPage() {
           </CardContent>
         </Card>
       </div>
+      </Foldable>
 
+      <Foldable fold={billingFirst} title="Service contract">
       {/* Service Contract Info */}
       {po.po_type === "service" && (
         <Card className="relative overflow-hidden">
@@ -1403,7 +1353,9 @@ export default function PurchaseOrderDetailPage() {
           </CardContent>
         </Card>
       )}
+      </Foldable>
 
+      <Foldable fold={billingFirst} title="AMC contract, visits and contacts">
       {/* ── AMC Contract Panel ─────────────────────────────────────────── */}
       {isAmcPo && (() => {
         // Lazy-load events when this section first renders
@@ -1717,7 +1669,7 @@ export default function PurchaseOrderDetailPage() {
                   <div className="rounded-lg border border-dashed p-4 text-center">
                     <p className="text-sm text-muted-foreground">No service events logged yet.</p>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Click &ldquo;Log Breakdown Visit&rdquo; at the top when a service visit happens.
+                      Use &ldquo;Report a breakdown&rdquo; or &ldquo;Log scheduled visit&rdquo; at the top.
                     </p>
                   </div>
                 ) : (
@@ -1800,6 +1752,7 @@ export default function PurchaseOrderDetailPage() {
           </Card>
         );
       })()}
+      </Foldable>
 
       {voidEvent && (
         <RollbackDialog
@@ -1948,40 +1901,7 @@ export default function PurchaseOrderDetailPage() {
         </Card>
       )}
 
-      {/* Service billing: next step + one row per cycle */}
-      {po.po_type === "service" && (
-        <ServiceCyclesCard
-          accentBar={accent.bar}
-          status={po.status}
-          terminated={!!po.amc_terminated_at}
-          billingCycle={po.billing_cycle ?? null}
-          cycleCount={po.cycle_count ?? null}
-          openingCycles={po.opening_cycles ?? 0}
-          unitCostPerCycle={po.unit_cost_per_cycle ?? null}
-          reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
-          bills={(po.vendor_bills ?? []) as CycleBill[]}
-          onRecordReport={() => {
-            setSrCycleNumber(String((po.opening_cycles ?? 0) + (po.po_service_reports?.length ?? 0) + 1));
-            setSrServiceDate("");
-            setActionDialog("record_service_report");
-          }}
-          onUploadInvoice={() => {
-            // The banner only offers this when a report is waiting for its invoice,
-            // so preselect the oldest one instead of making the user pick it.
-            const invoiced = new Set((po.vendor_bills ?? []).map((bl) => bl.service_report_id).filter(Boolean));
-            const open = [...((po.po_service_reports as PoServiceReport[] | undefined) ?? [])]
-              .sort((x, y) => x.cycle_number - y.cycle_number)
-              .find((sr) => !invoiced.has(sr.id));
-            setInvServiceReportId(open?.id ?? "");
-            setInvDate(today);
-            setInvAmount(String(po.unit_cost_per_cycle || ""));
-            setActionDialog("add_invoice");
-          }}
-          onEditInvoice={openEditInvoice}
-          canTie={user?.role === "admin"}
-          onChanged={fetchPo}
-        />
-      )}
+      {!billingFirst && cyclesCard}
 
       {/* Line Items */}
       <Card>
@@ -2142,140 +2062,16 @@ export default function PurchaseOrderDetailPage() {
       </Card>
 
       {/* ── Record Service Report dialog ─────────────────────────────────── */}
-      <Dialog
+      <ServiceReportDialog
         open={actionDialog === "record_service_report"}
-        onOpenChange={() => {
-          setActionDialog(null);
-          setSrFile(null);
-          setSrCycleNumber("");
-          setSrServiceDate("");
-          setSrNotes("");
-          if (srFileRef.current) srFileRef.current.value = "";
-        }}
-      >
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Record Service Report — {po?.po_number}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label>Cycle # <span className="text-red-500">*</span></Label>
-                <Input
-                  type="number"
-                  min="1"
-                  placeholder="e.g. 1"
-                  value={srCycleNumber}
-                  onChange={(e) => setSrCycleNumber(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5 col-span-2">
-                <Label>Service date <span className="text-red-500">*</span></Label>
-                <Input
-                  type="date"
-                  max={new Date().toISOString().slice(0, 10)}
-                  value={srServiceDate}
-                  onChange={(e) => setSrServiceDate(e.target.value)}
-                />
-              </div>
-            </div>
-            {po && (() => {
-              const opening = po.opening_cycles ?? 0;
-              const reports = [...((po.po_service_reports as PoServiceReport[] | undefined) ?? [])].sort((x, y) => x.cycle_number - y.cycle_number);
-              const total = (po.cycle_count ?? 0) + opening;
-              const done = opening + reports.length;
-              const unit = po.billing_cycle ? CYCLE_UNIT_LABEL[po.billing_cycle] : "cycle";
-              const billFor = (id: string) => (po.vendor_bills ?? []).find((b) => b.service_report_id === id);
-              return (
-                <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm space-y-2">
-                  <p>
-                    <span className="font-medium">{done} of {total} {unit}s serviced</span>
-                    <span className="text-muted-foreground"> · {Math.max(0, total - done)} to go</span>
-                  </p>
-                  <details>
-                    <summary className="cursor-pointer text-xs text-muted-foreground">Previous {unit}s ({done})</summary>
-                    <ul className="mt-2 space-y-1.5 text-xs">
-                      {done === 0 && <li className="text-muted-foreground">None yet. This is the first.</li>}
-                      {opening > 0 && (
-                        <li className="text-muted-foreground">
-                          {opening === 1 ? `${unit} 1` : `${unit}s 1 to ${opening}`}: serviced, invoiced and paid before this contract was entered here.
-                        </li>
-                      )}
-                      {reports.map((r) => {
-                        const bill = billFor(r.id);
-                        return (
-                          <li key={r.id} className="flex flex-wrap justify-between gap-x-3">
-                            <span>
-                              <span className="font-medium">{unit} {r.cycle_number}</span>: serviced {formatDate(r.service_date ?? r.period_to)}
-                            </span>
-                            <span className="text-muted-foreground">
-                              {bill ? `Invoiced ${bill.bill_number} · ${bill.payment_status === "paid" ? "paid" : "not paid yet"}` : "Not invoiced yet"}
-                            </span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </details>
-                </div>
-              );
-            })()}
-            {(() => {
-              const span = po ? cycleSpan(po, parseInt(srCycleNumber) || 0) : null;
-              const warn = srServiceDate ? outsideCycleWarning(srServiceDate, span) : null;
-              return (
-                <div className="space-y-1 -mt-2 text-xs">
-                  {span && <p className="text-muted-foreground">Cycle {srCycleNumber} runs {formatDate(span.from)} – {formatDate(span.to)}. The visit date is the day the technician came.</p>}
-                  {warn && <p className="text-amber-800">{warn}</p>}
-                </div>
-              );
-            })()}
-            <div className="space-y-1.5">
-              <Label>Service Report File <span className="text-red-500">*</span></Label>
-              {srFile ? (
-                <FileAttachment file={srFile} onRemove={() => { setSrFile(null); if (srFileRef.current) srFileRef.current.value = ""; }} />
-              ) : (
-                <FileDropzone
-                  fileRef={srFileRef}
-                  label="Click to upload service report (PDF, JPG, PNG — max 10 MB)"
-                  required
-                  onChange={setSrFile}
-                />
-              )}
-            </div>
-            <div className="space-y-1.5">
-              <Label>Notes</Label>
-              <Textarea
-                placeholder="Optional notes about this service cycle..."
-                value={srNotes}
-                onChange={(e) => setSrNotes(e.target.value)}
-                rows={2}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setActionDialog(null);
-                setSrFile(null);
-                setSrCycleNumber("");
-                setSrServiceDate("");
-                setSrNotes("");
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              className="bg-teal-600 hover:bg-teal-700"
-              disabled={srUploading}
-              onClick={submitServiceReport}
-            >
-              {srUploading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
-              Record Report
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onOpenChange={(o) => { if (!o) { setActionDialog(null); setFixReport(null); } }}
+        po={po}
+        editReportId={fixReport?.id ?? null}
+        invoicePending={fixReport?.invoicePending}
+        reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
+        bills={po.vendor_bills ?? []}
+        onSaved={fetchPo}
+      />
 
       {/* ── Mark as Ordered dialog ───────────────────────────────────────── */}
       <Dialog open={actionDialog === "mark_ordered"} onOpenChange={() => setActionDialog(null)}>
@@ -3279,6 +3075,28 @@ export default function PurchaseOrderDetailPage() {
           bills={((po.vendor_bills ?? []) as unknown as ConvertBill[])}
           onDone={fetchPo}
         />
+      )}
+
+      {isAmcPo && (
+        <>
+          <RaiseBreakdownDialog
+            open={showRaiseBreakdown}
+            onOpenChange={setShowRaiseBreakdown}
+            poId={po.id}
+            poNumber={po.po_number}
+            assets={poAssets}
+            defaultAssetId={poAssets.length > 1 ? null : po.linked_asset_id ?? null}
+            onSaved={reloadAmcEvents}
+            onAttended={setAttendedBreakdown}
+          />
+          <VendorReportDialog
+            open={!!attendedBreakdown}
+            onOpenChange={(o) => { if (!o) setAttendedBreakdown(null); }}
+            poId={po.id}
+            event={attendedBreakdown}
+            onSaved={reloadAmcEvents}
+          />
+        </>
       )}
 
       {/* AMC Service Event Dialog */}

@@ -12,7 +12,7 @@
  */
 
 import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Upload, Loader2, AlertCircle, Sparkles, Eye } from "lucide-react";
 import { formatCurrency, formatDate, preventEnterSubmit } from "@/lib/utils";
@@ -102,6 +102,12 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const [sendStep, setSendStep] = useState(false);
   const [confirmNumber, setConfirmNumber] = useState("");
   const [confirmTick, setConfirmTick] = useState(false);
+  // People took the retype box for part of the text and typed the number only
+  // in the first step, so the cursor goes straight into it when step 2 opens.
+  const confirmInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (confirmStep) confirmInputRef.current?.focus();
+  }, [confirmStep]);
   // What the customer will be emailed on replace — same builder as the resend route.
   const customerRecipients = Array.from(new Set(
     [lead?.email, ...(lead?.billing_emails ?? [])].filter((e): e is string => !!e),
@@ -151,7 +157,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const confirmOk = confirmTick && numberMatches;
   // Why "Confirm and replace" is still disabled, shown next to it so it never fails silently.
   const confirmHints = [
-    ...(!numberMatches ? [`Type the invoice number ${invoiceNumber.trim() || "you are uploading"} in the box above.`] : []),
+    ...(!numberMatches ? [`Type the invoice number ${invoiceNumber.trim() || "you are uploading"} again in the red box above (typing it in step 1 is not enough).`] : []),
     ...(!confirmTick ? ["Tick the acknowledgement box."] : []),
   ];
   const [pdfFile, setPdfFile] = useState<File | null>(null);
@@ -975,12 +981,18 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
           <div className="font-semibold text-red-900">The customer will be notified with the new attachment</div>
           <CustomerEmailPreview preview={resendPreview} heading="Email the customer will receive" />
           <label className="block">
-            <span className="block mb-1">Type the invoice number you are uploading, <span className="font-mono font-semibold">{invoiceNumber.trim()}</span>, to confirm</span>
+            <span className="block mb-1 font-semibold">
+              Type the invoice number <span className="font-mono">{invoiceNumber.trim()}</span> again in this box to confirm
+            </span>
             <input
+              ref={confirmInputRef}
               type="text"
               value={confirmNumber}
               onChange={(e) => setConfirmNumber(e.target.value)}
-              className="w-full rounded border px-2 py-1.5 text-sm font-mono text-foreground"
+              placeholder={`Type ${invoiceNumber.trim() || "the invoice number"} here`}
+              className={`w-full rounded-md border-2 bg-white px-3 py-2 text-sm font-mono text-foreground shadow-sm placeholder:text-red-300 focus:outline-none focus:ring-2 ${
+                numberMatches ? "border-green-600 focus:ring-green-200" : "border-red-500 focus:ring-red-200"
+              }`}
               autoComplete="off"
               autoCapitalize="characters"
               autoCorrect="off"

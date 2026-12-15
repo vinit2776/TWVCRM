@@ -934,6 +934,7 @@ export interface DepositAdjustment {
   // Joined display fields (populated by API routes, not stored)
   requested_by_name?: string;
   approved_by_name?: string;
+  invoice_label?: string | null;
   rejected_by_name?: string;
   reversed_by_name?: string;
 }
@@ -944,7 +945,9 @@ export type DepositUnavailableReason =
   | "no_proposal"
   | "deposit_pending"
   | "no_deposit"
-  | "fully_committed";
+  | "fully_committed"
+  // The invoice's customer has no contract at all (billing-statement route only).
+  | "no_contract";
 
 export interface DepositBalance {
   // Chain root of the CALLING contract — informational/back-compat only
@@ -2837,6 +2840,12 @@ export interface AmcServiceEvent {
   resolution_notes?: string | null;
   next_scheduled_date?: string | null;
   report_file_url?: string | null;
+  /** Breakdowns only: null until the vendor's report is in. */
+  cover_status?: "covered" | "unsure" | "not_covered" | null;
+  parts_replaced?: boolean;
+  not_covered_reason?: string | null;
+  attended_on?: string | null;
+  asset?: { id: string; name: string; asset_code: string } | null;
   logged_by?: string | null;
   created_at: string;
   logger?: { id: string; full_name?: string } | null;
@@ -2927,6 +2936,8 @@ export interface VendorBill {
   withdrawn_reason?: string | null;
   bill_number: string;
   company_id: string;
+  /** A breakdown the AMC does not cover that this repair bill pays. */
+  amc_event_id?: string | null;
   po_id?: string;
   variance_amount?: number | null;
   variance_percent?: number | null;

@@ -29,6 +29,7 @@ import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-clie
 import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
 import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
+import { WhatHappens } from "@/components/procurement/what-happens";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
   if (!po.purchase_order_items || !po.po_delivery_receipts) return null;
@@ -55,6 +56,10 @@ function NewVendorBillForm() {
   const replacesId = searchParams.get("replaces");
   // An approved task spend with no PO that this bill pays.
   const spendId = searchParams.get("spend");
+  // A breakdown the AMC does not cover: this bill is the vendor's separate repair bill for it.
+  const repairId = searchParams.get("repair");
+  const repairPoId = searchParams.get("amc_po");
+  const [repairInfo, setRepairInfo] = useState<{ po_number: string; issue_description: string } | null>(null);
   const [spendInfo, setSpendInfo] = useState<{ pr_number: string; issue_number: string | null } | null>(null);
 
   const today = new Date().toISOString().split("T")[0];
@@ -193,6 +198,21 @@ function NewVendorBillForm() {
   }, [poId]);
 
   useEffect(() => {
+    if (!repairId || !repairPoId || poId) return;
+    fetch(`/api/procurement/amc/${repairPoId}/events/${repairId}/repair`)
+      .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
+      .then(({ ok, json }) => {
+        if (!ok) { toast.error(typeof json.error === "string" ? json.error : "This breakdown can't take a repair bill"); return; }
+        const d = json.data;
+        setRepairInfo({ po_number: d.po_number, issue_description: d.issue_description });
+        setVendorId(d.vendor_id);
+        setCompanyId(d.company_id);
+        setNotes((n) => n || `Repair bill for AMC breakdown on ${d.po_number}: ${d.issue_description}`);
+      })
+      .catch(() => {});
+  }, [repairId, repairPoId, poId]);
+
+  useEffect(() => {
     if (!spendId || poId) return;
     fetch(`/api/procurement/requests/${spendId}`)
       .then((r) => r.json())
@@ -221,7 +241,7 @@ function NewVendorBillForm() {
 
   useEffect(() => {
     setAmcBannerDismissed(false);
-    if (poId || !vendorId) { setVendorAmcPos([]); return; }
+    if (poId || !vendorId || repairId) { setVendorAmcPos([]); return; }
     let cancelled = false;
     fetch(`/api/procurement/orders?vendor_id=${vendorId}&limit=25`)
       .then((r) => r.json())
@@ -236,7 +256,7 @@ function NewVendorBillForm() {
       })
       .catch(() => { if (!cancelled) setVendorAmcPos([]); });
     return () => { cancelled = true; };
-  }, [vendorId, poId]);
+  }, [vendorId, poId, repairId]);
 
 
   // ── Duplicate-invoice detector — debounced check ─────────────────────────
@@ -545,6 +565,7 @@ function NewVendorBillForm() {
       const payload = {
         po_id: poId ?? null,
         task_spend_pr_id: spendInfo ? spendId : null,
+        amc_event_id: repairInfo ? repairId : null,
         company_id: companyId || null,
         vendor_id: vendorId,
         invoice_number: invoiceNumber.trim() || null,
@@ -729,6 +750,13 @@ function NewVendorBillForm() {
           {showAccount && (
             <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
           )}
+
+          {repairInfo && (
+            <p className="text-sm rounded-md border border-purple-300 bg-purple-50 px-3 py-2">
+              This is the vendor&apos;s <strong>repair bill</strong> for a breakdown on <strong>{repairInfo.po_number}</strong> that the AMC does not cover: {repairInfo.issue_description}. It is separate from the contract&apos;s service invoices.
+            </p>
+          )}
+          {repairInfo && <WhatHappens action="repairBill" />}
 
           {spendInfo && (
             <p className="text-sm rounded-md border border-teal-300 bg-teal-50 px-3 py-2">

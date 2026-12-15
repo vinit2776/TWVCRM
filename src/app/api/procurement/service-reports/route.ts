@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { cycleSpan, serviceDateProblem } from "@/lib/procurement/service-report-period";
+import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 
 const createSchema = z.object({
   po_id: z.string().uuid(),
@@ -39,6 +40,9 @@ export async function POST(request: NextRequest) {
 
   const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
+  if (!canRecordServiceReport(dbUser.role)) {
+    return NextResponse.json({ error: "Your role can't record service reports" }, { status: 403 });
+  }
 
   const body = await request.json();
   const parsed = createSchema.safeParse(body);
@@ -49,7 +53,7 @@ export async function POST(request: NextRequest) {
   // Validate PO exists and is a service PO
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle")
+    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle, amc_terminated_at")
     .eq("id", parsed.data.po_id)
     .single();
 
@@ -59,6 +63,10 @@ export async function POST(request: NextRequest) {
   }
   if (["cancelled"].includes(po.status)) {
     return NextResponse.json({ error: "Cannot add a service report to a cancelled order" }, { status: 422 });
+  }
+
+  if (po.amc_terminated_at) {
+    return NextResponse.json({ error: "This AMC has been terminated, so service reports can't be added to it" }, { status: 422 });
   }
 
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());

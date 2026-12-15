@@ -13,6 +13,8 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { CYCLE_UNIT_LABEL, partitionBillsByCycle, serviceNextStep } from "@/lib/procurement/amc-billing";
 import type { ServicePoBillingCycle } from "@/lib/constants";
 import type { PoServiceReport } from "@/types";
+import { ButtonTip } from "@/components/procurement/button-tip";
+import { reportEditState } from "@/lib/procurement/service-report-edit";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 export interface CycleBill {
@@ -43,6 +45,8 @@ interface Props {
   onEditInvoice: (billId: string) => void;
   /** Admins can tie a loose invoice to a cycle. */
   canTie?: boolean;
+  /** Who may fix a saved report; leave out to hide the button. */
+  onFixReport?: (reportId: string, invoicePending: boolean) => void;
   /** Called after a successful tie so the page can reload. */
   onChanged?: () => void;
 }
@@ -99,7 +103,7 @@ function lifecycleStep(next: ReturnType<typeof serviceNextStep>, bills: CycleBil
  */
 export function ServiceCyclesCard({
   accentBar, status, terminated, billingCycle, cycleCount, openingCycles = 0, unitCostPerCycle,
-  reports, bills: allBills, onRecordReport, onUploadInvoice, onEditInvoice, canTie, onChanged,
+  reports, bills: allBills, onRecordReport, onUploadInvoice, onEditInvoice, canTie, onFixReport, onChanged,
 }: Props) {
   // A withdrawn invoice is out of play, so its cycle reads as un-invoiced again.
   const bills = allBills.filter((b) => b.approval_status !== "withdrawn");
@@ -182,9 +186,11 @@ export function ServiceCyclesCard({
           title: `Next step: record the service report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
           body: "Upload the vendor's service report first. The invoice for this cycle unlocks after it.",
           action: (
-            <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
-              <ClipboardList className="h-4 w-4 mr-1" /> Record service report
-            </Button>
+            <ButtonTip action="report">
+              <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
+                <ClipboardList className="h-4 w-4 mr-1" /> Record service report
+              </Button>
+            </ButtonTip>
           ),
         };
       case "upload_invoice":
@@ -306,6 +312,14 @@ export function ServiceCyclesCard({
                         <span className="inline-flex items-center gap-1 text-xs text-green-700">
                           <CheckCircle2 className="h-3.5 w-3.5" /> Recorded
                         </span>
+                      )}
+                      {onFixReport && reportEditState(bill) !== "locked" && (
+                        <ButtonTip action="fixReport">
+                          <button type="button" className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline"
+                            onClick={() => onFixReport(sr.id, reportEditState(bill) === "invoice_pending")}>
+                            <Pencil className="h-3 w-3" /> Fix this report
+                          </button>
+                        </ButtonTip>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
