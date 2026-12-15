@@ -36,6 +36,10 @@ two. The CRM's only reference to this app is an outbound link in the sidebar.
   Advice for the manager only; off unless the `CERTIFICATE_CHECK` setting is on,
   and it needs `ANTHROPIC_API_KEY`. Turning it on sends the certificate image to
   Anthropic's API.
+- **[file-viewer.js](file-viewer.js)** — opens certificates, trip photos and
+  employee documents on top of the page, with a close button. PDFs are drawn by
+  PDF.js, served from `public/pdfjs-<version>/` (legacy build of `pdfjs-dist`,
+  `.mjs` renamed to `.js`). To upgrade, add the new folder and change `PDFJS_PATH`.
 - **[api/index.js](api/index.js)** — Vercel entry point. `vercel.json` rewrites
   every path here, so the router in `server.js` runs unchanged.
 - **[relay/](relay/)** — office-LAN proxy for the biometric device. See below.
