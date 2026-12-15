@@ -37,7 +37,7 @@ export interface PrioritisedGroup {
 
 /**
  * Desk layout: a short list on the left (grouped by priority) and the full
- * request on the right, like an email inbox. ↑/↓ or j/k move through the list.
+ * request on the right, like an email inbox. j/k move through the list.
  * Vendor bills can be ticked and approved together into one pay batch.
  */
 export function ApprovalInbox({
@@ -62,8 +62,10 @@ export function ApprovalInbox({
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      const down = e.key === "ArrowDown" || e.key === "j";
-      const up = e.key === "ArrowUp" || e.key === "k";
+      // j/k only: the arrow keys keep scrolling the page.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const down = e.key === "j";
+      const up = e.key === "k";
       if (!down && !up) return;
       e.preventDefault();
       const idx = selected ? visible.findIndex((i) => i.id === selected.id) : -1;
@@ -229,7 +231,7 @@ function ApprovalDetail({ item, priority }: { item: WaitingItem; priority: Appro
       <div className="mt-auto border-t pt-4">
         <DecisionBar item={item} />
       </div>
-      <p className="text-[11px] text-muted-foreground">↑ ↓ to move through the list</p>
+      <p className="text-[11px] text-muted-foreground">Press j / k to move down / up the list</p>
     </div>
   );
 }

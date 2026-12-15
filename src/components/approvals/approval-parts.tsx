@@ -92,11 +92,11 @@ export function Facts({ item, columns = 4 }: { item: WaitingItem; columns?: 2 | 
     ...(item.facts ?? []),
   ];
   return (
-    <dl className={`grid gap-x-4 gap-y-2 rounded-lg bg-slate-50 px-3 py-2.5 ${columns === 4 ? "grid-cols-2 lg:grid-cols-4" : "grid-cols-2"}`}>
+    <dl className={`grid gap-x-4 gap-y-2 rounded-lg bg-slate-50 px-3 py-2.5 ${columns === 4 ? "grid-cols-2 xl:grid-cols-3" : "grid-cols-2"}`}>
       {facts.map((f) => (
         <div key={f.label} className="min-w-0">
           <dt className="text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">{f.label}</dt>
-          <dd className="truncate text-[13px] font-medium" title={f.value}>{f.value}</dd>
+          <dd className="break-words text-[13px] font-medium leading-snug">{f.value}</dd>
         </div>
       ))}
     </dl>
