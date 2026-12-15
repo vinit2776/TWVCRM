@@ -505,7 +505,9 @@ function warnAboutUnsetSettings() {
   if (_warnedAboutSettings) return;
   _warnedAboutSettings = true;
   if (!process.env.PUNCH_API_KEY && CONFIG.PUNCH_API_KEY === EPHEMERAL_PUNCH_API_KEY) {
-    console.warn(`PUNCH_API_KEY is not configured. Generated a temporary key for this process only:\n  ${CONFIG.PUNCH_API_KEY}\nIt changes on every restart, so no device can authenticate. Set it at /admin/settings.`);
+    // The temporary key itself is never printed: logs are kept and read by more people
+    // than should hold a key, and nobody needs this one, which dies with the process.
+    console.warn('PUNCH_API_KEY is not configured, so a temporary key is in use. It changes on every restart, so no device can authenticate. Set it at /admin/settings.');
   }
   if (!CONFIG.ZK_DEVICE_SN) {
     console.warn('ZK_DEVICE_SN is not configured: the /iclock ADMS endpoints are disabled and reject every push. Set the device serial at /admin/settings once the K40 Pro is installed.');
