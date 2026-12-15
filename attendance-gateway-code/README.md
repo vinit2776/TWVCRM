@@ -295,6 +295,16 @@ a new setting fails that test until it is classified.
 - `POST` bodies are capped at 64KB (`MAX_BODY_BYTES`), returning 413.
 - Login is rate-limited on username **and** IP together, so nobody can lock a
   real user out from an arbitrary network.
+- Passwords are self-service (`password-recovery.js`). `employees.email` is the
+  address on file; `employees.recovery_email` is the one its owner confirmed with a
+  6-digit code while signed in, and **the only one a reset link is sent to**. A
+  manager can set the first, never the second. Links work once, for 30 minutes; the
+  database holds only their hash, and `loggableUrl()` keeps the token out of the
+  request log. "Forgot password" answers the same way, and no faster, for an ID that
+  doesn't exist. Limits: 3 links an hour per account and network, 10 per account.
+- New accounts and manager resets get a random temporary password, shown once, that
+  expires after 7 days. They used to get a shared default; accounts still on it are
+  tagged on Employee Registration until someone resets them.
 - `GET /api/employees` and `GET /api/attendance` need either the `X-API-Key` punch
   key or a logged-in session. An employee session sees only its own record and its
   own attendance; admins and managers see everyone. Neither route ever returns

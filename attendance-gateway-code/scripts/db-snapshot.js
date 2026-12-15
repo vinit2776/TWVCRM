@@ -31,7 +31,7 @@ const ROW_SEP = '\x1e';
 // `sessions` are cleared at cutover (they were issued by the old LAN app and are
 // worthless against the new host); `login_attempts` is a rate-limiting scratch
 // table, not a record anyone needs to keep.
-const VOLATILE_TABLES = new Set(['sessions', 'login_attempts']);
+const VOLATILE_TABLES = new Set(['sessions', 'login_attempts', 'password_resets', 'email_codes']);
 
 function normalise(value) {
   if (value === null || value === undefined) return '\\0'; // distinct from the string "null"

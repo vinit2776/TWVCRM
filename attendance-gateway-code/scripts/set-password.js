@@ -61,6 +61,19 @@ async function main() {
     sql: 'UPDATE users SET password_hash = ?, must_change_password = 1 WHERE username = ?',
     args: [hashPassword(password), username],
   });
+  // Cleared separately because these columns and this table only exist once the app has
+  // started on this database: a leftover expiry would refuse the password just set, and
+  // an unused reset link would undo it.
+  for (const sql of [
+    'UPDATE users SET temp_password_expires_at = NULL, default_password = NULL WHERE username = ?',
+    "UPDATE password_resets SET used_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE used_at IS NULL AND user_id = (SELECT id FROM users WHERE username = ?)",
+  ]) {
+    try {
+      await client.execute({ sql, args: [username] });
+    } catch (err) {
+      if (!/no such (column|table)/i.test(err.message)) throw err;
+    }
+  }
   // Any session issued against the old password is revoked, so a rotation actually
   // ends access rather than leaving an already-signed-in attacker in place.
   const killed = await client.execute({

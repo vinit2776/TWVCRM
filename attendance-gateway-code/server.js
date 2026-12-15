@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
+const { promisify } = require('util');
 const { createClient } = require('@libsql/client');
 const {
   createAttendanceLogic,
@@ -42,6 +43,7 @@ const {
 const {
   formatEmployeeId, parseEmployeeNumber, nextEmployeeNumber, renameEmployeeStatements,
 } = require('./employee-ids');
+const RECOVERY = require('./password-recovery');
 
 // Two roles have full run of the app — 'admin' and 'manager' are equivalent almost
 // everywhere, including settings and password resets. The main distinction is
@@ -796,6 +798,30 @@ const SCHEMA_SQL = `
     attempted_at TEXT NOT NULL,
     success INTEGER NOT NULL DEFAULT 0
   );
+  -- Emailed "forgot password" links. Only the token's hash is kept. ip is for the request
+  -- limit (RECOVERY.canRequestReset). Times here and in email_codes are epoch ms.
+  CREATE TABLE IF NOT EXISTS password_resets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    ip TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id, created_at);
+  -- 6-digit codes that prove someone can read the email they gave.
+  CREATE TABLE IF NOT EXISTS email_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id, created_at);
   CREATE TABLE IF NOT EXISTS admin_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_username TEXT NOT NULL,
@@ -1019,6 +1045,140 @@ async function recordLoginAttempt(username, ip, success) {
   await db.prepare('INSERT INTO login_attempts (username, ip, attempted_at, success) VALUES (?, ?, ?, ?)')
     .run(username, ip, formatTimestamp(new Date()), success ? 1 : 0);
 }
+
+// --- Self-service passwords (rules and emails in password-recovery.js) ---
+// No email service configured means no codes and no links, so nothing offers them.
+function recoveryEmailOn() {
+  return !!CONFIG.RESEND_API_KEY;
+}
+// The address reset links point at. Never taken from the request: a forged Host header
+// would otherwise put an attacker's site in a genuine email.
+function appBaseUrl() {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');
+  if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production' && process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
+  return process.env.VERCEL_ENV || process.env.VERCEL ? 'https://twv-attendance.vercel.app' : `http://localhost:${PORT}`;
+}
+// Returns whether it went out. A failure is recorded for the admin, never thrown: the
+// password or email change it reports on has already happened.
+async function sendRecoveryEmail(to, email, employeeId) {
+  if (!to) return false;
+  try {
+    if (!recoveryEmailOn()) throw new Error('RESEND_API_KEY is not set');
+    await sendEmail({ apiKey: CONFIG.RESEND_API_KEY, from: CONFIG.REPORT_EMAIL_FROM, to: [to], ...email });
+    return true;
+  } catch (err) {
+    // The provider's message can quote the address back, so only its status is logged.
+    console.error('[password-recovery] email failed:', (String(err && err.message).match(/^Resend \d+/) || ['could not send'])[0]);
+    await logActivity('recovery_email_failed', employeeId, '', { actorUsername: '', actorRole: 'system' });
+    return false;
+  }
+}
+async function alertAccountChange(account, to, what) {
+  await sendRecoveryEmail(to, RECOVERY.changeAlertEmail(langOf(account), { username: account.username, what }), account.employee_id);
+}
+// Every way someone sets their own password ends here: the new hash, no temporary
+// password, no live reset links, and every other device signed out.
+async function setOwnPassword(account, password, { keepSession = null } = {}) {
+  await db.batch([
+    { sql: 'UPDATE users SET password_hash = ?, must_change_password = 0, temp_password_expires_at = NULL, default_password = 0 WHERE id = ?', args: [hashPassword(password), account.id] },
+    { sql: 'UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), account.id] },
+    { sql: 'DELETE FROM sessions WHERE user_id = ? AND token <> ?', args: [account.id, keepSession || ''] },
+  ]);
+  const employee = account.employee_id ? await getEmployee(account.employee_id) : null;
+  if (employee && employee.recovery_email) await alertAccountChange(account, employee.recovery_email, 'password');
+}
+// Looks up the account and, if it has a confirmed email, sends a link. Says nothing to
+// the caller about which of those happened — the page is the same either way.
+async function requestPasswordReset(username, ip) {
+  const account = await db.prepare('SELECT * FROM users WHERE upper(username) = upper(?)').get(username);
+  if (!account || !account.employee_id) return;
+  const employee = await getEmployee(account.employee_id);
+  if (!employee || !employee.recovery_email) return;
+  const now = Date.now();
+  const recent = await db.prepare('SELECT ip FROM password_resets WHERE user_id = ? AND created_at > ?').all(account.id, now - RECOVERY.LIMIT_WINDOW_MS);
+  if (!RECOVERY.canRequestReset(recent, ip)) {
+    logSecurityEvent('password_reset_rate_limited', { ip });
+    return;
+  }
+  const token = RECOVERY.generateResetToken();
+  await db.prepare('INSERT INTO password_resets (user_id, token_hash, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+    .run(account.id, RECOVERY.hashResetToken(token), ip, now, now + RECOVERY.RESET_LINK_TTL_MS);
+  await logActivity('password_reset_requested', account.employee_id, '', { actorUsername: '', actorRole: '' });
+  const url = `${appBaseUrl()}/reset-password?token=${token}`;
+  await sendRecoveryEmail(employee.recovery_email, RECOVERY.resetLinkEmail(langOf(account), { username: account.username, url }), account.employee_id);
+}
+// The account a reset link is for, or null when it is used, expired or made up.
+async function accountForResetToken(token) {
+  if (!token) return null;
+  const row = await db.prepare('SELECT user_id FROM password_resets WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
+    .get(RECOVERY.hashResetToken(token), Date.now());
+  return row ? (await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id)) || null : null;
+}
+async function latestEmailCode(userId) {
+  return await db.prepare('SELECT * FROM email_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1').get(userId);
+}
+// Sends a code to `email` and puts that address on the employee's profile, unconfirmed.
+// Returns an i18n error key, or null when the code is on its way.
+async function sendEmailCode(user, employee, email) {
+  const now = Date.now();
+  const sent = await db.prepare('SELECT COUNT(*) AS c FROM email_codes WHERE user_id = ? AND created_at > ?').get(user.userId, now - RECOVERY.LIMIT_WINDOW_MS);
+  if (sent.c >= RECOVERY.EMAIL_CODES_PER_HOUR) return 'auth.error_send_limit';
+  const code = RECOVERY.generateEmailCode();
+  await db.batch([
+    { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
+    { sql: 'INSERT INTO email_codes (user_id, email, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)', args: [user.userId, email, hashPassword(code), now, now + RECOVERY.EMAIL_CODE_TTL_MS] },
+    { sql: 'UPDATE employees SET email = ? WHERE id = ?', args: [email, employee.id] },
+  ]);
+  if (email !== employee.email) await logActivity('email_entered', employee.id);
+  return (await sendRecoveryEmail(email, RECOVERY.emailCodeEmail(langOf(user), { code }), employee.id)) ? null : 'auth.error_send';
+}
+// Returns an i18n error key, or null once the address is confirmed.
+async function confirmEmailCode(user, employee, typed) {
+  const row = await latestEmailCode(user.userId);
+  if (!row || row.expires_at <= Date.now()) return 'auth.error_code';
+  // Counted before it is compared, in one statement, so parallel guesses can't share a try.
+  const claim = await db.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ? AND used_at IS NULL AND tries < ?').run(row.id, RECOVERY.EMAIL_CODE_MAX_TRIES);
+  if (!claim.changes) return 'auth.error_tries';
+  if (!verifyPassword(String(typed || '').replace(/\s/g, ''), row.code_hash)) {
+    return row.tries + 1 >= RECOVERY.EMAIL_CODE_MAX_TRIES ? 'auth.error_tries' : 'auth.error_code';
+  }
+  const now = Date.now();
+  await db.batch([
+    { sql: 'UPDATE email_codes SET used_at = ? WHERE id = ?', args: [now, row.id] },
+    { sql: 'UPDATE employees SET email = ?, recovery_email = ? WHERE id = ?', args: [row.email, row.email, employee.id] },
+    // Links already sent went to the previous address.
+    { sql: 'UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
+  ]);
+  await logActivity('email_confirmed', employee.id);
+  if (employee.recovery_email && employee.recovery_email !== row.email) {
+    const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
+    await alertAccountChange(account, employee.recovery_email, 'email');
+  }
+  return null;
+}
+// Which accounts are still on the old shared default. Passwords are hashed, so each has
+// to be tried once; the answer is stored and only unchecked accounts are ever tried again.
+const scryptAsync = promisify(crypto.scrypt);
+async function flagDefaultPasswords() {
+  const unchecked = await db.prepare('SELECT id, password_hash FROM users WHERE default_password IS NULL').all();
+  await Promise.all(unchecked.map(async (u) => {
+    const [salt, hash] = u.password_hash.split(':');
+    const isDefault = (await scryptAsync(RECOVERY.OLD_DEFAULT_PASSWORD, salt, 64)).toString('hex') === hash;
+    await db.prepare('UPDATE users SET default_password = ? WHERE id = ? AND password_hash = ?').run(isDefault ? 1 : 0, u.id, u.password_hash);
+  }));
+}
+// Pages before sign-in have no account to read a language from, so it lives in a cookie.
+// Returns null when neither the link nor the cookie says.
+function chosenLang(req, parsed) {
+  const picked = parsed.searchParams.get('lang') || parseCookies(req).lang;
+  return picked === 'ta' || picked === 'en' ? picked : null;
+}
+const langCookieHeader = (lang) => `lang=${lang}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000`;
+function rememberLang(res, parsed) {
+  const picked = parsed.searchParams.get('lang');
+  if (picked === 'ta' || picked === 'en') res.setHeader('Set-Cookie', langCookieHeader(picked));
+}
+
 async function requiresPasswordChange(userId) {
   const row = await db.prepare('SELECT must_change_password FROM users WHERE id = ?').get(userId);
   return !!(row && row.must_change_password);
@@ -1056,6 +1216,14 @@ async function init() {
   // Before → after for an edit, as JSON (see activity-log.js). '' on older entries.
   try { await db.exec("ALTER TABLE activity_log ADD COLUMN changes TEXT NOT NULL DEFAULT ''"); } catch { /* already exists */ }
   try { await db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+  // When a manager-issued temporary password stops working (epoch ms); NULL for a
+  // password the person chose.
+  try { await db.exec('ALTER TABLE users ADD COLUMN temp_password_expires_at INTEGER'); } catch { /* already exists */ }
+  // 1 while the account is still on the old shared default password, 0 once it isn't,
+  // NULL until checked (see flagDefaultPasswords).
+  try { await db.exec('ALTER TABLE users ADD COLUMN default_password INTEGER'); } catch { /* already exists */ }
+  // Whether this login has already been shown the "Set up password recovery" screen.
+  try { await db.exec('ALTER TABLE sessions ADD COLUMN email_setup_shown INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
   // The biometric device's own enrolled user ID (small integer, e.g. "1"), distinct
   // from this app's EMP-00N id, so ADMS pushes can be matched to an employee.
   try { await db.exec('ALTER TABLE employees ADD COLUMN device_pin TEXT'); } catch { /* already exists */ }
@@ -1148,6 +1316,9 @@ async function init() {
   try { await db.exec('ALTER TABLE employees ADD COLUMN mobile TEXT'); } catch { /* already exists */ }
   // Optional, unlike mobile — left NULL for anyone who doesn't have one on file.
   try { await db.exec('ALTER TABLE employees ADD COLUMN email TEXT'); } catch { /* already exists */ }
+  // The address its owner has confirmed with a code, and the only one a password reset
+  // link is sent to. Differs from `email` while a new address is waiting to be confirmed.
+  try { await db.exec('ALTER TABLE employees ADD COLUMN recovery_email TEXT'); } catch { /* already exists */ }
   // Employee-chosen UI language (English/Tamil) — admin accounts never set this away
   // from the default, since the toggle only renders for role 'employee'.
   try { await db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en'"); } catch { /* already exists */ }
@@ -2679,6 +2850,12 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       <button type="submit" name="lang" value="en" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'en' ? '#1565C0' : '#D0D5DA'};background:${lang === 'en' ? '#E3F2FD' : '#fff'};color:${lang === 'en' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">EN</button>
       <button type="submit" name="lang" value="ta" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'ta' ? '#1565C0' : '#D0D5DA'};background:${lang === 'ta' ? '#E3F2FD' : '#fff'};color:${lang === 'ta' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">தமிழ்</button>
     </form>` : '';
+  const acctLink = (href, label) => `<a href="${href}" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${label}</a>`;
+  const accountLinks = user ? `${acctLink('/change-password', t(lang, 'nav.change_password'))}${user.recoveryEmail && recoveryEmailOn() ? acctLink('/email-setup', t(lang, 'nav.change_email')) : ''}` : '';
+  // The phone menu has no account section, so the same links appear there as menu items.
+  const railLink = (href, icon, label) => `<a href="${href}" class="phone-only"><span class="ico">${icon}</span> <span class="lbl">${label}</span></a>`;
+  const accountRailLinks = user ? `${railLink('/change-password', '🔑', t(lang, 'auth.password'))}${user.recoveryEmail && recoveryEmailOn() ? railLink('/email-setup', '✉️', t(lang, 'auth.email')) : ''}` : '';
+  const recoveryBanner = user && activeNav === 'dashboard' ? await recoveryBannerHtml(user) : '';
   const rightSide = isAdmin
     ? `${showSwitcher ? await employeeSwitcher(employeeId, '/' + activeNav) : ''}<a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">Logout (${escapeHtml(user.username)})</a>`
     : `<span style="color:#4C5A68;font-size:0.9em;">${escapeHtml((user && user.username) || '')}</span><a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'nav.logout')}</a>`;
@@ -2706,6 +2883,7 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         text-decoration: none; color: #4C5A68; font-weight: 600; font-size: 0.9em;
         padding: 9px 10px; border-radius: 8px;
       }
+      @media (min-width: 641px) { nav .links a.phone-only { display: none; } }
       nav .links a.active { color: #1565C0; background: #E3F2FD; }
       nav .acct {
         border-top: 1px solid #EEF1F3; padding-top: 14px; margin-top: 10px;
@@ -2819,13 +2997,14 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         ${isAdmin
           ? `<a href="/notifications" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">Notifications${unreadCount ? ` (${unreadCount})` : ''}</span></a>`
           : `<a id="navNotifications" href="/notifications?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">${t(lang, 'nav.notifications')}${unreadCount ? ` (${unreadCount})` : ''}</span></a>`}
+        ${accountRailLinks}
       </div>
-      <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${rightSide}</div>
+      <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${accountLinks}${rightSide}</div>
     </nav>
     <div class="main">
       <div class="wrap">
         <div class="topbar-mobile">${langToggle}${rightSide}</div>
-        ${bodyHtml}
+        ${recoveryBanner}${bodyHtml}
       </div>
     </div>
     ${IOS_INSTALL_SHEET_HTML}
@@ -2959,57 +3138,168 @@ function renderOnboardingOverlay(kind, lang, user, employeeId, showLanguagePicke
     </div>`;
 }
 
-function renderLogin(error) {
-  return `<html lang="en"><head><title>Login</title>
+// The small centred page used before sign-in and by the password and email screens.
+// `langLinks` is { en, ta } hrefs for pages before sign-in; `returnPath` is for signed-in
+// employees, whose choice is saved on their account instead.
+function authPage({ title, lang, langLinks = null, returnPath = null, error = null, success = null, body }) {
+  const pill = (l) => `padding:4px 10px;border-radius:6px;border:1px solid ${lang === l ? '#1565C0' : '#D0D5DA'};background:${lang === l ? '#E3F2FD' : '#fff'};color:${lang === l ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.8em;text-decoration:none;cursor:pointer;`;
+  const names = { en: 'English', ta: 'தமிழ்' };
+  const toggle = langLinks
+    ? ['en', 'ta'].map(l => `<a href="${escapeHtml(langLinks[l])}" lang="${l}" style="${pill(l)}">${names[l]}</a>`).join('')
+    : returnPath
+      ? `<form method="POST" action="/settings/language?return=${encodeURIComponent(returnPath)}" style="display:flex;gap:6px;">${['en', 'ta'].map(l => `<button type="submit" name="lang" value="${l}" lang="${l}" class="plain" style="${pill(l)}">${names[l]}</button>`).join('')}</form>`
+      : '';
+  return `<html lang="${lang}"><head><title>${escapeHtml(title)}</title>
     ${PWA_HEAD_TAGS}
+    <meta name="referrer" content="no-referrer">
     <style>
       body { font-family: -apple-system, "Segoe UI", sans-serif; background: #F5F6F8; color: #1B2430; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; box-sizing: border-box; }
-      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 32px; width: 320px; max-width: 100%; box-sizing: border-box; }
+      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 28px; width: 340px; max-width: 100%; box-sizing: border-box; }
+      form { margin: 0; }
+      .box h2 { margin: 0 0 10px; overflow-wrap: anywhere; }
+      .box p { color: #5F6B78; font-size: 0.9em; line-height: 1.5; margin: 0 0 10px; overflow-wrap: anywhere; }
+      .box p.error { color: #C62828; } .box p.success { color: #1B5E20; background: #E8F5E9; padding: 9px 11px; border-radius: 8px; }
       input { width: 100%; padding: 9px; border-radius: 6px; border: 1px solid #D0D5DA; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
-      label { font-size: 0.85em; color: #7C8896; }
-      button { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font-weight: 600; font-size: 1em; }
+      label { display: block; margin-top: 10px; font-size: 0.85em; color: #5F6B78; }
+      button:not(.plain) { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+      .link, button.link.plain { display: block; width: 100%; text-align: center; margin: 14px 0 0; padding: 4px 0; border: none; background: none; color: #1565C0; font: inherit; font-size: 0.92em; text-decoration: none; cursor: pointer; }
     </style></head>
     <body><div class="box">
-      <h2 style="margin-top:0;">Attendance Gateway</h2>
-      ${error ? `<p style="color:#C62828;font-size:0.9em;">${escapeHtml(error)}</p>` : ''}
-      <form method="POST" action="/login">
-        <label>Username</label>
-        <input type="text" name="username" required autofocus>
-        <label style="display:block;margin-top:10px;">Password</label>
-        <input type="password" name="password" required>
-        <button type="submit">Log in</button>
-      </form>
+      ${toggle ? `<div style="display:flex;gap:6px;justify-content:flex-end;margin-bottom:12px;">${toggle}</div>` : ''}
+      <h2>${escapeHtml(title)}</h2>
+      ${success ? `<p class="success" role="status">${escapeHtml(success)}</p>` : ''}
+      ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
+      ${body}
     </div>
     ${ANDROID_INSTALL_SHEET_HTML}
     </body></html>`;
 }
+function authField(name, label, type, attrs = '') {
+  return `<label for="${name}">${escapeHtml(label)}</label><input id="${name}" type="${type}" name="${name}" required ${attrs}>`;
+}
+function newPasswordFields(lang) {
+  return authField('new_password', t(lang, 'auth.new_password'), 'password', 'minlength="8" autocomplete="new-password"')
+    + authField('confirm_password', t(lang, 'auth.confirm_password'), 'password', 'minlength="8" autocomplete="new-password"');
+}
+const langLinksFor = (pathname, extra = '') => ({ en: `${pathname}?lang=en${extra}`, ta: `${pathname}?lang=ta${extra}` });
 
-function renderChangePassword(error, username) {
-  return `<html lang="en"><head><title>Change Password</title>
-    ${PWA_HEAD_TAGS}
-    <style>
-      body { font-family: -apple-system, "Segoe UI", sans-serif; background: #F5F6F8; color: #1B2430; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; box-sizing: border-box; }
-      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 32px; width: 340px; max-width: 100%; box-sizing: border-box; }
-      input { width: 100%; padding: 9px; border-radius: 6px; border: 1px solid #D0D5DA; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
-      label { font-size: 0.85em; color: #7C8896; }
-      button { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font-weight: 600; font-size: 1em; }
-    </style></head>
-    <body><div class="box">
-      <h2 style="margin-top:0;">Set a new password</h2>
-      <p style="color:#7C8896;font-size:0.9em;margin-top:0;">Your account (${escapeHtml(username)}) still has its default password. Set a new one to continue.</p>
-      ${error ? `<p style="color:#C62828;font-size:0.9em;">${escapeHtml(error)}</p>` : ''}
-      <form method="POST" action="/change-password">
-        <label>Current password</label>
-        <input type="password" name="current_password" required autofocus>
-        <label style="display:block;margin-top:10px;">New password</label>
-        <input type="password" name="new_password" required minlength="8">
-        <label style="display:block;margin-top:10px;">Confirm new password</label>
-        <input type="password" name="confirm_password" required minlength="8">
-        <button type="submit">Set password</button>
+function renderLogin(error, { lang = 'en', success = null, username = '' } = {}) {
+  return authPage({
+    title: 'Attendance Gateway', lang, langLinks: langLinksFor('/login'), error, success,
+    body: `<form method="POST" action="/login">
+        ${authField('username', t(lang, 'auth.username'), 'text', `value="${escapeHtml(username)}" autocomplete="username" autocapitalize="characters" ${username ? '' : 'autofocus'}`)}
+        ${authField('password', t(lang, 'auth.password'), 'password', 'autocomplete="current-password"')}
+        <button type="submit">${t(lang, 'auth.login')}</button>
       </form>
-    </div>
-    ${ANDROID_INSTALL_SHEET_HTML}
-    </body></html>`;
+      <a class="link" href="/forgot-password">${t(lang, 'auth.forgot')}</a>`,
+  });
+}
+function renderForgotPassword(lang, error) {
+  return authPage({
+    title: t(lang, 'auth.reset_heading'), lang, langLinks: langLinksFor('/forgot-password'), error,
+    body: `<p>${t(lang, 'auth.reset_intro')}</p>
+      <form method="POST" action="/forgot-password">
+        ${authField('username', t(lang, 'auth.employee_id'), 'text', 'placeholder="EMP-015" autocomplete="username" autocapitalize="characters" maxlength="60" autofocus')}
+        <button type="submit">${t(lang, 'auth.send_link')}</button>
+      </form>
+      <p style="margin-top:14px;">${t(lang, 'auth.forgot_id')}</p>
+      <a class="link" href="/login">${t(lang, 'auth.back_to_login')}</a>`,
+  });
+}
+function renderResetSent(lang, username) {
+  return authPage({
+    title: t(lang, 'auth.sent_heading'), lang,
+    body: `<p>${escapeHtml(t(lang, 'auth.sent_intro', { id: username }))}</p><p>${t(lang, 'auth.sent_help')}</p>
+      <a class="link" href="/login">${t(lang, 'auth.back_to_login')}</a>`,
+  });
+}
+function renderResetPassword(lang, token, username, error) {
+  return authPage({
+    title: t(lang, 'auth.new_heading'), lang, langLinks: langLinksFor('/reset-password', `&token=${encodeURIComponent(token)}`), error,
+    body: `<p>${escapeHtml(t(lang, 'auth.new_intro', { id: username }))}</p>
+      <form method="POST" action="/reset-password">
+        <input type="hidden" name="token" value="${escapeHtml(token)}">
+        <input type="hidden" name="lang" value="${lang}">
+        <input type="text" name="username" value="${escapeHtml(username)}" autocomplete="username" readonly hidden>
+        ${newPasswordFields(lang)}
+        <button type="submit">${t(lang, 'auth.save_password')}</button>
+      </form>`,
+  });
+}
+function renderResetDead(lang) {
+  return authPage({
+    title: t(lang, 'auth.dead_heading'), lang,
+    body: `<p>${t(lang, 'auth.dead_intro')}</p>
+      <form method="GET" action="/forgot-password"><button type="submit">${t(lang, 'auth.dead_again')}</button></form>
+      <a class="link" href="/login">${t(lang, 'auth.back_to_login')}</a>`,
+  });
+}
+
+// `forced`: signed in with a temporary password, which they typed moments ago, so it
+// isn't asked for again and there is no way past this page.
+function renderChangePassword(error, user, forced) {
+  const lang = langOf(user);
+  return authPage({
+    title: t(lang, forced ? 'auth.force_heading' : 'nav.change_password'), lang, returnPath: isManagementRole(user) ? null : '/change-password', error,
+    body: `${forced ? `<p>${t(lang, 'auth.force_intro')}</p>` : ''}
+      <form method="POST" action="/change-password">
+        <input type="text" name="username" value="${escapeHtml(user.username)}" autocomplete="username" readonly hidden>
+        ${forced ? '' : authField('current_password', t(lang, 'auth.current_password'), 'password', 'autocomplete="current-password" autofocus')}
+        ${newPasswordFields(lang)}
+        <button type="submit">${t(lang, 'auth.save_password')}</button>
+      </form>
+      ${forced ? `<a class="link" href="/logout">${t(lang, 'nav.logout')}</a>` : `<a class="link" href="/dashboard">${t(lang, 'auth.cancel')}</a>`}`,
+  });
+}
+
+// The recovery email: an address already on file only needs a tap, otherwise they type one.
+function renderEmailSetup(user, employee, { error = null, success = null, other = false, typed = '' } = {}) {
+  const lang = langOf(user);
+  const state = RECOVERY.emailState(employee);
+  const onFile = (state === 'unconfirmed' || state === 'changing') && !other;
+  const confirmedBefore = state === 'confirmed' || state === 'changing';
+  const send = (inner) => `<form method="POST" action="/email-setup/send">${inner}<button type="submit">${t(lang, 'auth.send_code')}</button></form>`;
+  return authPage({
+    title: t(lang, confirmedBefore ? 'auth.email_heading' : 'auth.setup_heading'), lang, returnPath: isManagementRole(user) ? null : '/email-setup', error, success,
+    body: `${onFile
+      ? `<p>${t(lang, 'auth.setup_confirm')}</p><p style="color:#1B2430;font-weight:600;font-size:1.05em;">${escapeHtml(employee.email)}</p>
+        ${send(`<input type="hidden" name="email" value="${escapeHtml(employee.email)}">`)}
+        <a class="link" href="/email-setup?other=1">${t(lang, 'auth.setup_other')}</a>`
+      : `<p>${t(lang, confirmedBefore ? 'auth.email_intro' : 'auth.setup_add')}</p>
+        ${send(authField('email', t(lang, 'auth.email'), 'email', `value="${escapeHtml(typed || (confirmedBefore && !other ? employee.email : ''))}" autocomplete="email" maxlength="200" placeholder="name@gmail.com"`))}`}
+      <a class="link" href="/dashboard">${t(lang, confirmedBefore ? 'auth.cancel' : 'auth.not_now')}</a>`,
+  });
+}
+function renderEmailCode(user, email, error) {
+  const lang = langOf(user);
+  return authPage({
+    title: t(lang, 'auth.code_heading'), lang, returnPath: isManagementRole(user) ? null : '/email-setup/code', error,
+    body: `<p>${escapeHtml(t(lang, 'auth.code_intro', { email }))}</p>
+      <form method="POST" action="/email-setup/confirm">
+        ${authField('code', t(lang, 'auth.code'), 'text', 'inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus style="letter-spacing:6px;font-size:20px;"')}
+        <button type="submit">${t(lang, 'auth.confirm_email')}</button>
+      </form>
+      <form method="POST" action="/email-setup/send"><input type="hidden" name="email" value="${escapeHtml(email)}"><button type="submit" class="link plain">${t(lang, 'auth.new_code')}</button></form>
+      <a class="link" href="/email-setup?other=1">${t(lang, 'auth.setup_other')}</a>
+      <a class="link" href="/dashboard">${t(lang, 'auth.not_now')}</a>`,
+  });
+}
+// Top of the dashboard: what just happened, then the reminder that stays until this
+// person has a confirmed email.
+const DASHBOARD_NOTICES = new Set(['password_changed', 'email_confirmed']);
+async function recoveryBannerHtml(user) {
+  const lang = langOf(user);
+  const ctx = requestContext.getStore();
+  const notice = ctx && ctx.req ? new URL(ctx.req.url, 'http://localhost').searchParams.get('notice') : '';
+  const done = DASHBOARD_NOTICES.has(notice)
+    ? `<div class="card" role="status" style="background:#E8F5E9;border-color:#A5D6A7;color:#1B5E20;">${t(lang, `auth.${notice}`)}</div>` : '';
+  const employee = user.employeeId && recoveryEmailOn() ? await getEmployee(user.employeeId) : null;
+  const state = employee ? RECOVERY.emailState(employee) : 'confirmed';
+  if (state === 'confirmed') return done;
+  return `${done}<div class="card" style="background:#FFF8E1;border-color:#FFE082;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+      <span style="flex:1;min-width:180px;overflow-wrap:anywhere;">${state === 'none' ? t(lang, 'auth.banner_add') : escapeHtml(t(lang, 'auth.banner_confirm', { email: employee.email }))}</span>
+      <a href="/email-setup" style="color:#1565C0;font-weight:700;text-decoration:none;">${t(lang, state === 'none' ? 'auth.add_email' : 'auth.confirm_email')}</a>
+    </div>`;
 }
 
 // The Punch In/Out button, shared by the employee dashboard and the "My attendance
@@ -4969,13 +5259,28 @@ function employeeIdField(number) {
 async function renderEmployeeRegistration(user, error, justCreated, renamed) {
   const existingEmployees = await allEmployees();
   const accountRoles = await accountRolesByEmployeeId();
+  await flagDefaultPasswords();
+  const accounts = new Map((await db.prepare('SELECT employee_id, must_change_password, temp_password_expires_at, default_password FROM users WHERE employee_id IS NOT NULL').all())
+    .map(a => [a.employee_id, a]));
+  const signInTags = (e) => {
+    const tag = (text, bg, color) => `<span style="display:inline-block;background:${bg};color:${color};border-radius:6px;padding:1px 7px;font-size:0.76em;font-weight:600;margin:3px 4px 0 0;">${text}</span>`;
+    const account = accounts.get(e.id);
+    const state = RECOVERY.emailState(e);
+    const out = [state === 'confirmed' ? tag('Email confirmed', '#E8F5E9', '#1B5E20')
+      : tag(state === 'none' ? 'No email' : state === 'changing' ? 'New email not confirmed' : 'Email not confirmed', '#FFF3E0', '#8A4B00')];
+    if (account && account.default_password) out.push(tag('Still on password123', '#FCEBEB', '#A32D2D'));
+    if (account && account.must_change_password && account.temp_password_expires_at) {
+      out.push(account.temp_password_expires_at <= Date.now() ? tag('Temporary password expired', '#FCEBEB', '#A32D2D') : tag('Temporary password', '#FFF3E0', '#8A4B00'));
+    }
+    return out.join('');
+  };
   const reportsToOptions = existingEmployees
     .map(e => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`)
     .join('');
   const nextId = await nextEmployeeId();
   const employeeRows = existingEmployees.map(e => `
     <tr>
-      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span></td>
+      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span><div>${signInTags(e)}</div></td>
       <td>${escapeHtml(e.designation || '—')}</td>
       <td>${escapeHtml(employeeBranchLabel(e.branch) || '—')}</td>
       <td>${accountRoles[e.id] === 'manager' ? '<strong style="color:#1565C0;">Manager</strong>' : 'Employee'}</td>
@@ -4986,18 +5291,16 @@ async function renderEmployeeRegistration(user, error, justCreated, renamed) {
       </td>
     </tr>`).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">No employees yet</td></tr>`;
 
-  // Shown once, right after a successful registration — password123 is not a
-  // per-employee secret (it is the fixed default for every new account, forced to
-  // change at first login), so there is nothing sensitive about surfacing it again
-  // here; this just saves the admin from remembering the convention to relay it.
+  // Shown once, in the response to the registration or reset itself: the password is
+  // stored only as a hash and is never put in a URL, so it can't be brought up again.
   const credentialsCard = justCreated ? `
     <div class="card" style="border-color:#2E7D32;">
       <div style="font-weight:700;margin-bottom:6px;">Sign-in details for ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})</div>
-      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. They will be asked to set their own password the next time they log in.</div>
+      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. This temporary password is shown only once and works for 7 days. They choose their own when they log in.</div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <code id="newEmpCreds" style="flex:1;min-width:220px;display:block;background:#F5F6F8;padding:10px;border-radius:6px;white-space:pre-line;">URL: ${escapeHtml(justCreated.loginUrl || '')}
 Username: ${escapeHtml(justCreated.id)}
-Password: password123</code>
+Password: ${escapeHtml(justCreated.password)}</code>
         <button type="button" id="copyNewEmpCreds" onclick="copyNewEmployeeCredentials()" style="padding:8px 14px;border-radius:6px;border:1px solid #D0D5DA;background:#fff;color:#1565C0;font-weight:600;cursor:pointer;white-space:nowrap;">Copy login details</button>
       </div>
     </div>
@@ -5046,7 +5349,7 @@ ${employeeIdField(parseEmployeeNumber(nextId))}
           <input type="tel" name="mobile" required placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional)</span></label>
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for resetting their password)</span></label>
           <input type="email" name="email" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
@@ -5087,8 +5390,9 @@ ${shiftFieldHtml()}
       <table><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Account</th><th>Shift</th><th></th></tr>${employeeRows}</table>
     </div>
     <div class="card" style="color:#7C8896;font-size:0.9em;">
-      A login is created automatically (username = employee ID, default password <code>password123</code>),
-      with a forced password change on first sign-in. The biometric device PIN is set
+      A login is created automatically (username = employee ID) with a one-time temporary password, shown to you
+      once. The employee chooses their own on first sign-in. Anyone tagged &ldquo;Still on password123&rdquo; can be logged in
+      as by someone who knows their ID &mdash; use &ldquo;Reset password&rdquo; to give them a new one. Employees confirm their own email in the app. The biometric device PIN is set
       separately from <a href="/admin/device-pins" style="color:#1565C0;">Device PINs</a>. Company holidays
       are managed from the <a href="/calendar?view=company" style="color:#1565C0;">Calendar</a> tab.
     </div>`;
@@ -5118,7 +5422,7 @@ ${employeeIdField(parseEmployeeNumber(employee.id) || '')}
           <input type="tel" name="mobile" required value="${escapeHtml(employee.mobile || '')}" placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional)</span></label>
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for resetting their password)</span></label>
           <input type="email" name="email" value="${escapeHtml(employee.email || '')}" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
@@ -6128,13 +6432,15 @@ async function getSessionUser(req) {
   if (!token) return null;
   const row = await db.prepare('SELECT * FROM sessions WHERE token = ?').get(token);
   if (!row) return null;
-  const userRow = await db.prepare('SELECT language, onboarding_seen_version, language_set FROM users WHERE id = ?').get(row.user_id);
+  const userRow = await db.prepare('SELECT language, onboarding_seen_version, language_set, (SELECT recovery_email FROM employees WHERE id = users.employee_id) AS recovery_email FROM users WHERE id = ?').get(row.user_id);
   const session = {
     userId: row.user_id, username: row.username, role: row.role, employeeId: row.employee_id,
     createdAt: row.created_at, lastActivityAt: row.last_activity_at,
     language: (userRow && userRow.language) || 'en',
     onboardingSeenVersion: (userRow && userRow.onboarding_seen_version) || 0,
     languageSet: !!(userRow && userRow.language_set),
+    emailSetupShown: !!row.email_setup_shown,
+    recoveryEmail: (userRow && userRow.recovery_email) || '',
   };
   const now = Date.now();
   if (now - session.createdAt > SESSION_ABSOLUTE_TTL_MS || now - session.lastActivityAt > SESSION_IDLE_TTL_MS) {
@@ -6646,8 +6952,50 @@ async function handleRequest(req, res) {
     return res.end();
   }
 
+  const pageLang = chosenLang(req, parsed) || 'en';
   if (parsed.pathname === '/login' && req.method === 'GET') {
-    return sendHtml(res, renderLogin());
+    rememberLang(res, parsed);
+    return sendHtml(res, renderLogin(null, { lang: pageLang, success: parsed.searchParams.get('reset') === '1' ? t(pageLang, 'auth.reset_done') : null }));
+  }
+
+  if (parsed.pathname === '/forgot-password' && req.method === 'GET') {
+    rememberLang(res, parsed);
+    return sendHtml(res, renderForgotPassword(pageLang));
+  }
+  if (parsed.pathname === '/forgot-password' && req.method === 'POST') {
+    const username = ((await readFormBody(req)).username || '').trim().slice(0, 60);
+    if (!username) return sendHtml(res, renderForgotPassword(pageLang, t(pageLang, 'auth.error_id')));
+    // Sending an email takes longer than finding there is nobody to send to. The floor
+    // keeps the response time from giving away what the page itself doesn't say.
+    await Promise.all([
+      requestPasswordReset(username, getClientIp(req) || 'unknown').catch(err => console.error('[password-recovery] request failed:', err && err.message)),
+      new Promise(resolve => setTimeout(resolve, 1500)),
+    ]);
+    return sendHtml(res, renderResetSent(pageLang, username));
+  }
+
+  // Opening the link changes nothing: mail scanners open links too. Only saving uses it up.
+  if (parsed.pathname === '/reset-password' && (req.method === 'GET' || req.method === 'POST')) {
+    const form = req.method === 'POST' ? await readFormBody(req) : null;
+    const token = (form ? form.token : parsed.searchParams.get('token')) || '';
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const account = await accountForResetToken(token);
+    // The email was in the account's own language, so the page it opens starts there too.
+    const picked = form ? form.lang : parsed.searchParams.get('lang');
+    const lang = picked === 'ta' || picked === 'en' ? picked : (account ? langOf(account) : pageLang);
+    if (!account) return sendHtml(res, renderResetDead(lang));
+    if (!form) return sendHtml(res, renderResetPassword(lang, token, account.username));
+    const problem = RECOVERY.newPasswordProblem(form.new_password, form.confirm_password);
+    if (problem) return sendHtml(res, renderResetPassword(lang, token, account.username, t(lang, problem)));
+    // Claimed in one statement, so the same link submitted twice only works once.
+    const claim = await db.prepare('UPDATE password_resets SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
+      .run(Date.now(), RECOVERY.hashResetToken(token), Date.now());
+    if (!claim.changes) return sendHtml(res, renderResetDead(lang));
+    await setOwnPassword(account, form.new_password);
+    await logActivity('password_reset', account.employee_id, '', { actorUsername: account.username, actorRole: account.role });
+    res.writeHead(302, { Location: `/login?reset=1&lang=${lang}` });
+    return res.end();
   }
 
   if (parsed.pathname === '/login' && req.method === 'POST') {
@@ -6663,7 +7011,7 @@ async function handleRequest(req, res) {
       logSecurityEvent('login_rate_limited', { username, ip });
       await logLoginEvent('login_blocked', username);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderLogin('Too many attempts. Try again in a few minutes.'));
+      return res.end(renderLogin(t(pageLang, 'auth.error_rate'), { lang: pageLang, username: username || '' }));
     }
 
     const account = await db.prepare('SELECT * FROM users WHERE username = ?').get(username || '');
@@ -6672,7 +7020,11 @@ async function handleRequest(req, res) {
       logSecurityEvent('login_failed', { username, ip });
       await logLoginEvent('login_failed', username, account);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderLogin('Incorrect username or password.'));
+      return res.end(renderLogin(t(pageLang, 'auth.error_login'), { lang: pageLang, username: username || '' }));
+    }
+    // Only said once the password itself is right, so it tells a guesser nothing.
+    if (account.must_change_password && account.temp_password_expires_at && account.temp_password_expires_at <= Date.now()) {
+      return sendHtml(res, renderLogin(t(pageLang, 'auth.error_temp_expired'), { lang: pageLang, username }));
     }
     await recordLoginAttempt(username, ip, true);
     await logLoginEvent('login', username, account);
@@ -6704,42 +7056,88 @@ async function handleRequest(req, res) {
   // Seed accounts (and any account created with a known default password) must rotate
   // their password before doing anything else — enforced on every request, not just at
   // login, so navigating away from /change-password can't be used to skip it.
-  if (await requiresPasswordChange(user.userId) && parsed.pathname !== '/change-password' && parsed.pathname !== '/logout') {
+  const mustChangePassword = await requiresPasswordChange(user.userId);
+  if (mustChangePassword && !['/change-password', '/logout', '/settings/language'].includes(parsed.pathname)) {
     res.writeHead(302, { Location: '/change-password' });
     return res.end();
   }
 
   if (parsed.pathname === '/change-password' && req.method === 'GET') {
-    return sendHtml(res, renderChangePassword(null, user.username));
+    return sendHtml(res, renderChangePassword(null, user, mustChangePassword));
   }
 
   if (parsed.pathname === '/change-password' && req.method === 'POST') {
     const form = await readFormBody(req);
+    const lang = langOf(user);
+    const refuse = (key) => sendHtml(res, renderChangePassword(t(lang, key), user, mustChangePassword));
     const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
-    if (!account || !verifyPassword(form.current_password || '', account.password_hash)) {
-      return sendHtml(res, renderChangePassword('Current password is incorrect.', user.username));
+    if (!account || (!mustChangePassword && !verifyPassword(form.current_password || '', account.password_hash))) {
+      return refuse('auth.error_current');
     }
-    if (!form.new_password || form.new_password.length < 8) {
-      return sendHtml(res, renderChangePassword('New password must be at least 8 characters.', user.username));
-    }
-    if (form.new_password !== form.confirm_password) {
-      return sendHtml(res, renderChangePassword('New password and confirmation do not match.', user.username));
-    }
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
-      .run(hashPassword(form.new_password), user.userId);
+    const problem = RECOVERY.newPasswordProblem(form.new_password, form.confirm_password);
+    if (problem) return refuse(problem);
+    if (verifyPassword(form.new_password, account.password_hash)) return refuse('auth.error_same');
+    await setOwnPassword(account, form.new_password, { keepSession: parseCookies(req).session });
     await logActivity('password_changed', user.employeeId);
-    res.writeHead(302, { Location: '/' });
+    res.writeHead(302, { Location: '/dashboard?notice=password_changed' });
     return res.end();
   }
 
+  // --- Recovery email. Needs an employee profile to hold the address, so not the main admin login ---
+  if (parsed.pathname === '/email-setup' || parsed.pathname.startsWith('/email-setup/')) {
+    const employee = user.employeeId && recoveryEmailOn() ? await getEmployee(user.employeeId) : null;
+    if (!employee) { res.writeHead(302, { Location: '/dashboard' }); return res.end(); }
+    const lang = langOf(user);
+    if (parsed.pathname === '/email-setup' && req.method === 'GET') {
+      return sendHtml(res, renderEmailSetup(user, employee, {
+        other: parsed.searchParams.get('other') === '1',
+        success: parsed.searchParams.get('notice') === 'password_changed' ? t(lang, 'auth.password_changed') : null,
+      }));
+    }
+    if (parsed.pathname === '/email-setup/send' && req.method === 'POST') {
+      const email = ((await readFormBody(req)).email || '').trim();
+      if (!isValidEmail(email) || email.length > 200) {
+        return sendHtml(res, renderEmailSetup(user, employee, { error: t(lang, 'auth.error_email'), other: true, typed: email }));
+      }
+      if (email === employee.recovery_email) {
+        // Going back to the address already confirmed: drop the pending change, nothing to prove.
+        await db.batch([
+          { sql: 'UPDATE employees SET email = recovery_email WHERE id = ?', args: [employee.id] },
+          { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), user.userId] },
+        ]);
+        res.writeHead(302, { Location: '/dashboard' });
+        return res.end();
+      }
+      const problem = await sendEmailCode(user, employee, email);
+      if (problem) return sendHtml(res, renderEmailSetup(user, await getEmployee(employee.id), { error: t(lang, problem), other: true, typed: email }));
+      res.writeHead(302, { Location: '/email-setup/code' });
+      return res.end();
+    }
+    if (parsed.pathname === '/email-setup/code' || parsed.pathname === '/email-setup/confirm') {
+      const pending = await latestEmailCode(user.userId);
+      if (!pending || req.method !== (parsed.pathname === '/email-setup/code' ? 'GET' : 'POST')) {
+        res.writeHead(302, { Location: pending ? '/email-setup/code' : '/email-setup' });
+        return res.end();
+      }
+      if (req.method === 'GET') return sendHtml(res, renderEmailCode(user, pending.email));
+      const problem = await confirmEmailCode(user, employee, (await readFormBody(req)).code);
+      if (problem) return sendHtml(res, renderEmailCode(user, pending.email, t(lang, problem)));
+      res.writeHead(302, { Location: '/dashboard?notice=email_confirmed' });
+      return res.end();
+    }
+  }
+
   if (parsed.pathname === '/settings/language' && req.method === 'POST') {
+    const langCookie = {};
     if (user.role === 'employee') {
       const form = await readFormBody(req);
       const lang = form.lang === 'ta' ? 'ta' : 'en';
       await db.prepare('UPDATE users SET language = ?, language_set = 1 WHERE id = ?').run(lang, user.userId);
+      // So the login and forgot-password pages on this device use it too.
+      langCookie['Set-Cookie'] = langCookieHeader(lang);
       if (lang !== user.language) await logActivity('language_changed', user.employeeId, lang === 'ta' ? 'Tamil' : 'English');
     }
-    res.writeHead(302, { Location: (parsed.searchParams.get('return')) || '/dashboard' });
+    res.writeHead(302, { Location: (parsed.searchParams.get('return')) || '/dashboard', ...langCookie });
     return res.end();
   }
 
@@ -6757,6 +7155,16 @@ async function handleRequest(req, res) {
   }
 
   if (parsed.pathname === '/dashboard' && req.method === 'GET') {
+    // Once per login, anyone without a confirmed email is offered the setup screen first.
+    // Marked before it is shown, so "Not now" goes straight through to the dashboard.
+    if (user.employeeId && !user.emailSetupShown && recoveryEmailOn()) {
+      await db.prepare('UPDATE sessions SET email_setup_shown = 1 WHERE token = ?').run(parseCookies(req).session);
+      if (!user.recoveryEmail) {
+        // Keeps "Password changed" from getting lost on the way.
+        res.writeHead(302, { Location: parsed.searchParams.get('notice') === 'password_changed' ? '/email-setup?notice=password_changed' : '/email-setup' });
+        return res.end();
+      }
+    }
     if (isManagementRole(user)) {
       const dateStr = parsed.searchParams.get('date') || todayStr();
       // Single-day snapshot instead of a live computeDayStatus() call per employee —
@@ -7447,22 +7855,25 @@ async function handleRequest(req, res) {
     return res.end();
   }
 
+  // The one time a temporary password is on screen. Rendered straight from the POST that
+  // made it, and kept out of the browser's cache.
+  async function sendTemporaryPassword(employeeId, password) {
+    // Derived from the request itself rather than a fixed constant — this app has no
+    // single canonical hostname (custom domain vs. the vercel.app one), so whichever
+    // host the admin is actually browsing on is the one the employee should be told.
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    res.setHeader('Cache-Control', 'no-store');
+    const details = { ...(await getEmployee(employeeId)), password, loginUrl: `${proto}://${req.headers.host}` };
+    return sendHtml(res, await renderEmployeeRegistration(user, null, details));
+  }
+
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'GET') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
-    const createdId = parsed.searchParams.get('created');
-    let justCreated = createdId ? await getEmployee(createdId) : null;
-    if (justCreated) {
-      // Derived from the request itself rather than a fixed constant — this app has no
-      // single canonical hostname (custom domain vs. the vercel.app one), so whichever
-      // host the admin is actually browsing on is the one the employee should be told.
-      const proto = req.headers['x-forwarded-proto'] || 'https';
-      justCreated = { ...justCreated, loginUrl: `${proto}://${req.headers.host}` };
-    }
     const renamedEmployee = await getEmployee(parsed.searchParams.get('renamed'));
     const renamed = renamedEmployee
       ? { id: renamedEmployee.id, name: renamedEmployee.name, from: parsed.searchParams.get('from') || '' }
       : null;
-    return sendHtml(res, await renderEmployeeRegistration(user, null, justCreated, renamed));
+    return sendHtml(res, await renderEmployeeRegistration(user, null, null, renamed));
   }
 
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'POST') {
@@ -7515,6 +7926,7 @@ async function handleRequest(req, res) {
     }
     // Employee row, leave balances and login go in together — a half-registered
     // employee with no login (or a login with no employee) would need hand repair.
+    const tempPassword = RECOVERY.generateTempPassword();
     try {
       await db.batch([
         {
@@ -7526,8 +7938,8 @@ async function handleRequest(req, res) {
           args: [id, type, DEFAULT_LEAVE_BALANCE[type]],
         })),
         {
-          sql: 'INSERT INTO users (username, password_hash, role, employee_id, must_change_password) VALUES (?, ?, ?, ?, 1)',
-          args: [id, hashPassword('password123'), accountRole, id],
+          sql: 'INSERT INTO users (username, password_hash, role, employee_id, must_change_password, temp_password_expires_at, default_password) VALUES (?, ?, ?, ?, 1, ?, 0)',
+          args: [id, hashPassword(tempPassword), accountRole, id, Date.now() + RECOVERY.TEMP_PASSWORD_TTL_MS],
         },
       ]);
     } catch (err) {
@@ -7539,10 +7951,9 @@ async function handleRequest(req, res) {
       throw err;
     }
     await logAdminAction(user.username, 'add_employee', 'employee', id, `${name} (${accountRole})`);
-    // Back to this form (not straight to the dashboard) so the admin sees the new
-    // login details immediately, in the one place they need to copy them from.
-    res.writeHead(302, { Location: `/admin/employee-registration?created=${encodeURIComponent(id)}` });
-    return res.end();
+    // This form again (not the dashboard) so the admin sees the new login details
+    // immediately, in the one place they need to copy them from.
+    return sendTemporaryPassword(id, tempPassword);
   }
 
   if (parsed.pathname === '/admin/employee/reset-password' && req.method === 'POST') {
@@ -7551,15 +7962,22 @@ async function handleRequest(req, res) {
     const employeeId = form.employee_id;
     const employee = await getEmployee(employeeId);
     if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
-    // Same contract as a brand-new account: a known default, forced to change at next
-    // login. Also revokes any session the employee currently holds — if the reset was
-    // requested because the account is compromised or the phone was lost, leaving an
-    // old session alive would defeat the point.
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE employee_id = ?').run(hashPassword('password123'), employeeId);
-    await db.prepare('DELETE FROM sessions WHERE employee_id = ?').run(employeeId);
+    // Same contract as a brand-new account: a one-time password, forced to change at next
+    // login. Also revokes any session the employee currently holds, and any reset link
+    // still out — if the reset was requested because the account is compromised or the
+    // phone was lost, leaving either alive would defeat the point.
+    const tempPassword = RECOVERY.generateTempPassword();
+    await db.batch([
+      { sql: 'UPDATE password_resets SET used_at = ? WHERE used_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)', args: [Date.now(), employeeId] },
+      { sql: 'UPDATE users SET password_hash = ?, must_change_password = 1, temp_password_expires_at = ?, default_password = 0 WHERE employee_id = ?', args: [hashPassword(tempPassword), Date.now() + RECOVERY.TEMP_PASSWORD_TTL_MS, employeeId] },
+      { sql: 'DELETE FROM sessions WHERE employee_id = ?', args: [employeeId] },
+    ]);
     await logAdminAction(user.username, 'reset_password', 'employee', employeeId, employee.name);
-    res.writeHead(302, { Location: `/admin/employee-registration?created=${encodeURIComponent(employeeId)}` });
-    return res.end();
+    if (employee.recovery_email) {
+      const account = await db.prepare('SELECT * FROM users WHERE employee_id = ?').get(employeeId);
+      if (account) await alertAccountChange(account, employee.recovery_email, 'password');
+    }
+    return sendTemporaryPassword(employeeId, tempPassword);
   }
 
   // Two trust levels, same shape as /api/punch: an employee's own logged-in session
@@ -7734,6 +8152,12 @@ async function handleRequest(req, res) {
     await db.prepare(
       'UPDATE employees SET name = ?, shift_start = ?, shift_end = ?, shift_custom = ?, date_joined = ?, role = ?, designation = ?, branch = ?, reports_to = ?, mobile = ?, email = ? WHERE id = ?'
     ).run(name, shift.start, shift.end, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email || null, employeeId);
+    if (email !== (employee.email || '')) {
+      // A code already sent was for the address just replaced. The confirmed address keeps
+      // working until the employee confirms the new one; removing the email removes both.
+      await db.prepare('UPDATE email_codes SET used_at = ? WHERE used_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)').run(Date.now(), employeeId);
+      if (!email) await db.prepare('UPDATE employees SET recovery_email = NULL WHERE id = ?').run(employeeId);
+    }
     if (newId !== employeeId) {
       try {
         await db.batch(renameEmployeeStatements(employeeId, newId));
@@ -8192,7 +8616,7 @@ async function handleRequest(req, res) {
 // Shared by the standalone HTTP server (local dev / Windows NSSM) and the Vercel
 // serverless function (see api/index.js).
 async function serve(req, res) {
-  console.log(`[inbound] ${req.method} ${req.url} from ${getClientIp(req)}`);
+  console.log(`[inbound] ${req.method} ${RECOVERY.loggableUrl(req.url)} from ${getClientIp(req)}`);
   // Internal staff tool on a public hostname — nothing here should ever appear in a
   // search result. Set once here rather than per-route: Node merges headers set this
   // way with any later writeHead(status, {...}), and no route sets X-Robots-Tag itself.
@@ -8205,8 +8629,8 @@ async function serve(req, res) {
   try {
     await requestContext.run({ req, user: null }, () => handleRequest(req, res));
   } catch (err) {
-    console.error(`[error] ${req.method} ${req.url}:`, err);
-    logSecurityEvent('unhandled_error', { method: req.method, url: req.url, message: err && err.message });
+    console.error(`[error] ${req.method} ${RECOVERY.loggableUrl(req.url)}:`, err);
+    logSecurityEvent('unhandled_error', { method: req.method, url: RECOVERY.loggableUrl(req.url), message: err && err.message });
     if (res.headersSent) {
       // A route already started writing a response (e.g. a redirect) before failing
       // later — we can't send a second response, so just end the connection cleanly.
