@@ -81,9 +81,12 @@ const FINISH = "The vendor is paid for it, through the PO and the bill.";
 /** How far one PO has got, 0..5 over the last six steps (PO made = 0 … Paid = 5). */
 function poProgress(po: MrPoFacts): number {
   const live = po.bills.filter((b) => b.approvalStatus !== "rejected" && b.approvalStatus !== "withdrawn");
-  if (live.some((b) => b.paymentStatus === "paid")) return 5;
-  if (live.some((b) => b.approvalStatus === "approved")) return 4;
-  if (live.length > 0) return 3;
+  // Several bills on one PO: the slowest bill decides, so a paid bill can't hide one still waiting.
+  if (live.length > 0) {
+    if (live.some((b) => b.approvalStatus !== "approved")) return 3;
+    if (live.some((b) => b.paymentStatus !== "paid")) return 4;
+    return 5;
+  }
   if (po.delivered) return 2;
   if (po.status !== "pending") return 1;
   return 0;
@@ -189,7 +192,7 @@ export function materialRequestNextStep(f: MaterialRequestFacts, now: Date = new
       return open(5, "vendor", `The vendor's invoice for ${behind.poNumber}${many}. Procurement uploads it on the PO.${restNote}`,
         "Ask the vendor for the invoice, then press Vendor Invoice on the PO.", behind.deliveredAt, INVOICE_LATE_DAYS, poLink);
     case 3: {
-      const bill = behind.bills.find((b) => b.approvalStatus === "pending") ?? behind.bills[0];
+      const bill = behind.bills.find((b) => !["approved", "rejected", "withdrawn"].includes(b.approvalStatus)) ?? behind.bills[0];
       return open(6, "admin", `An admin to approve bill ${bill.billNumber}${bill.totalAmount ? ` (${formatCurrency(Number(bill.totalAmount))})` : ""}${many}.${restNote}`,
         "Approve it on the bill page.", bill.createdAt ?? behind.deliveredAt, BILL_APPROVE_LATE_DAYS,
         { label: `Open ${bill.billNumber}`, href: `/procurement/bills/${bill.id}` });

@@ -98,6 +98,26 @@ describe("materialRequestNextStep", () => {
     expect(current(n)).toBe("Invoice in");
   });
 
+  it("several bills on one PO: the one still awaiting approval wins over a paid or approved one", () => {
+    const n = materialRequestNextStep(approvedMr([po({ status: "invoice_approved", delivered: true, bills: [
+      { id: "b1", billNumber: "B/1", approvalStatus: "approved", paymentStatus: "paid" },
+      { id: "b2", billNumber: "B/2", approvalStatus: "approved", paymentStatus: "unpaid" },
+      { id: "b3", billNumber: "B/3", approvalStatus: "pending", paymentStatus: "unpaid" },
+    ] })]), NOW)!;
+    expect(n.actor).toBe("admin");
+    expect(n.action?.href).toBe("/procurement/bills/b3");
+  });
+
+  it("several bills on one PO: one paid, one approved and unpaid is still Accounts, not finished", () => {
+    const n = materialRequestNextStep(approvedMr([po({ status: "invoice_approved", delivered: true, bills: [
+      { id: "b1", billNumber: "B/1", approvalStatus: "approved", paymentStatus: "paid" },
+      { id: "b2", billNumber: "B/2", approvalStatus: "approved", paymentStatus: "unpaid" },
+    ] })]), NOW)!;
+    expect(n.finished).toBe(false);
+    expect(n.actor).toBe("accounts");
+    expect(n.action?.href).toBe("/procurement/bills/b2");
+  });
+
   it("several POs: follows the one furthest behind", () => {
     const paid = po({ id: "a", poNumber: "PO-1", status: "invoice_approved", delivered: true,
       bills: [{ id: "b", billNumber: "B/1", approvalStatus: "approved", paymentStatus: "paid" }] });
