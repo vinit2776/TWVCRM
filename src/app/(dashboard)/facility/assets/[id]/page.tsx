@@ -703,17 +703,19 @@ export default function AssetDetailPage({ params }: { params: Promise<{ id: stri
                             )}
                           </div>
                           <div className="text-right shrink-0 space-y-1">
-                            <div className="text-sm font-semibold">{formatCurrency(c.total_ordered_amount)}</div>
+                            {c.total_ordered_amount != null && <div className="text-sm font-semibold">{formatCurrency(c.total_ordered_amount)}</div>}
                             <div className="text-xs text-muted-foreground">
                               {c.amc_visits_used}{c.amc_visits_covered ? ` / ${c.amc_visits_covered}` : ""} preventive visits
                             </div>
-                            <Link
-                              href={`/procurement/orders/${c.id}`}
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                              onClick={() => pushTrailEntry({ href: `/procurement/orders/${c.id}`, label: c.po_number })}
-                            >
-                              View PO <ExternalLink className="h-3 w-3" />
-                            </Link>
+                            {c.total_ordered_amount != null && (
+                              <Link
+                                href={`/procurement/orders/${c.id}`}
+                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                onClick={() => pushTrailEntry({ href: `/procurement/orders/${c.id}`, label: c.po_number })}
+                              >
+                                View PO <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            )}
                           </div>
                         </div>
 
@@ -962,17 +964,19 @@ export default function AssetDetailPage({ params }: { params: Promise<{ id: stri
                             </div>
                           </div>
                           <div className="text-right shrink-0 space-y-1">
-                            <div className="text-sm font-semibold">{formatCurrency(c.total_ordered_amount)}</div>
+                            {c.total_ordered_amount != null && <div className="text-sm font-semibold">{formatCurrency(c.total_ordered_amount)}</div>}
                             <div className="text-xs text-muted-foreground">
                               {c.amc_visits_used}{c.amc_visits_covered ? ` / ${c.amc_visits_covered}` : ""} preventive visits
                             </div>
-                            <Link
-                              href={`/procurement/orders/${c.id}`}
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                              onClick={() => pushTrailEntry({ href: `/procurement/orders/${c.id}`, label: c.po_number })}
-                            >
-                              View PO <ExternalLink className="h-3 w-3" />
-                            </Link>
+                            {c.total_ordered_amount != null && (
+                              <Link
+                                href={`/procurement/orders/${c.id}`}
+                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                onClick={() => pushTrailEntry({ href: `/procurement/orders/${c.id}`, label: c.po_number })}
+                              >
+                                View PO <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            )}
                           </div>
                         </div>
 

@@ -8,6 +8,8 @@ import {
   type AddonSyncReport,
 } from "@/lib/contract-addon-server";
 import type { AddonTerms } from "@/lib/addon-billing";
+import { CONTRACT_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
@@ -83,6 +85,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "You do not have permission to add add-ons");
+  if (denied) return denied;
 
   const body = await req.json();
   const result = addonSchema.safeParse(body);
@@ -140,6 +144,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "You do not have permission to change add-ons");
+  if (denied) return denied;
 
   const parsed = patchSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });

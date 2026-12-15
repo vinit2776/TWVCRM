@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { hasStaffAccess, INACTIVE_REASON } from "@/lib/account-access";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
@@ -19,7 +20,10 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith("/noc") ||
     pathname.startsWith("/verify") ||
     pathname === "/offline" ||
-    pathname.startsWith("/asset");
+    pathname.startsWith("/asset") ||
+    // Arrives with the reset link's tokens in the URL fragment, which the server
+    // never sees, and must also open for someone already signed in.
+    pathname === "/reset-password";
 
   if (isApiRoute || isPublicRoute) {
     // Still need to return the supabaseResponse so cookie mutations propagate
@@ -61,13 +65,15 @@ export async function updateSession(request: NextRequest) {
 
   const isAuthRoute =
     pathname.startsWith("/login") ||
-    pathname.startsWith("/signup") ||
     pathname.startsWith("/forgot-password");
 
   // If user is not signed in and trying to access a protected page → login
   if (!user && !isAuthRoute) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    // Remember the page asked for, so a shared link still lands there after sign-in.
+    url.search = "";
+    url.searchParams.set("next", `${pathname}${request.nextUrl.search}`);
     return NextResponse.redirect(url);
   }
 
@@ -76,6 +82,27 @@ export async function updateSession(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";
     return NextResponse.redirect(url);
+  }
+
+  // A login is not staff until an admin activates it: self-created logins get
+  // an inactive row (migration 00798) and a deactivated colleague has one too.
+  if (user && !isAuthRoute) {
+    const { data: row, error } = await supabase
+      .from("users")
+      .select("is_active")
+      .eq("auth_id", user.id)
+      .maybeSingle();
+    // A failed read (error) is treated as "unknown", not "no access".
+    if (!hasStaffAccess(error ? undefined : row)) {
+      await supabase.auth.signOut();
+      const url = request.nextUrl.clone();
+      url.pathname = "/login";
+      url.search = "";
+      url.searchParams.set("reason", INACTIVE_REASON);
+      const res = NextResponse.redirect(url);
+      supabaseResponse.cookies.getAll().forEach((c) => res.cookies.set(c));
+      return res;
+    }
   }
 
   return supabaseResponse;

@@ -1,5 +1,8 @@
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
+import { CASE_DOCUMENT_REVIEW_ROLES } from "@/lib/constants";
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { reviewCaseDocumentSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
 
@@ -59,8 +62,7 @@ export async function POST(
     .eq("auth_id", user.id)
     .single();
 
-  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
-  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+  if (!dbUser || !(CASE_DOCUMENT_REVIEW_ROLES as readonly string[]).includes(dbUser.role)) {
     return NextResponse.json({ error: "Not authorized to review documents" }, { status: 403 });
   }
 
@@ -106,6 +108,9 @@ export async function POST(
       },
     });
   }
+
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
+  await activateCaseIfReady(await createAdminClient(), caseId, "document_reviewed");
 
   return NextResponse.json({ data: updatedDoc });
 }

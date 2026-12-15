@@ -45,6 +45,7 @@ import {
   STATUS_ACTION_PRIORITY, getTatStatus, SCOPE_LABEL,
 } from "@/lib/facility-ui";
 import { FacilityPhotoUpload, type FacilityUploadedPhoto } from "@/components/facility/photo-upload";
+import { TaskSpendCard } from "@/components/facility/task-spend-card";
 import { LifecycleStepper } from "@/components/facility/lifecycle-stepper";
 import { ComplaintLinkCard } from "@/components/facility/complaint-link-card";
 import { MentionTextarea, type MentionUser } from "@/components/facility/mention-textarea";
@@ -202,6 +203,12 @@ export default function FacilityIssueDetailPage({ params }: { params: Promise<{ 
     if (res.ok) setIssue(json.data);
     else toast.error(json.error || "Failed to load issue");
     setLoading(false);
+  };
+
+  // Reload without the full-page spinner, so the timeline updates and the page keeps its place.
+  const refreshIssueQuietly = async () => {
+    const res = await fetch(`/api/facility/issues/${id}`);
+    if (res.ok) setIssue((await res.json()).data);
   };
 
   const saveTitle = async () => {
@@ -1017,6 +1024,8 @@ export default function FacilityIssueDetailPage({ params }: { params: Promise<{ 
               </div>
             )}
           </section>
+
+          <TaskSpendCard issueId={issue.id} issueNumber={issue.issue_number} title={issue.title} onChanged={refreshIssueQuietly} />
 
           {/* Photos */}
           <section className="rounded-lg border bg-card p-4 space-y-2">

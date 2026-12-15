@@ -264,7 +264,7 @@ export function StampUploadedDocument({ caseId, agreementId, signedDocumentId, o
             <DialogDescription>
               Click the page below where TWV&apos;s signature and seal should go on the signed copy already
               uploaded. The customer&apos;s signature is kept, ref {stampRef}. This does not go through Leegality.
-              You can undo it afterward from &quot;Cancel sign &amp; seal&quot;.
+              Check the position carefully: with the customer&apos;s signature on the page, the stamp can&apos;t be cancelled afterwards.
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">

@@ -182,6 +182,122 @@ export function paymentEvent(p: PaymentRow, statementNumber: string, formatMoney
   };
 }
 
+/** Money received against a proposal itself: its security deposit or first-month payment. */
+export interface ProposalReceiptRow {
+  id: string;
+  proposalId: string;
+  proposalNumber: string;
+  kind: "deposit" | "first_payment";
+  amount: number;
+  at: string;
+  mode?: string | null;
+  reference?: string | null;
+  recordedBy?: string | null;
+}
+
+export function proposalReceiptEvent(r: ProposalReceiptRow, formatMoney: (n: number) => string): TimelineEvent {
+  const online = r.mode === "razorpay" && !r.recordedBy;
+  const detail = [r.mode?.replace(/_/g, " ").toUpperCase(), online ? "(paid online)" : null, r.reference ? `· ref ${r.reference}` : null]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    id: `receipt-${r.kind}-${r.id}`,
+    at: r.at,
+    group: "money",
+    title: `${r.kind === "deposit" ? "Security deposit" : "First payment"} ${formatMoney(r.amount)} received`,
+    detail: detail || null,
+    actor: online ? null : (r.recordedBy ?? null),
+    actorKind: online ? "customer" : "team",
+    links: [{ label: r.proposalNumber, href: `/proposals/${r.proposalId}` }],
+  };
+}
+
+export interface ProposalMoneyRow {
+  id: string;
+  proposal_number: string;
+  deposit_payment_status?: string | null;
+  deposit_payment_amount?: number | string | null;
+  deposit_payment_received_at?: string | null;
+  deposit_payment_medium?: string | null;
+  deposit_payment_reference?: string | null;
+  deposit_recorder?: Person;
+  payment_status?: string | null;
+  payment_amount?: number | string | null;
+  payment_received_at?: string | null;
+  payment_medium?: string | null;
+  payment_reference?: string | null;
+  payment_recorder?: Person;
+}
+
+export interface DepositPartRow {
+  id: string;
+  proposal_id: string;
+  paid_amount: number | string | null;
+  paid_at: string | null;
+  payment_medium?: string | null;
+  payment_reference?: string | null;
+  recorder?: Person;
+}
+
+export interface FirstPaymentReceiptRow {
+  id: string;
+  proposal_id: string;
+  amount: number | string;
+  received_at: string;
+  payment_medium?: string | null;
+  payment_reference?: string | null;
+  recorder?: Person;
+}
+
+/**
+ * One entry per receipt. Parts and first-payment receipts are listed
+ * individually; the proposal's own paid fields are only used where there are no
+ * such rows (a single full payment). A first payment marked paid by its proforma
+ * statement ("statement:…") is already listed as that statement's payment.
+ */
+export function proposalReceipts(
+  proposals: ProposalMoneyRow[],
+  parts: DepositPartRow[],
+  firstReceipts: FirstPaymentReceiptRow[],
+): ProposalReceiptRow[] {
+  const numberOf = new Map(proposals.map((p) => [p.id, p.proposal_number]));
+  const out: ProposalReceiptRow[] = [];
+
+  for (const r of parts) {
+    if (!r.paid_at || !Number(r.paid_amount)) continue;
+    out.push({
+      id: r.id, proposalId: r.proposal_id, proposalNumber: numberOf.get(r.proposal_id) ?? "proposal", kind: "deposit",
+      amount: Number(r.paid_amount), at: r.paid_at, mode: r.payment_medium, reference: r.payment_reference, recordedBy: r.recorder?.full_name,
+    });
+  }
+  for (const r of firstReceipts) {
+    out.push({
+      id: r.id, proposalId: r.proposal_id, proposalNumber: numberOf.get(r.proposal_id) ?? "proposal", kind: "first_payment",
+      amount: Number(r.amount), at: r.received_at, mode: r.payment_medium, reference: r.payment_reference, recordedBy: r.recorder?.full_name,
+    });
+  }
+
+  const hasParts = new Set(parts.filter((r) => r.paid_at).map((r) => r.proposal_id));
+  const hasFirst = new Set(firstReceipts.map((r) => r.proposal_id));
+  for (const p of proposals) {
+    if (!hasParts.has(p.id) && p.deposit_payment_status === "paid" && p.deposit_payment_received_at && Number(p.deposit_payment_amount)) {
+      out.push({
+        id: p.id, proposalId: p.id, proposalNumber: p.proposal_number, kind: "deposit",
+        amount: Number(p.deposit_payment_amount), at: p.deposit_payment_received_at, mode: p.deposit_payment_medium,
+        reference: p.deposit_payment_reference, recordedBy: p.deposit_recorder?.full_name,
+      });
+    }
+    if (!hasFirst.has(p.id) && p.payment_status === "paid" && p.payment_received_at && Number(p.payment_amount) && !p.payment_reference?.startsWith("statement:")) {
+      out.push({
+        id: p.id, proposalId: p.id, proposalNumber: p.proposal_number, kind: "first_payment",
+        amount: Number(p.payment_amount), at: p.payment_received_at, mode: p.payment_medium,
+        reference: p.payment_reference, recordedBy: p.payment_recorder?.full_name,
+      });
+    }
+  }
+  return out;
+}
+
 export interface HandoverJobRow {
   id: string;
   kind: string;

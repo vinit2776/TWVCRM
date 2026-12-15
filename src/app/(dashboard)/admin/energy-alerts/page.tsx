@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
-import { REMINDER_LABELS, type ReminderSchedule } from "@/lib/energy-alerts/engine";
+import { marginKw, outOfRange, REMINDER_LABELS, type ReminderSchedule } from "@/lib/energy-alerts/engine";
 import { ACK_REASONS } from "@/lib/energy-alerts/schema";
 import type { BacktestResult } from "@/lib/energy-alerts/backtest";
 import type { CurvePreview } from "@/lib/energy-alerts/preview";
@@ -135,7 +135,7 @@ export default function EnergyAlertsPage() {
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2"><Zap className="h-5 w-5" /> Energy alerts</h1>
           <p className="text-sm text-muted-foreground max-w-2xl">
-            Compares each 15-minute slot with what is usual for that slot and emails when it strays past your tolerance.
+            Compares each 15-minute slot with the normal range for that time of day and emails when it goes outside it.
             A deviation that carries on is one alert, not one per slot.
           </p>
         </div>
@@ -166,7 +166,7 @@ export default function EnergyAlertsPage() {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead><tr className="text-left text-xs text-muted-foreground border-b">
-                  <th className="py-2 pr-3">Rule</th><th className="pr-3">Location</th><th className="pr-3">Tolerance</th><th className="pr-3">Mode</th>
+                  <th className="py-2 pr-3">Rule</th><th className="pr-3">Location</th><th className="pr-3">Margin</th><th className="pr-3">Mode</th>
                   <th className="pr-3">Emails 7d</th><th className="pr-3">On</th><th />
                 </tr></thead>
                 <tbody>
@@ -175,16 +175,16 @@ export default function EnergyAlertsPage() {
                       <td className="py-2 pr-3">
                         <div className="font-medium">{r.name}</div>
                         <div className="text-xs text-muted-foreground">
-                          Average power (kW){meterOf(r.location_id) ? <> of meter {meterOf(r.location_id)}</> : null}, per 15-min slot vs usual
+                          Average power (kW){meterOf(r.location_id) ? <> of meter {meterOf(r.location_id)}</> : null}, per 15-min slot vs normal range
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          Triggers beyond ±{r.tolerance_pct}% and ≥{r.min_kw} kW, for {r.persist_slots * 15} min
+                          Triggers past the normal range by {r.tolerance_pct}% and ≥{r.min_kw} kW, for {r.persist_slots * 15} min
                           {r.has_open_episode && <Badge variant="outline" className="ml-2 bg-red-50 text-red-800 border-red-300">Open</Badge>}
                           {r.muted_until && new Date(r.muted_until) > new Date() && <Badge variant="outline" className="ml-2">Muted until {ist(r.muted_until)}</Badge>}
                         </div>
                       </td>
                       <td className="pr-3">{r.location?.name ?? "—"}</td>
-                      <td className="pr-3">±{r.tolerance_pct}%</td>
+                      <td className="pr-3">{r.tolerance_pct}%</td>
                       <td className="pr-3"><Badge variant="outline" className={r.mode === "live" ? STATUS_BADGE.sent : STATUS_BADGE.test}>{r.mode === "live" ? "Live" : "Test"}</Badge></td>
                       <td className="pr-3 tabular-nums">{r.emails_7d}</td>
                       <td className="pr-3">
@@ -274,8 +274,8 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
   const seq = useRef(0);
 
   const key = useMemo(
-    () => [form.location_id, form.tolerance_pct, form.min_kw, form.direction, form.persist_slots, form.recover_slots, form.reminder_schedule, form.daily_cap].join("|"),
-    [form.location_id, form.tolerance_pct, form.min_kw, form.direction, form.persist_slots, form.recover_slots, form.reminder_schedule, form.daily_cap]);
+    () => [form.location_id, form.tolerance_pct, form.min_kw, form.direction, form.persist_slots, form.recover_slots, form.reminder_schedule, form.daily_cap, form.send_resolved].join("|"),
+    [form.location_id, form.tolerance_pct, form.min_kw, form.direction, form.persist_slots, form.recover_slots, form.reminder_schedule, form.daily_cap, form.send_resolved]);
 
   useEffect(() => {
     if (!form.location_id) return;
@@ -286,7 +286,7 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
         const res = await api<{ data: BacktestResult }>("/api/energy-alerts/backtest", {
           method: "POST",
           body: JSON.stringify({ location_id: form.location_id, tolerance_pct: form.tolerance_pct, min_kw: form.min_kw, direction: form.direction,
-            persist_slots: form.persist_slots, recover_slots: form.recover_slots, reminder_schedule: form.reminder_schedule, daily_cap: form.daily_cap }),
+            persist_slots: form.persist_slots, recover_slots: form.recover_slots, reminder_schedule: form.reminder_schedule, daily_cap: form.daily_cap, send_resolved: form.send_resolved }),
         });
         if (mine === seq.current) { setBt(res.data); setBtErr(null); }
       } catch (err) {
@@ -313,16 +313,19 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
     return () => { live = false; };
   }, [form.location_id]);
 
-  // The band is applied here, not on the server, so dragging a slider redraws instantly.
-  const chart = useMemo(() => (curve?.slots ?? []).map((sl) => {
-    const t = sl.typical;
-    const half = t == null ? null : Math.max((t * form.tolerance_pct) / 100, form.min_kw);
-    const hi = t == null || half == null ? null : form.direction === "low" ? t : t + half;
-    const lo = t == null || half == null ? null : form.direction === "high" ? t : Math.max(0, t - half);
-    const out = sl.actual != null && t != null && half != null &&
-      ((form.direction !== "low" && sl.actual > t + half) || (form.direction !== "high" && sl.actual < t - half));
-    return { k: sl.k, time: sl.time, typical: t, actual: sl.actual, band: lo != null && hi != null ? [lo, hi] : null, lo, hi, outActual: out ? sl.actual : null };
-  }), [curve, form.tolerance_pct, form.min_kw, form.direction]);
+  // The margin is applied here, not on the server, so dragging a slider redraws instantly.
+  const chart = useMemo(() => {
+    const p = { tolerancePct: form.tolerance_pct, minKw: form.min_kw, direction: form.direction, persistSlots: 1, recoverSlots: 1, reminder: "none" as const };
+    return (curve?.slots ?? []).map((sl) => {
+      const t = sl.typical;
+      const low = sl.low ?? t;
+      const high = sl.high ?? t;
+      const hi = low == null || high == null ? null : form.direction === "low" ? high : high + marginKw(high, p);
+      const lo = low == null || high == null ? null : form.direction === "high" ? low : Math.max(0, low - marginKw(low, p));
+      const out = sl.actual != null && low != null && high != null && outOfRange(sl.actual, low, high, p) !== 0;
+      return { k: sl.k, time: sl.time, typical: t, actual: sl.actual, band: lo != null && hi != null ? [lo, hi] : null, lo, hi, outActual: out ? sl.actual : null };
+    });
+  }, [curve, form.tolerance_pct, form.min_kw, form.direction]);
   const latest = curve?.lastSlot != null ? chart[curve.lastSlot] : null;
   const fmtKw = (n: number | null | undefined) => (n == null ? "—" : `${n.toFixed(1)} kW`);
 
@@ -337,7 +340,7 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
       <CardContent className="space-y-4">
         <div className="rounded-md border border-[#9FC9CC] bg-[#E6F2F3] p-3 text-sm">
           <b>What this watches:</b> the <b>average power (kW)</b> of {curve ? <><b>meter {curve.meter.deviceId}</b> at <b>{curve.meter.name}</b></> : "the location's default OneGrid meter"},
-          measured for each <b>15-minute slot</b> and compared with what is <b>usual for that same slot</b>. Nothing else (not voltage, cost or the day&apos;s total) is monitored.
+          measured for each <b>15-minute slot</b> and compared with the <b>normal range for that time</b>: what recent days of the same kind actually reached within 30 minutes of it. Nothing else (not voltage, cost or the day&apos;s total) is monitored.
           {curveBusy && <Loader2 className="ml-2 inline h-3 w-3 animate-spin" />}
           {curveErr && <span className="block text-red-700 mt-1">{curveErr}</span>}
         </div>
@@ -351,10 +354,10 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
             {locations.length === 0 && <p className="text-xs text-muted-foreground mt-1">No location has OneGrid enabled yet.</p>}
             {loc && !loc.onegrid_default_device_id && <p className="text-xs text-red-700 mt-1">Choose this location&apos;s default meter on the Locations page first; without it nothing can be judged.</p>}
           </div>
-          <div><Label>Tolerance: ±{form.tolerance_pct}%</Label>
+          <div><Label>Margin beyond the normal range: {form.tolerance_pct}%</Label>
             <input type="range" className="w-full accent-[#015E65]" min={2} max={30} value={form.tolerance_pct} onChange={(e) => set("tolerance_pct", +e.target.value)} />
-            <p className="text-xs text-muted-foreground">How far from usual is still fine.</p></div>
-          <div><Label>Ignore swings smaller than: {form.min_kw} kW</Label>
+            <p className="text-xs text-muted-foreground">How far outside the normal range is still fine.</p></div>
+          <div><Label>And at least: {form.min_kw} kW beyond it</Label>
             <input type="range" className="w-full accent-[#015E65]" min={0} max={8} step={0.5} value={form.min_kw} onChange={(e) => set("min_kw", +e.target.value)} />
             <p className="text-xs text-muted-foreground">Stops a few percent of a small night load from firing.</p></div>
           <div><Label>Alert when usage is</Label>
@@ -372,7 +375,7 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>{[2, 4, 8].map((n) => <SelectItem key={n} value={String(n)}>{n * 15} min back to normal</SelectItem>)}</SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">&ldquo;Normal&rdquo; = well inside tolerance (under 60% of it). Dips in between don&apos;t close the alert.</p></div>
+            <p className="text-xs text-muted-foreground">&ldquo;Normal&rdquo; = back inside the normal range, or past it by under 60% of the trigger margin.</p></div>
           <div><Label>Reminders while still not fixed</Label>
             <Select value={form.reminder_schedule} onValueChange={(v) => set("reminder_schedule", v as ReminderSchedule)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -393,7 +396,7 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
 
         {curve && (
           <div className="rounded-md border p-3 space-y-2">
-            <div className="text-sm font-medium">Today at {curve.meter.name}: usual power and where this rule would trigger</div>
+            <div className="text-sm font-medium">Today at {curve.meter.name}: normal power and where this rule would trigger</div>
             {!curve.enough && (
               <p className="text-sm text-amber-800 bg-amber-50 border border-amber-300 rounded p-2">
                 Only {curve.peers} comparable day{curve.peers === 1 ? "" : "s"} of history so far for {curve.dayLabel} (need {curve.minPeers}). Until there are enough,
@@ -430,11 +433,11 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
                   </ResponsiveContainer>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Usual = median of this slot over the last 30 days, from {curve.peers} comparable day{curve.peers === 1 ? "" : "s"} ({curve.dayLabel}).
+                  Normal range and usual (median) come from the last 30 days: {curve.peers} comparable day{curve.peers === 1 ? "" : "s"} ({curve.dayLabel}).
                   {latest && latest.typical != null && curve.lastSlot != null && (
-                    <> Latest completed slot {latest.time}: <b>{fmtKw(latest.actual)}</b> against a usual of <b>{fmtKw(latest.typical)}</b>; this rule triggers{" "}
+                    <> Latest completed slot {latest.time}: <b>{fmtKw(latest.actual)}</b>, usual <b>{fmtKw(latest.typical)}</b>; this rule triggers{" "}
                       {form.direction !== "low" && <>above <b>{fmtKw(latest.hi)}</b></>}{form.direction === "both" && " or "}{form.direction !== "high" && <>below <b>{fmtKw(latest.lo)}</b></>} for this slot
-                      {latest.outActual != null ? " — so it is outside the band right now." : " — so it is inside the band."}</>
+                      {latest.outActual != null ? " — so it would trigger right now." : " — so it would not trigger."}</>
                   )}
                 </p>
               </>
@@ -443,7 +446,7 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
         )}
 
         <div className="rounded-md bg-muted/50 p-3 text-sm">
-          <b>In plain words:</b> email <b>{form.recipients || "nobody yet"}</b> when the average power (kW) of <b>{meterText}</b> is <b>{dirText}</b> the usual for that 15-minute slot
+          <b>In plain words:</b> email <b>{form.recipients || "nobody yet"}</b> when the average power (kW) of <b>{meterText}</b> is <b>{dirText}</b> the normal range for that time
           by more than <b>{form.tolerance_pct}%</b> and by at least <b>{form.min_kw} kW</b>, for <b>{form.persist_slots * 15} minutes</b> in a row. Then stay quiet: reminders {REMINDER_LABELS[form.reminder_schedule]},
           fixed after <b>{form.recover_slots * 15} minutes</b> back to normal, at most <b>{form.daily_cap}</b> emails a day. {form.mode === "test" ? <b>Test mode: nothing is sent.</b> : <b>Live.</b>}
         </div>
@@ -465,8 +468,8 @@ function RuleEditor({ form, set, locations, saving, onSave, onCancel }: {
                 ))}
               </div>
               <p className="text-xs text-muted-foreground mt-2">
-                {perDay != null && perDay > 2 ? "That is a lot of email. Try a wider tolerance, a higher kW floor, or a longer “must last for”."
-                  : perDay != null && perDay < 0.2 ? "Very quiet. To hear about smaller drifts, tighten the tolerance."
+                {perDay != null && perDay > 2 ? "That is a lot of email. Try a wider margin, a higher kW floor, or a longer “must last for”."
+                  : perDay != null && perDay < 0.2 ? "Very quiet. To hear about smaller drifts, tighten the margin."
                   : "A sensible volume."}
               </p>
             </>

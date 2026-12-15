@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { canDecideEntry, nextStatusOnApprove, resubmitStage, type EntryStage } from "@/lib/petty-cash-approval";
 import { createNotification } from "@/lib/in-app-notifications";
 import { getPettyCashPolicy } from "@/lib/petty-cash-policy-server";
+import { pettySpendBlockReason } from "@/lib/task-spend-server";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -92,6 +93,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     }
 
     const { date, amount, category_id, description } = resubmit.data;
+
+    // An expense that pays a task spend cannot grow past what was approved.
+    if (entry.task_spend_pr_id) {
+      const block = await pettySpendBlockReason(createAdminClient(), entry.task_spend_pr_id, amount, id);
+      if (block.reason) return NextResponse.json({ error: block.reason }, { status: 422 });
+    }
 
     // Back to the stage that rejected it (see resubmitStage for when it restarts at the manager).
     const { data: lastRejection } = await supabase

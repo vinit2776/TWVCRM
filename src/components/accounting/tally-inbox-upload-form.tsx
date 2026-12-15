@@ -11,7 +11,8 @@
  * server-side (the source of truth). Don't trust the client.
  */
 
-import { useMemo, useState } from "react";
+import { InvoiceReferenceDocs } from "@/components/cases/invoice-reference-docs";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Upload, Loader2, AlertCircle, Sparkles, Eye } from "lucide-react";
 import { formatCurrency, formatDate, preventEnterSubmit } from "@/lib/utils";
@@ -90,7 +91,10 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const [unverifiedOverride, setUnverifiedOverride] = useState(false);
   // Replacing an invoice the customer already has takes two steps by the same
   // user: fill in + give a reason, then retype the old invoice number to confirm.
-  const replaceSent = replace && row.handoff_state !== "ready_to_send";
+  // An invoice can have reached the customer while the state still says
+  // "ready to send" (the old bridge sweep emailed some itself), so delivery
+  // counts too. The server re-checks this and has the final say.
+  const replaceSent = replace && (row.handoff_state !== "ready_to_send" || !!row.delivered_at || !!row.gst_invoice_sent_at);
   const oldInvoiceNumber = row.latest_upload?.tally_invoice_number ?? "";
   const [replaceReason, setReplaceReason] = useState("");
   const [confirmStep, setConfirmStep] = useState(false);
@@ -98,6 +102,12 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const [sendStep, setSendStep] = useState(false);
   const [confirmNumber, setConfirmNumber] = useState("");
   const [confirmTick, setConfirmTick] = useState(false);
+  // People took the retype box for part of the text and typed the number only
+  // in the first step, so the cursor goes straight into it when step 2 opens.
+  const confirmInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (confirmStep) confirmInputRef.current?.focus();
+  }, [confirmStep]);
   // What the customer will be emailed on replace — same builder as the resend route.
   const customerRecipients = Array.from(new Set(
     [lead?.email, ...(lead?.billing_emails ?? [])].filter((e): e is string => !!e),
@@ -147,7 +157,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   const confirmOk = confirmTick && numberMatches;
   // Why "Confirm and replace" is still disabled, shown next to it so it never fails silently.
   const confirmHints = [
-    ...(!numberMatches ? [`Type the invoice number ${invoiceNumber.trim() || "you are uploading"} in the box above.`] : []),
+    ...(!numberMatches ? [`Type the invoice number ${invoiceNumber.trim() || "you are uploading"} again in the red box above (typing it in step 1 is not enough).`] : []),
     ...(!confirmTick ? ["Tick the acknowledgement box."] : []),
   ];
   const [pdfFile, setPdfFile] = useState<File | null>(null);
@@ -162,12 +172,14 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
   // Null = not checked yet (no PO number expected, or PDF text couldn't be
   // read at all). Only meaningful once autofillSource is set.
   const [poNumberFound, setPoNumberFound] = useState<boolean | null>(null);
+  const [caseNumberFound, setCaseNumberFound] = useState<boolean | null>(null);
 
   async function runAutofill(file: File) {
     setExtracting(true);
     setAutofillSource(null);
     setBridgeMatched(false);
     setPoNumberFound(null);
+    setCaseNumberFound(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -183,6 +195,7 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
       }
       const data = (await res.json()) as ExtractResponse;
       setPoNumberFound(data.po_number_found);
+      setCaseNumberFound(data.case_number_found ?? null);
       setInvoicePeriodMonths(data.invoice_period_months ?? []);
       setPeriodOverride(false);
       setNameFoundOnPdf(data.party_name_found ?? null);
@@ -484,12 +497,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 cross-check it against the Tally amount before uploading. It's
                 merged into the invoice PDF automatically at upload; nothing to
                 do here beyond looking. */}
-            {(row.line_items.statement_type as string) === "reimbursement" && row.supporting_documents_count > 0 && (
+            {["reimbursement", "vo_case"].includes(row.line_items.statement_type as string) && row.supporting_documents_count > 0 && (
               <ReimbursementSupportingDocuments
                 statementId={row.statement_id}
                 count={row.supporting_documents_count}
                 triggerClassName="flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
               />
+            )}
+            {/* Attach before uploading: the upload is what merges them in. */}
+            {row.case && (row.line_items.statement_type as string) === "vo_case" && row.case.bill_to === "aggregator" && (
+              <InvoiceReferenceDocs caseId={row.case.id} />
             )}
             {/* When the buyer is the aggregator, nothing else on this row says
                 which referred client the fee is for. Statements created before
@@ -502,6 +519,20 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                 </span>
                 <span className="font-mono"> · {row.case.case_number}</span>
               </div>
+            )}
+            {row.case && (
+              <button
+                type="button"
+                className="text-xs underline text-muted-foreground"
+                onClick={() => {
+                  navigator.clipboard.writeText(row.case!.case_number).then(
+                    () => toast.success("Case number copied"),
+                    () => toast.error("Could not copy"),
+                  );
+                }}
+              >
+                Copy case number {row.case.case_number} for the Tally invoice
+              </button>
             )}
           </div>
           <table className="w-full">
@@ -592,6 +623,9 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
                       {p.payment_reference && <span className="text-muted-foreground"> · {p.payment_reference}</span>}
                       {p.razorpay_payment_id && <span className="text-muted-foreground"> · {p.razorpay_payment_id}</span>}
                       <span className="text-muted-foreground"> · {p.payment_date}</span>
+                      {p.receipt_amount ? (
+                        <span className="block text-muted-foreground">Part of one receipt of {formatCurrency(p.receipt_amount)}</span>
+                      ) : null}
                     </td>
                     <td className="text-right tabular-nums">{formatCurrency(p.amount)}</td>
                   </tr>
@@ -635,6 +669,16 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
 
       {/* PO number verification — only meaningful once a PDF was read (autofillSource
           set) and the statement actually has a PO number to check for. */}
+      {row.case && caseNumberFound === false && (
+        <div className="text-xs rounded border p-2 flex items-start gap-1.5 bg-amber-50 border-amber-200 text-amber-900">
+          <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" aria-hidden />
+          <span>
+            Case number <span className="font-mono">{row.case.case_number}</span> was not found on this invoice.
+            Add it to the Tally invoice if you can. You can still upload this one.
+          </span>
+        </div>
+      )}
+
       {row.po_number && autofillSource && autofillSource !== "manual" && poNumberFound !== null && (
         <div
           className={`text-xs rounded border p-2 flex items-start gap-1.5 ${
@@ -937,12 +981,18 @@ export function TallyInboxUploadForm({ row, onUploaded, onCancel, replace = fals
           <div className="font-semibold text-red-900">The customer will be notified with the new attachment</div>
           <CustomerEmailPreview preview={resendPreview} heading="Email the customer will receive" />
           <label className="block">
-            <span className="block mb-1">Type the invoice number you are uploading, <span className="font-mono font-semibold">{invoiceNumber.trim()}</span>, to confirm</span>
+            <span className="block mb-1 font-semibold">
+              Type the invoice number <span className="font-mono">{invoiceNumber.trim()}</span> again in this box to confirm
+            </span>
             <input
+              ref={confirmInputRef}
               type="text"
               value={confirmNumber}
               onChange={(e) => setConfirmNumber(e.target.value)}
-              className="w-full rounded border px-2 py-1.5 text-sm font-mono text-foreground"
+              placeholder={`Type ${invoiceNumber.trim() || "the invoice number"} here`}
+              className={`w-full rounded-md border-2 bg-white px-3 py-2 text-sm font-mono text-foreground shadow-sm placeholder:text-red-300 focus:outline-none focus:ring-2 ${
+                numberMatches ? "border-green-600 focus:ring-green-200" : "border-red-500 focus:ring-red-200"
+              }`}
               autoComplete="off"
               autoCapitalize="characters"
               autoCorrect="off"

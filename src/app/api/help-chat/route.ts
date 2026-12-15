@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { USER_ROLE_LABELS } from "@/lib/constants";
 import { HELP_CONTENT } from "@/lib/help-content";
 import { filterSectionsForRole } from "@/lib/help/role-filter";
@@ -76,7 +76,9 @@ export async function POST(request: NextRequest) {
   // on repeated blocked attempts is fine; only the count matters, not
   // precision at the boundary.
   const today = new Date().toISOString().slice(0, 10);
-  const { data: usageCount, error: usageError } = await supabase.rpc("increment_help_chat_usage", {
+  // Service role: the function is not executable by signed-in users, who could
+  // otherwise use up anyone's limit. p_user_id comes from the session above.
+  const { data: usageCount, error: usageError } = await createAdminClient().rpc("increment_help_chat_usage", {
     p_user_id: dbUser.id,
     p_day: today,
   });

@@ -64,7 +64,7 @@ export function draftProblem(d: DeductionDraft): string | null {
   const err = validateNewDeduction({ kind: d.kind, amount, gst, description: d.description });
   if (err) return err;
   if (d.kind === "credit_note" && !d.creditNoteFile && !d.creditNoteNumber.trim()) {
-    return "For a credit note, give its number or attach it (you can also add it later).";
+    return "A credit note needs its number or the file. If the vendor has not issued it yet, choose Discount or Damage recovery and attach the credit note later.";
   }
   return null;
 }
@@ -109,11 +109,13 @@ interface Props {
   /** Bill amount before GST and its GST, for the summary. */
   billTotal: number;
   billGst: number;
+  /** Deductions already accepted on this bill (the Add dialog on an existing bill), so the net shown is true. */
+  alreadyDeducted?: number;
   /** One claim only (the Add dialog on an existing bill): no Remove, no second claim. */
   single?: boolean;
 }
 
-export function BillDeductionsEditor({ drafts, onChange, gstRatePercent, billTotal, billGst, single }: Props) {
+export function BillDeductionsEditor({ drafts, onChange, gstRatePercent, billTotal, billGst, alreadyDeducted = 0, single }: Props) {
   const update = (key: string, patch: Partial<DeductionDraft>) =>
     onChange(drafts.map((d) => (d.key === key ? { ...d, ...patch } : d)));
 
@@ -122,7 +124,7 @@ export function BillDeductionsEditor({ drafts, onChange, gstRatePercent, billTot
     const g = d.kind === "damage_recovery" ? 0 : parseFloat(d.gst) || 0;
     return s + a + g;
   }, 0);
-  const gross = billTotal + billGst;
+  const gross = billTotal + billGst - alreadyDeducted;
 
   return (
     <div className="space-y-3">
@@ -243,7 +245,7 @@ export function BillDeductionsEditor({ drafts, onChange, gstRatePercent, billTot
 
       {drafts.length > 0 && gross > 0 && (
         <div className="ml-auto max-w-xs space-y-1 rounded-md border bg-white p-3 text-sm">
-          <div className="flex justify-between"><span className="text-muted-foreground">Invoice incl. GST</span><span>{formatCurrency(gross)}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">{alreadyDeducted > 0 ? "Payable after accepted deductions" : "Invoice incl. GST"}</span><span>{formatCurrency(gross)}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Deductions claimed</span><span>− {formatCurrency(claimedGross)}</span></div>
           <div className="flex justify-between border-t pt-1 font-semibold"><span>Net if all accepted</span><span>{formatCurrency(Math.max(0, gross - claimedGross))}</span></div>
           <p className="text-xs text-muted-foreground">Nothing is deducted until the approver accepts it.</p>

@@ -1,3 +1,6 @@
+import { agreementPrintGate } from "@/lib/agreement-print-gate";
+import { agreementInvoiceGate } from "@/lib/agreement-signing-gate";
+import { missingInvoiceRef, FINAL_COPY_NEEDS_INVOICE } from "@/lib/case-invoice-ref";
 import { NextRequest, NextResponse } from "next/server";
 import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -8,7 +11,7 @@ import {
   isLeegalitySigningEnabled,
 } from "@/lib/leegality";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
+import { completeESignedAgreement } from "@/lib/agreement-completion";
 
 /**
  * POST: Leegality e-stamp & e-sign operations (user-triggered)
@@ -42,9 +45,15 @@ export async function POST(
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("id")
+    .select("id, role")
     .eq("auth_id", user.id)
     .single();
+
+  // The same roles that may upload a signed copy.
+  const ALLOWED_ROLES = ["admin", "manager", "sales_rep", "office_admin"];
+  if (!dbUser || !ALLOWED_ROLES.includes(dbUser.role)) {
+    return NextResponse.json({ error: "Not authorized to manage e-signing" }, { status: 403 });
+  }
 
   const adminSupabase = await createAdminClient();
 
@@ -61,11 +70,6 @@ export async function POST(
     return NextResponse.json({ error: "L&L Agreement not found" }, { status: 404 });
   }
 
-  {
-    const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
-    if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
-  }
-
   switch (action) {
     case "initiate": {
       if (!["client_approved"].includes(agreement.status)) {
@@ -73,6 +77,27 @@ export async function POST(
           { error: "Agreement must be client approved before initiating e-signing" },
           { status: 400 }
         );
+      }
+
+      // Only starting is gated on the clause and address rules: a status check
+      // records a signature that has already happened, as the webhook does.
+      const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
+      if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
+
+      // Signing cannot start until the case invoice is paid — same rule as
+      // execution, checked before any Leegality call creates a signing link.
+      const unpaidMessage = await checkVoExecutionPaymentGate(supabase, caseId);
+      if (unpaidMessage) {
+        return NextResponse.json({ error: unpaidMessage }, { status: 403 });
+      }
+
+      const printBlock = await agreementPrintGate(supabase, caseId, agreement);
+      if (printBlock) return NextResponse.json({ error: printBlock }, { status: 409 });
+      const invoiceBlock = await agreementInvoiceGate(supabase, caseId, agreement);
+      if (invoiceBlock) return NextResponse.json({ error: invoiceBlock }, { status: 409 });
+
+      if (missingInvoiceRef(agreement.variables)) {
+        return NextResponse.json({ error: `${FINAL_COPY_NEEDS_INVOICE} Then regenerate the agreement.` }, { status: 409 });
       }
 
       if (!(await isLeegalitySigningEnabled(adminSupabase))) {
@@ -184,37 +209,33 @@ export async function POST(
         return NextResponse.json({ error: `Leegality error: ${message}` }, { status: 502 });
       }
 
-      // Update local status
+      // Completion is shared with the webhook: it stores the signed copy and
+      // executes only if the case is paid. Pressing this again after payment
+      // is how a held agreement is completed.
+      if (status.status === "COMPLETED") {
+        const completion = await completeESignedAgreement(adminSupabase, agreementId);
+        if (completion.outcome === "failed") {
+          return NextResponse.json({ error: completion.detail }, { status: 500 });
+        }
+        if (dbUser?.id && completion.outcome === "executed") {
+          logAudit(supabase, {
+            entityType: "case_agreement",
+            entityId: agreementId,
+            action: "update",
+            performedBy: dbUser.id,
+            changes: {
+              action: { old: null, new: "complete_leegality_signing" },
+              status: { old: agreement.status, new: "executed" },
+            },
+          });
+        }
+        return NextResponse.json({ data: status, completion });
+      }
+
       await supabase
         .from("case_agreements")
         .update({ leegality_status: status.status })
         .eq("id", agreementId);
-
-      // If completed, mark as executed — unless this case still needs a
-      // paid VO invoice first (src/lib/vo-execution-gate.ts). The customer
-      // already e-signed by this point, so record that, but hold status at
-      // its current value instead of flipping to 'executed'; accounts can
-      // complete it manually once payment lands.
-      if (status.status === "COMPLETED") {
-        const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-
-        await supabase
-          .from("case_agreements")
-          .update({
-            ...(gateError ? {} : { status: "executed", signed_at: new Date().toISOString() }),
-            leegality_status: "COMPLETED",
-          })
-          .eq("id", agreementId);
-
-        if (!gateError) {
-          await supabase
-            .from("cases")
-            .update({ ll_agreement_status: "executed" })
-            .eq("id", caseId);
-
-          await advanceCaseOnAgreementExecuted(supabase, caseId);
-        }
-      }
 
       return NextResponse.json({ data: status });
     }

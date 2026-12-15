@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, setCardNumber, employeeCosecId, generatePin } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { provisionFlags } from "@/lib/device-capabilities";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -44,7 +45,8 @@ export async function POST(request: NextRequest) {
   // Load all enabled entry_point devices
   const { data: devices, error: devErr } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, label, location_id, location:locations(name)")
+    // "*": supports_card / supports_pin may not exist until their migration is applied.
+    .select("*, location:locations(name)")
     .eq("is_enabled", true)
     .eq("device_category", "entry_point");
 
@@ -91,7 +93,9 @@ export async function POST(request: NextRequest) {
       continue;
     }
 
-    const pin = generatePin();
+    // No keypad, no PIN: a door with no display gets none generated, pushed or stored.
+    const flags = provisionFlags(dev);
+    const pin = flags.pin ? generatePin() : null;
 
     try {
       await provisionUser(device, {
@@ -99,10 +103,10 @@ export async function POST(request: NextRequest) {
         cosecRefId,
         name,
         userActive: true,
-        pin,
-        byPassFinger: true, // employees can use card or PIN without biometric requirement
+        pin: pin ?? undefined,
+        byPassFinger: flags.byPassFinger, // card or PIN can stand in until the fingerprint is enrolled; not on a fingerprint-only door
         card1: emp.nfc_card_number ?? undefined,
-        selfEnrollmentEnable: true,
+        selfEnrollmentEnable: flags.selfEnrollmentEnable,
       });
     } catch (err) {
       failed.push({

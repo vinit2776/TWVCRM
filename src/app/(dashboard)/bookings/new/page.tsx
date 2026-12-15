@@ -28,6 +28,9 @@ import {
 } from "@/components/bookings/new-booking";
 import type { CustomerSuggestion, ContractOption, AvailableSlot, OutstandingCharge, AppliedCredit } from "@/components/bookings/new-booking";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { formatCurrency } from "@/lib/utils";
+import type { BookingAggregator } from "@/lib/aggregator-booking";
 
 function NewBookingForm() {
   const router = useRouter();
@@ -105,6 +108,12 @@ function NewBookingForm() {
   const [paymentReference, setPaymentReference] = useState("");
   const [notes, setNotes] = useState("");
   const [aggregatorBookingId, setAggregatorBookingId] = useState("");
+  const [aggregatorMode, setAggregatorMode] = useState(false);
+  const [aggregators, setAggregators] = useState<BookingAggregator[]>([]);
+  const [aggregatorId, setAggregatorId] = useState("");
+  const [payerConfirmOpen, setPayerConfirmOpen] = useState(false);
+  const payerConfirmed = useRef(false);
+  const aggregator = aggregators.find((a) => a.id === aggregatorId) ?? null;
   const [purpose, setPurpose] = useState("");
   const [loiNumber, setLoiNumber] = useState("");
   const [accessProvidedBy, setAccessProvidedBy] = useState("");
@@ -353,6 +362,13 @@ function NewBookingForm() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minBookingMin]);
 
+  useEffect(() => {
+    fetch("/api/booking-aggregators?active=1")
+      .then(r => r.json())
+      .then(j => setAggregators(j.data || []))
+      .catch(() => setAggregators([]));
+  }, []);
+
   // Close suggestions on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -530,8 +546,31 @@ function NewBookingForm() {
     });
   };
 
+  // Switching who pays clears the other kind of customer, so nothing carries over unseen.
+  const chooseAggregatorMode = useCallback((on: boolean) => {
+    setAggregatorMode(on);
+    setAggregatorId("");
+    setCustomerType("walk_in");
+    setSelectedCustomer(null);
+    setCustomerSearchQuery("");
+    setContractId(""); setLeadId(""); setGuestName(""); setGuestEmail(""); setGuestPhone(""); setGuestCompany("");
+    setBookerGstNumber(""); setBookerPhone(""); setAggregatorBookingId("");
+    setAppliedCredit(null); setCollectAdvancePayment(false);
+  }, []);
+
+  const selectAggregator = useCallback((id: string) => {
+    setAggregatorId(id);
+    setBookerPhone(aggregators.find((a) => a.id === id)?.contact_mobile ?? "");
+  }, [aggregators]);
+
   // ── Submit ──────────────────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
+    if (aggregatorMode) {
+      if (!aggregator) { toast.error("Choose the booking aggregator"); return; }
+      if (!guestName.trim()) { toast.error("Enter the attendee's name"); return; }
+      if (guestPhone.replace(/\D/g, "").length < 10) { toast.error("Enter the attendee's 10-digit mobile number"); return; }
+      if (!aggregatorBookingId.trim()) { toast.error("Enter the aggregator's booking ID"); return; }
+    }
     if (!bookerPhone.trim()) { toast.error("Mobile number is mandatory"); return; }
     if (!spaceId || !bookingDate) { toast.error("Please select room and date"); return; }
     if (!isDayPass && (!startTime || !endTime)) { toast.error("Please select start and end times"); return; }
@@ -547,9 +586,13 @@ function NewBookingForm() {
       toast.error("Add a reason for the substitute allocation"); return;
     }
     if (customerType === "walk_in" && !leadId && !guestName.trim()) { toast.error("Please select a lead or enter guest details"); return; }
-    if (customerType === "walk_in" && !leadHasIdProof && !idProofFile) {
+    if (customerType === "walk_in" && !aggregatorMode && !leadHasIdProof && !idProofFile) {
       toast.error("Government ID proof is mandatory. Please upload the customer's ID document."); return;
     }
+
+    // Say who will pay, in words, before the booking exists.
+    if (aggregatorMode && !payerConfirmed.current) { setPayerConfirmOpen(true); return; }
+    payerConfirmed.current = false;
 
     setSaving(true);
     try {
@@ -568,6 +611,7 @@ function NewBookingForm() {
         guest_email: guestEmail.trim() || undefined, guest_phone: guestPhone.trim() || undefined,
         guest_company: guestCompany.trim() || undefined, booker_gst_number: bookerGstNumber.trim().toUpperCase() || undefined,
         aggregator_booking_id: aggregatorBookingId.trim() || undefined,
+        booking_aggregator_id: aggregatorMode ? aggregatorId : undefined,
         purpose: purpose.trim() || undefined,
         loi_number: loiNumber.trim() || undefined,
         access_provided_by: accessProvidedBy.trim() || undefined,
@@ -601,7 +645,7 @@ function NewBookingForm() {
             .catch(() => toast.warning("Booking created but ID proof upload failed. Please upload from the booking page."));
         }
         const willCollectPaymentNow = collectAdvancePayment && (advancePaymentMode === "upi" || advancePaymentMode === "razorpay");
-        if (bookingId && !willCollectPaymentNow) {
+        if (bookingId && !willCollectPaymentNow && !aggregatorMode) {
           // Skip the create-time email when we're about to redirect to collect payment now —
           // payment_status is still "pending" at this point, which would render a misleading
           // "payment pending" confirmation. bookings/[id]/page.tsx sends the confirmation email
@@ -635,6 +679,7 @@ function NewBookingForm() {
     activePurchase, appliedCredit, selectedChargeIds, sendSms, sendWhatsapp,
     leadHasIdProof, idProofFile, router,
     facilityOverrideId, facilityOverrideReason,
+    aggregatorMode, aggregator, aggregatorId,
   ]);
 
   // ── Context value ───────────────────────────────────────────────────────────
@@ -659,6 +704,7 @@ function NewBookingForm() {
     selectedFacilities, setSelectedFacilities,
     paymentMode, setPaymentMode, paymentReference, setPaymentReference,
     notes, setNotes, aggregatorBookingId, setAggregatorBookingId,
+    aggregatorMode, aggregators, aggregator, selectAggregator, chooseAggregatorMode,
     purpose, setPurpose, loiNumber, setLoiNumber, accessProvidedBy, setAccessProvidedBy,
     collectAdvancePayment, setCollectAdvancePayment,
     advancePaymentMode, setAdvancePaymentMode,
@@ -691,6 +737,7 @@ function NewBookingForm() {
     includeTerminatedContracts,
     selectedFacilities, paymentMode, paymentReference, notes,
     aggregatorBookingId, purpose, loiNumber, accessProvidedBy, collectAdvancePayment, advancePaymentMode,
+    aggregatorMode, aggregators, aggregator, selectAggregator, chooseAggregatorMode,
     advancePaymentReference, advancePaymentAmount, razorpayEnabled,
     outstandingCharges, selectedChargeIds, expandedChargeId,
     isRecurring, recurringDialogOpen,
@@ -745,7 +792,7 @@ function NewBookingForm() {
         )}
 
         {/* Customer history */}
-        {bookerPhone && bookerPhone.length >= 10 && (
+        {!aggregatorMode && bookerPhone && bookerPhone.length >= 10 && (
           <CustomerHistoryCard phone={bookerPhone} leadId={leadId || undefined} />
         )}
 
@@ -770,12 +817,14 @@ function NewBookingForm() {
         )}
 
         {/* Credit banner */}
-        <BookingCreditBanner
-          bookerPhone={bookerPhone} locationId={locationId}
-          durationHours={durationHours} applied={appliedCredit}
-          onApply={(credit, hours) => setAppliedCredit({ credit, hours_to_redeem: hours })}
-          onClear={() => setAppliedCredit(null)}
-        />
+        {!aggregatorMode && (
+          <BookingCreditBanner
+            bookerPhone={bookerPhone} locationId={locationId}
+            durationHours={durationHours} applied={appliedCredit}
+            onApply={(credit, hours) => setAppliedCredit({ credit, hours_to_redeem: hours })}
+            onClear={() => setAppliedCredit(null)}
+          />
+        )}
 
         <FacilitiesSection />
         <PaymentSection />
@@ -783,6 +832,21 @@ function NewBookingForm() {
         <BookingSummarySection />
 
         {/* Dialogs */}
+        <Dialog open={payerConfirmOpen} onOpenChange={setPayerConfirmOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader><DialogTitle>Check who pays</DialogTitle></DialogHeader>
+            <p className="text-sm">
+              <b>{formatCurrency(totalAmountWithGst)} will be billed to {aggregator?.name}</b>, not to {guestName}.
+            </p>
+            <p className="text-xs text-muted-foreground">{aggregator?.name} gets an email about this booking now.</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setPayerConfirmOpen(false)}>Go back</Button>
+              <Button size="sm" onClick={() => { setPayerConfirmOpen(false); payerConfirmed.current = true; handleSubmit(); }}>
+                Yes, book it
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
         {spaceId && startTime && endTime && locationId && (
           <CreateRecurringDialog
             open={recurringDialogOpen} onOpenChange={setRecurringDialogOpen}

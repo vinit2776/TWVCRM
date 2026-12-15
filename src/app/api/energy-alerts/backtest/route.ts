@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     const data = backtestRule(rows, holidays, {
       tolerancePct: p.tolerance_pct, minKw: p.min_kw, direction: p.direction, persistSlots: p.persist_slots,
       recoverSlots: p.recover_slots, reminder: p.reminder_schedule,
-    }, p.daily_cap);
+    }, p.daily_cap, new Date(), p.send_resolved ?? false);
     return NextResponse.json({ data });
   } catch (err) {
     console.error("[api/energy-alerts/backtest] failed:", err instanceof Error ? err.message : err);

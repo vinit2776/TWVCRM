@@ -18,6 +18,8 @@ export const INVOICE_TYPE_COLORS: Record<InvoiceType, string> = {
 interface CaseLike {
   case_source?: string | null;
   billing_mode?: InvoiceType | null;
+  /** Set when the case was sold under a billing profile. */
+  billing_profile_id?: string | null;
   aggregator?: { billing_mode?: InvoiceType | null } | null;
 }
 
@@ -26,7 +28,7 @@ interface CaseLike {
  *  its aggregator's mode (the case's own billing_mode is ignored, and defaults
  *  to proforma_first), a direct case carries its own. */
 export function resolveCaseInvoiceType(c: CaseLike): { type: InvoiceType; source: "aggregator" | "case" } {
-  if (c.case_source === "aggregator") {
+  if (c.case_source === "aggregator" && !c.billing_profile_id) {
     return { type: c.aggregator?.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", source: "aggregator" };
   }
   return { type: c.billing_mode === "gst_direct" ? "gst_direct" : "proforma_first", source: "case" };

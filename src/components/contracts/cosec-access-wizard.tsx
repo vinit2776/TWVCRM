@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
+import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -38,6 +39,8 @@ interface WizardEntry {
   device_label: string;
   device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  supports_pin?: boolean;
   entity_name: string | null;
   phone: string | null;
   first_access_at: string | null;
@@ -64,6 +67,9 @@ interface PersonGroup {
   allEntries: WizardEntry[];
   // true if the primary entry-point device has a fingerprint scanner
   supports_biometric: boolean;
+  // cards are issued here / the door has a keypad (default true)
+  supports_card: boolean;
+  supports_pin: boolean;
 }
 
 // ── Step helpers ──────────────────────────────────────────────────────────────
@@ -103,7 +109,8 @@ function currentStep(group: PersonGroup, cardSkipped: boolean): number {
     ["biometric_enrolled", "fully_enrolled", "card_enrolled"].includes(
       group.bestStatus
     );
-  const cardDone = !!group.nfc_card_number;
+  // Cards switched off for this door: there is no card step to wait for.
+  const cardDone = !!group.nfc_card_number || !group.supports_card;
   const accessDone = !!group.first_access_at;
 
   if (!biometricDone) return 2;
@@ -127,8 +134,22 @@ const STEPS_NFC_ONLY = [
   { short: "Active" },
 ];
 
+// Fingerprint reader, cards switched off: no card step.
+const STEPS_FINGERPRINT_ONLY = [
+  { short: "Created" },
+  { short: "Fingerprint" },
+  { short: "Active" },
+];
+
 // Map internal 4-step numbering to display step for NFC-only (3 steps)
-function toDisplayStep(step: number, supportsBiometric: boolean): number {
+function toDisplayStep(step: number, supportsBiometric: boolean, fingerprintOnly = false): number {
+  if (fingerprintOnly) {
+    // step 1→1, 2→2, 3 or 4→3 (Active), 5→4 (all done)
+    if (step <= 1) return 1;
+    if (step === 2) return 2;
+    if (step <= 4) return 3;
+    return 4;
+  }
   if (supportsBiometric) return step;
   if (step <= 1) return 1;
   if (step === 3) return 2;
@@ -140,13 +161,15 @@ function StepBar({
   active,
   skipped,
   supportsBiometric,
+  fingerprintOnly = false,
 }: {
   active: number; // 1-based current step (5 = all done)
   skipped: boolean; // card step skipped
   supportsBiometric: boolean;
+  fingerprintOnly?: boolean;
 }) {
-  const steps = supportsBiometric ? STEPS_BIOMETRIC : STEPS_NFC_ONLY;
-  const displayActive = toDisplayStep(active, supportsBiometric);
+  const steps = fingerprintOnly ? STEPS_FINGERPRINT_ONLY : supportsBiometric ? STEPS_BIOMETRIC : STEPS_NFC_ONLY;
+  const displayActive = toDisplayStep(active, supportsBiometric, fingerprintOnly);
 
   return (
     <div className="flex items-center gap-0 mt-3">
@@ -154,7 +177,7 @@ function StepBar({
         const stepNum = i + 1;
         const done = stepNum < displayActive || displayActive > steps.length;
         const current = stepNum === displayActive && displayActive <= steps.length;
-        const isCardStep = stepNum === steps.length - 1;
+        const isCardStep = !fingerprintOnly && stepNum === steps.length - 1;
         const skippedStep = isCardStep && skipped && !done;
 
         return (
@@ -278,6 +301,18 @@ function StepPanel({
     }
   }
 
+  // A door with no keypad or display: nothing can be typed to begin, so head office starts it.
+  if (step === 2 && !group.supports_pin) {
+    return (
+      <RemoteFingerprintPanel
+        accessUserId={group.primaryEntry.id}
+        personName={displayName}
+        deviceLabel={device}
+        onDone={onRefresh}
+      />
+    );
+  }
+
   if (step === 2) {
     return (
       <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50/60 p-4 space-y-3">
@@ -376,17 +411,21 @@ function StepPanel({
               </>
             )}
           </Button>
-          {!cardLoading && (
+          {!cardLoading && (nfcOnly ? (
             <span className="text-xs text-muted-foreground">
               or{" "}
-              <button
-                onClick={onRefresh}
-                className="underline underline-offset-2 hover:text-foreground transition-colors"
-              >
+              <button onClick={onRefresh} className="underline underline-offset-2 hover:text-foreground transition-colors">
                 skip this step
               </button>
             </span>
-          )}
+          ) : (
+            <>
+              <Button size="sm" variant="outline" onClick={onRefresh} className="h-7 text-xs gap-1.5">
+                <Fingerprint size={12} />Fingerprint only, no card
+              </Button>
+              <span className="text-xs text-muted-foreground">A card can be issued later.</span>
+            </>
+          ))}
         </div>
       </div>
     );
@@ -502,7 +541,7 @@ function PersonCard({
       </div>
 
       {/* Step bar */}
-      <StepBar active={step} skipped={cardSkipped && !group.nfc_card_number} supportsBiometric={group.supports_biometric} />
+      <StepBar active={step} skipped={cardSkipped && !group.nfc_card_number} supportsBiometric={group.supports_biometric} fingerprintOnly={group.supports_biometric && !group.supports_card} />
 
       {/* Active step panel */}
       {!allDone && (
@@ -602,6 +641,8 @@ export function CosecAccessWizard({ contractId }: { contractId: string }) {
         primaryEntry: primary,
         allEntries: entryList,
         supports_biometric: primary.supports_biometric ?? true,
+        supports_card: primary.supports_card ?? true,
+        supports_pin: primary.supports_pin ?? true,
       });
     }
 

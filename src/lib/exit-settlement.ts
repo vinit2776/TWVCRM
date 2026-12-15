@@ -25,6 +25,19 @@ export const SETTLEMENT_VIEW_ROLES = ["admin", "manager", "sales_rep", "accounts
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/**
+ * Money leaves the customer (a refund, or a move to another customer), so the
+ * person who sent it for approval can't approve it too. Mirrors the check in
+ * approve_exit_settlement (00821). Nothing leaving (owed / nil) needs no second person.
+ */
+export function senderMayNotApprove(
+  s: { refund_amount: number | string | null; transfer_amount: number | string | null; cleared_by: string | null },
+  userId: string | null | undefined,
+): boolean {
+  const moves = Number(s.refund_amount ?? 0) > 0 || Number(s.transfer_amount ?? 0) > 0;
+  return moves && !!userId && s.cleared_by === userId;
+}
+
 export interface Clearance {
   outcome: "refund" | "owed" | "nil";
   retained: number;
@@ -42,23 +55,27 @@ export function computeClearance(depositAvailable: number, charges: number): Cle
   return { outcome: refund > 0 ? "refund" : owed > 0 ? "owed" : "nil", retained, refund, owed };
 }
 
-export interface ClearanceFacts {
-  exitStatus: string;
-  inspectionDone: boolean;
-  unpaidInvoices: number;
-  unbilledUsage: number;
-  hasLiveSettlement: boolean;
+export interface ReleaseSplit {
+  outcome: Clearance["outcome"];
+  retained: number;
+  owed: number;
+  refund: number;
+  transfer: number;
+  kept: number;
 }
 
-/** Reasons clearing is refused. Empty means it may go ahead. */
-export function clearanceBlockers(f: ClearanceFacts): string[] {
-  const out: string[] = [];
-  if (f.hasLiveSettlement) out.push("This exit has already been sent for approval.");
-  if (f.exitStatus !== "completed") out.push("Complete the exit first (access removed on the last day).");
-  if (!f.inspectionDone) out.push("Mark the inspection done.");
-  if (f.unpaidInvoices > 0) out.push("Settle the customer's unpaid invoices first (record a payment or a deposit adjustment in Billing).");
-  if (f.unbilledUsage > 0) out.push("Invoice the unbilled usage first (Billing, Unbilled).");
-  return out;
+/** What is left after charges is split between refund, another customer, and keeping it. */
+export function splitRelease(releasable: number, charges: number, refund: number, transfer: number): ReleaseSplit | { error: string } {
+  const clr = computeClearance(releasable, charges);
+  const r = round2(refund);
+  const t = round2(transfer);
+  if (r < 0 || t < 0) return { error: "Amounts can't be negative." };
+  const kept = round2(clr.refund - r - t);
+  if (kept < -0.01) return { error: "Refund and transfer together are more than the deposit left after charges." };
+  return {
+    outcome: r > 0 ? "refund" : clr.owed > 0 ? "owed" : "nil",
+    retained: clr.retained, owed: clr.owed, refund: r, transfer: t, kept: Math.max(0, kept),
+  };
 }
 
 export interface BankDetails { bank_account_name: string; bank_account_number: string; bank_ifsc: string }

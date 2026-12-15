@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { CONTRACT_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { canAuthorSpecialClause } from "@/lib/special-clause/gate";
 import { submitSpecialClause } from "@/lib/special-clause/service";
 import { createContractSchema } from "@/lib/validations";
@@ -123,6 +125,8 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_MANAGE_ROLES, "Only admins, managers and sales reps can create a contract");
+  if (denied) return denied;
 
   const body = await request.json();
   const result = createContractSchema.safeParse(body);
@@ -235,7 +239,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: CYCLE_FIXED_LINES_ERROR }, { status: 400 });
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("contracts")
     .insert({
       lead_id: d.lead_id,

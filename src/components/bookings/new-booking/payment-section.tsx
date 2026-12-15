@@ -20,12 +20,13 @@ export const PaymentSection = memo(function PaymentSection() {
     totalAmountWithGst, notes, setNotes, aggregatorBookingId, setAggregatorBookingId,
     purpose, setPurpose, loiNumber, setLoiNumber, accessProvidedBy, setAccessProvidedBy,
     spaceId, startTime, endTime, locationId, setRecurringDialogOpen,
+    aggregatorMode,
   } = useBookingForm();
 
   return (
     <>
       {/* Payment (walk-ins only) */}
-      {customerType === "walk_in" && (
+      {customerType === "walk_in" && !aggregatorMode && (
         <Card>
           <CardHeader><CardTitle className="text-base">5. Payment</CardTitle></CardHeader>
           <CardContent className="space-y-4">
@@ -126,10 +127,12 @@ export const PaymentSection = memo(function PaymentSection() {
         <CardContent className="space-y-3">
           <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any special requirements..." rows={3} />
           <BookingNotesTemplates onInsert={(text) => setNotes(prev => prev ? `${prev}\n${text}` : text)} />
-          <div className="space-y-1.5 pt-1">
-            <Label className="text-sm">Aggregator Booking ID <span className="text-muted-foreground font-normal text-xs">(Optional — if referred by an aggregator)</span></Label>
-            <Input value={aggregatorBookingId} onChange={(e) => setAggregatorBookingId(e.target.value)} placeholder="e.g. AGG-12345" />
-          </div>
+          {!aggregatorMode && (
+            <div className="space-y-1.5 pt-1">
+              <Label className="text-sm">Aggregator Booking ID <span className="text-muted-foreground font-normal text-xs">(Optional — if referred by an aggregator)</span></Label>
+              <Input value={aggregatorBookingId} onChange={(e) => setAggregatorBookingId(e.target.value)} placeholder="e.g. AGG-12345" />
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 pt-1">
             <div className="space-y-1.5">
               <Label className="text-sm">Purpose of Meeting <span className="text-muted-foreground font-normal text-xs">(Optional)</span></Label>
@@ -147,33 +150,35 @@ export const PaymentSection = memo(function PaymentSection() {
         </CardContent>
       </Card>
 
-      {/* Recurring */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <Repeat className="h-4 w-4" />
-            Recurring Booking
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm">Want to book this room on a recurring schedule?</p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Set up daily, weekly, bi-weekly, or monthly bookings
-              </p>
+      {/* Recurring (not offered when an aggregator pays: each event is booked with its own ID) */}
+      {!aggregatorMode && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Repeat className="h-4 w-4" />
+              Recurring Booking
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm">Want to book this room on a recurring schedule?</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Set up daily, weekly, bi-weekly, or monthly bookings
+                </p>
+              </div>
+              <Button
+                variant="outline" size="sm"
+                onClick={() => setRecurringDialogOpen(true)}
+                disabled={!spaceId || !startTime || !endTime || !locationId}
+              >
+                <Repeat className="mr-1 h-4 w-4" />
+                Set Up Recurring
+              </Button>
             </div>
-            <Button
-              variant="outline" size="sm"
-              onClick={() => setRecurringDialogOpen(true)}
-              disabled={!spaceId || !startTime || !endTime || !locationId}
-            >
-              <Repeat className="mr-1 h-4 w-4" />
-              Set Up Recurring
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </>
   );
 });

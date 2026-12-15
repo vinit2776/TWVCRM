@@ -21,14 +21,16 @@ import {
   BILL_PAYMENT_STATUS_LABELS, BILL_PAYMENT_STATUS_COLORS,
 } from "@/lib/constants";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { RecurringDueCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { Company } from "@/types";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface BillRow {
-  id: string; bill_number?: string; total_amount: number; amount_paid: number;
+  id: string; bill_number?: string; total_amount: number; amount_paid: number; auto_approved?: boolean | null;
   due_date?: string; invoice_date?: string; payment_status: string; created_at: string;
   procurement_vendors?: { id: string; name: string } | null;
   purchase_orders?: { id: string; po_number: string } | null;
@@ -384,12 +386,17 @@ export default function ProcurementDashboard() {
       .then((j) => { if (j.data) setReimbursementByCenter(j.data); });
   };
 
-  // Companies — default filter is "All companies" (combined view), so no
-  // auto-select here, unlike the budget page which requires exactly one.
+  // Companies — the page opens on Workvilla (so the company-specific budget
+  // widgets show something); "All companies" stays selectable for the combined view.
   useEffect(() => {
     fetch("/api/companies")
       .then((r) => r.json())
-      .then((j) => setCompanies(j.data || []))
+      .then((j) => {
+        const list: Company[] = j.data || [];
+        setCompanies(list);
+        const workvilla = list.find((c) => c.brand_name?.toLowerCase() === "workvilla");
+        if (workvilla) setCompanyId((current) => current || workvilla.id);
+      })
       .catch(() => setCompanies([]));
   }, []);
 
@@ -483,6 +490,8 @@ export default function ProcurementDashboard() {
         ) : null}
       </div>
 
+      <RecurringDueCard showManage={user?.role === "admin"} />
+
       {/* ── Department Budget Gauges (admin/manager only) ─────────────────── */}
       {canSeePrices && (
         <Card>
@@ -536,8 +545,11 @@ export default function ProcurementDashboard() {
                         className="rounded-xl border bg-muted/20 hover:bg-muted/40 transition-colors cursor-pointer p-3 pt-4"
                         onClick={() => {
                           const now = new Date();
-                          const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-                          const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+                          // Local date parts, not toISOString(): in IST that shifts month-start back to the previous month's last day.
+                          const pad = (n: number) => String(n).padStart(2, "0");
+                          const ym = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+                          const monthStart = `${ym}-01`;
+                          const monthEnd = `${ym}-${pad(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate())}`;
                           router.push(`/procurement/requests?department=${dept}&status=committed&from_date=${monthStart}&to_date=${monthEnd}&expenditure_type=operational&budget_view=1`);
                         }}
                       >
@@ -852,6 +864,7 @@ export default function ProcurementDashboard() {
                             <Badge variant="secondary" className={`text-xs ${BILL_PAYMENT_STATUS_COLORS[bill.payment_status] ?? ""}`}>
                               {BILL_PAYMENT_STATUS_LABELS[bill.payment_status] ?? bill.payment_status}
                             </Badge>
+                            <PreApprovedBadge bill={bill} />
                           </div>
                           <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
                             {bill.purchase_orders?.po_number && (

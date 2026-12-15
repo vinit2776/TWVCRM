@@ -2,9 +2,13 @@ import { exceedsProposalCap, proposalCapMessage } from "@/lib/procurement/propos
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
+import { isPaidEarlierRequest, recordSpendDecision } from "@/lib/task-spend-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { z } from "zod";
-import { PROCUREMENT_APPROVAL_THRESHOLDS, PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
+import { requestAccountFields, resolveRequestAccount } from "@/lib/procurement/request-account";
+import { loadAccount } from "@/lib/procurement/billing-accounts-server";
+import { PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
 import { computeOrderedQtyMap } from "@/lib/procurement/pr-status";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
@@ -24,6 +28,8 @@ const patchPrSchema = z.discriminatedUnion("action", [
     // Admin-only escape hatch for repeat / pre-approved orders where a fresh
     // vendor quotation adds no value. Mirrors payment_override_reason on contracts.
     quotation_override_reason: z.string().min(1).optional(),
+    // Spend raised from a ticket only: whether a purchase order must be issued.
+    po_required: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("reject"),
@@ -97,6 +103,7 @@ const editPrSchema = z.object({
   advance_amount: z.number().min(0).optional().nullable(),
   advance_payment_mode: z.enum(["neft", "rtgs", "imps", "bank_transfer", "cheque", "cash"]).optional().nullable(),
   advance_notes: z.string().optional().nullable(),
+  ...requestAccountFields,
 }).refine((data) => data.tolerance_requested_percent === 0 || !!data.tolerance_reason, {
   message: "Say why the final invoice may differ from the estimate",
   path: ["tolerance_reason"],
@@ -119,20 +126,6 @@ const AMC_FIELDS = [
   "amc_escalation2_name", "amc_escalation2_phone", "advance_amount",
   "advance_payment_mode", "advance_notes",
 ] as const;
-
-/** Read approval threshold from app_settings, fall back to constant. */
-async function getApprovalThreshold(supabase: Awaited<ReturnType<typeof createClient>>): Promise<number> {
-  const { data } = await supabase
-    .from("app_settings")
-    .select("value")
-    .eq("key", "procurement_approval_threshold")
-    .maybeSingle();
-  if (data?.value) {
-    const parsed = parseInt(data.value, 10);
-    if (!isNaN(parsed)) return parsed;
-  }
-  return PROCUREMENT_APPROVAL_THRESHOLDS.ADMIN_REQUIRED_ABOVE;
-}
 
 /** Generate next signed approval code for PRs */
 async function generateApprovalCode(supabase: Awaited<ReturnType<typeof createClient>>, entityId: string): Promise<string> {
@@ -168,6 +161,12 @@ export async function GET(
 
   if (error || !data) return NextResponse.json({ error: "Request not found" }, { status: 404 });
 
+  if (data.facility_issue_id) {
+    const { data: issue } = await supabase
+      .from("facility_issues").select("id, issue_number, title").eq("id", data.facility_issue_id).maybeSingle();
+    data.facility_issue = issue;
+  }
+
   // Only procurement roles can access
   if (!["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role)) {
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
@@ -190,7 +189,10 @@ export async function GET(
 
   await logView(supabase, { entityType: "purchase_request", entityId: id, performedBy: dbUser.id });
 
-  return NextResponse.json({ data, approval_threshold: approvalThreshold });
+  // Looked up separately so the request still loads before the column exists.
+  const billingAccount = data.billing_account_id ? await loadAccount(supabase, data.billing_account_id) : null;
+
+  return NextResponse.json({ data: { ...data, billing_account: billingAccount }, approval_threshold: approvalThreshold });
 }
 
 export async function PATCH(
@@ -225,6 +227,11 @@ export async function PATCH(
 
   const { action } = parsed.data;
   let updatePayload: Record<string, unknown> = {};
+
+  // A record of money already paid is confirmed on its ticket, never approved or re-sent here.
+  if (pr.spend_paid_on && ["submit", "approve", "reject", "resubmit"].includes(action)) {
+    return NextResponse.json({ error: "This is a record of a past payment. Answer it on the ticket" }, { status: 422 });
+  }
 
   switch (action) {
     case "submit": {
@@ -298,6 +305,7 @@ export async function PATCH(
         tolerance_percent: 0,
         tolerance_decided_by: null,
         tolerance_decided_at: null,
+        ...(pr.facility_issue_id ? { spend_po_required: null } : {}),
       };
       break;
     }
@@ -316,6 +324,9 @@ export async function PATCH(
     case "approve": {
       if (pr.status !== "submitted") {
         return NextResponse.json({ error: "Only submitted PRs can be approved" }, { status: 422 });
+      }
+      if (pr.facility_issue_id && pr.requested_by === dbUser.id) {
+        return NextResponse.json({ error: "You raised this spend, so someone else has to approve it" }, { status: 403 });
       }
       const requiresAdmin = pr.total_estimated_amount > approvalThreshold;
       if (requiresAdmin && dbUser.role !== "admin") {
@@ -510,6 +521,9 @@ export async function PATCH(
         approved_at: new Date().toISOString(),
         rejection_reason: null,
         approval_code: approvalCode,
+        ...(pr.facility_issue_id
+          ? { spend_po_required: parsed.data.po_required ?? pr.spend_po_suggested ?? false }
+          : {}),
       };
       break;
     }
@@ -678,6 +692,15 @@ export async function PATCH(
     changes: auditChanges,
   });
 
+  if (pr.facility_issue_id && (parsed.data.action === "approve" || parsed.data.action === "reject")) {
+    await recordSpendDecision(pr, {
+      approved: parsed.data.action === "approve",
+      poRequired: updatePayload.spend_po_required === true,
+      reason: parsed.data.action === "reject" ? parsed.data.rejection_reason : null,
+      decidedBy: dbUser.id,
+    });
+  }
+
   return NextResponse.json({ data: updated });
 }
 
@@ -722,6 +745,9 @@ export async function PUT(
     .eq("id", id)
     .single();
   if (fetchError || !pr) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+  if (await isPaidEarlierRequest(supabase, id)) {
+    return NextResponse.json({ error: "A past payment cannot be edited. Withdraw it on the ticket and enter it again" }, { status: 422 });
+  }
 
   // A coordinator raises and edits their own requests only.
   if (dbUser.role === "coordinator" && pr.requested_by !== dbUser.id) {
@@ -749,7 +775,7 @@ export async function PUT(
     return NextResponse.json({ error: msg || "Invalid request data" }, { status: 400 });
   }
 
-  const { items, ...prData } = parsed.data;
+  const { items, billing_account_id, new_billing_account, ...prData } = parsed.data;
 
   // One line per asset — the same asset on two lines would double-count it.
   if (prData.department === "amc") {
@@ -899,6 +925,15 @@ export async function PUT(
   for (const field of AMC_FIELDS) {
     const value = prData[field];
     updatePayload[field] = isAmc && value !== undefined && value !== "" ? value : null;
+  }
+
+  if (newDepartment !== "amc" && newDepartment !== "reimbursement") {
+    const account = await resolveRequestAccount(dbUser, { billing_account_id, new_billing_account });
+    if ("error" in account) return NextResponse.json({ error: account.error }, { status: account.status });
+    // Written when chosen, or to clear an earlier choice; never touched before the column exists.
+    if (account.accountId || pr.billing_account_id) updatePayload.billing_account_id = account.accountId;
+  } else if (pr.billing_account_id) {
+    updatePayload.billing_account_id = null;
   }
 
   const { data: updated, error: updateError } = await supabase

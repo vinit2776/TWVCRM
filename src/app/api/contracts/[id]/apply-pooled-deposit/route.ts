@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { loadTransferTotals } from "@/lib/deposit-transfer-server";
 import { unverifiedPortionOfApplicable, type PoolDepositContractRow } from "@/lib/deposit-evidence";
 
 // Same roles that manage contracts — the point is that sales / managers can
@@ -74,13 +75,14 @@ export async function GET(
       if (contractsError) {
         console.error("[apply-pooled-deposit] evidence lookup failed:", contractsError.message);
       } else {
+        const transfers = await loadTransferTotals(admin, thisContract.lead_id);
         const sum = (rows: { amount: number | null }[] | null) => (rows ?? []).reduce((s, r) => s + Number(r.amount ?? 0), 0);
         const portion = unverifiedPortionOfApplicable(
           (contracts ?? []) as PoolDepositContractRow[],
           applicable,
           Number(row?.other_required ?? 0),
-          sum(topups),
-          sum(adjustments)
+          sum(topups) + transfers.in - transfers.out - transfers.releasedOut,
+          sum(adjustments) + transfers.reserved
         );
         unverified = { amount: portion.amount, contract_numbers: portion.contractNumbers };
       }

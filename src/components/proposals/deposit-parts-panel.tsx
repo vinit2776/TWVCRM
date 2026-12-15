@@ -61,6 +61,8 @@ const MEDIA = [
   ["neft", "NEFT"], ["rtgs", "RTGS"], ["upi", "UPI"], ["cheque", "Cheque"], ["cash", "Cash"],
 ] as const;
 
+const todayIst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+
 function Stat({ label, value, hint, tone }: { label: string; value: number; hint?: string; tone?: "paid" | "wait" | "bal" }) {
   const toneCls = tone === "paid" ? "text-green-700" : tone === "wait" ? "text-blue-700" : tone === "bal" ? "text-amber-800" : "";
   return (
@@ -81,6 +83,7 @@ export function DepositPartsPanel({ proposalId, proposalStatus, depositPaymentSt
   const [refund, setRefund] = useState<DepositRefund | null>(null);
   const [pdfFor, setPdfFor] = useState<string | null>(null);
   const [reportFor, setReportFor] = useState<DepositInstalment | null>(null);
+  const [receiptOpen, setReceiptOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -195,7 +198,7 @@ export function DepositPartsPanel({ proposalId, proposalStatus, depositPaymentSt
                     </span>
                   </div>
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    Asked {formatDate(i.requested_at)}
+                    {i.unasked ? "Recorded" : "Asked"} {formatDate(i.requested_at)}
                     {i.due_date && st === "requested" ? ` · due ${formatDate(i.due_date)}` : ""}
                     {st === "paid" && i.paid_at ? ` · paid ${formatDate(i.paid_at)}` : ""}
                     {st === "paid" && i.payment_reference ? ` · ${i.payment_reference}` : ""}
@@ -252,6 +255,11 @@ export function DepositPartsPanel({ proposalId, proposalStatus, depositPaymentSt
           canRequest={canRequestDepositInstalment(role) && position.paid > 0}
         />
       )}
+      {anyParts && !refundLive && depositPaymentStatus === "pending" && position.balance > 0 && canRecordPayments(role) && (
+        <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => setReceiptOpen(true)}>
+          <Banknote className="mr-2 h-3.5 w-3.5" /> Record a receipt ({formatCurrency(position.balance)} to collect)
+        </Button>
+      )}
       {canAsk && (
         <Button type="button" size="sm" className="w-full" onClick={() => setRequestOpen(true)}>
           {anyParts ? `Request ${position.awaiting > 0 ? "another" : "next"} part (${formatCurrency(position.notYetAsked)} not yet asked)` : "Collect deposit in parts"}
@@ -277,7 +285,12 @@ export function DepositPartsPanel({ proposalId, proposalStatus, depositPaymentSt
         suggestedAmount={reportFor ? Number(reportFor.amount) : null}
         onReported={refreshed}
       />
-      <RecordPartDialog part={recordFor} no={recordFor ? partNo.get(recordFor.id) : undefined} proposalId={proposalId} onClose={() => setRecordFor(null)} onDone={() => { setRecordFor(null); refreshed(); }} />
+      <RecordReceiptDialog
+        open={!!recordFor || receiptOpen} part={recordFor} no={recordFor ? partNo.get(recordFor.id) : undefined}
+        balance={position.balance} proposalId={proposalId}
+        onClose={() => { setRecordFor(null); setReceiptOpen(false); }}
+        onDone={() => { setRecordFor(null); setReceiptOpen(false); refreshed(); }}
+      />
       <SendPartDialog part={sendFor} no={sendFor ? partNo.get(sendFor.id) : undefined} proposalId={proposalId} onClose={() => setSendFor(null)} onDone={() => { setSendFor(null); refreshed(); }} />
       <CancelPartDialog part={cancelFor} no={cancelFor ? partNo.get(cancelFor.id) : undefined} proposalId={proposalId} onClose={() => setCancelFor(null)} onDone={() => { setCancelFor(null); refreshed(); }} />
     </div>
@@ -403,31 +416,45 @@ function RequestPartDialog({ open, onClose, proposalId, position, percent, role,
   );
 }
 
-function RecordPartDialog({ part, no, proposalId, onClose, onDone }: {
-  part: DepositInstalment | null; no?: number; proposalId: string; onClose: () => void; onDone: () => void;
+/** Records what arrived: against one open request, or on its own against the balance. */
+function RecordReceiptDialog({ open, part, no, balance, proposalId, onClose, onDone }: {
+  open: boolean; part: DepositInstalment | null; no?: number; balance: number; proposalId: string; onClose: () => void; onDone: () => void;
 }) {
+  const [amount, setAmount] = useState("");
+  const [receivedOn, setReceivedOn] = useState("");
   const [medium, setMedium] = useState("");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [proof, setProof] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { if (part) { setMedium(""); setReference(""); setNotes(""); setProof(null); } }, [part]);
+  useEffect(() => {
+    if (!open) return;
+    setAmount(part ? String(part.amount) : "");
+    setReceivedOn(todayIst());
+    setMedium(""); setReference(""); setNotes(""); setProof(null);
+  }, [open, part]);
+
+  const amt = Number(amount);
+  const over = amt > balance;
 
   async function submit() {
-    if (!part) return;
     setSaving(true);
     try {
       const fd = new FormData();
-      fd.append("amount", String(part.amount));
+      fd.append("amount", String(amt));
+      fd.append("payment_date", receivedOn);
       if (medium) fd.append("payment_medium", medium);
       if (reference) fd.append("reference", reference);
       fd.append("notes", notes);
       if (proof) fd.append("payment_proof", proof);
-      const res = await fetch(`/api/proposals/${proposalId}/deposit-instalments/${part.id}/payment`, { method: "POST", body: fd });
+      const url = part
+        ? `/api/proposals/${proposalId}/deposit-instalments/${part.id}/payment`
+        : `/api/proposals/${proposalId}/deposit-payment`;
+      const res = await fetch(url, { method: "POST", body: fd });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { toast.error(json.error || "Could not record this payment"); return; }
-      toast.success(json.data?.complete ? "Part recorded — the deposit is now fully paid" : "Part recorded");
+      toast.success(json.data?.complete ? "Receipt recorded. The deposit is now fully paid" : "Receipt recorded. The balance stays due");
       onDone();
     } finally {
       setSaving(false);
@@ -435,15 +462,26 @@ function RecordPartDialog({ part, no, proposalId, onClose, onDone }: {
   }
 
   return (
-    <Dialog open={!!part} onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Record bank transfer — Part {no ?? part?.seq}</DialogTitle>
+          <DialogTitle>{part ? `Record bank transfer for Part ${no ?? part.seq}` : "Record a receipt"}</DialogTitle>
           <DialogDescription>
-            Amount {formatCurrency(Number(part?.amount ?? 0))}. This must match the request; if the customer paid a different amount, cancel this request and ask for the right one.
+            Enter what actually arrived. {formatCurrency(balance)} of the deposit is still to collect.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="rp-amount">Amount received (₹)</Label>
+              <Input id="rp-amount" type="number" min={1} step={0.01} value={amount} onChange={(e) => setAmount(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rp-date">Date received in bank</Label>
+              <Input id="rp-date" type="date" max={todayIst()} value={receivedOn} onChange={(e) => setReceivedOn(e.target.value)} />
+            </div>
+          </div>
+          {over && <p className="text-xs text-red-600">That is more than the {formatCurrency(balance)} still to collect.</p>}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="rp-medium">Payment mode</Label>
@@ -469,7 +507,7 @@ function RecordPartDialog({ part, no, proposalId, onClose, onDone }: {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Close</Button>
-          <Button onClick={submit} disabled={saving || notes.trim().length < 10}>
+          <Button onClick={submit} disabled={saving || notes.trim().length < 10 || !(amt > 0) || over}>
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Record payment
           </Button>
         </DialogFooter>

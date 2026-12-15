@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_SEND_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logEmailActivity } from "@/lib/audit";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
@@ -31,6 +33,8 @@ export async function POST(
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_SEND_ROLES, "Only admins, managers, sales reps, coordinators and accounts can email a proposal");
+  if (denied) return denied;
 
   // Support both FormData (binary PDF) and JSON (base64 PDF)
   let recipients: string[];
@@ -285,7 +289,7 @@ export async function POST(
     // Update proposal status to "sent" and store the PDF path for tracking redirect
     const sentUpdate: Record<string, unknown> = { status: "sent", sent_at: new Date().toISOString() };
     if (pdfStoragePath) sentUpdate.pdf_storage_path = pdfStoragePath;
-    await supabase.from("proposals").update(sentUpdate).eq("id", id);
+    await createAdminClient(user.id).from("proposals").update(sentUpdate).eq("id", id);
     // A "send a proposal" job handed over for this proposal finishes now that it has gone out.
     await completeHandoverTasksForProposal(createAdminClient(), id, sender?.id ?? null, proposal.proposal_number).catch((e) => console.error("[handover] finish failed:", e));
 

@@ -64,10 +64,14 @@ interface Props {
   } | null;
   /** Set to a unique value to programmatically open the add dialog. */
   openSignal?: number;
+  /** Called when the add dialog is closed (submitted or cancelled). The parent
+   *  clears openSignal and prefill here: this section is remounted on every
+   *  booking refetch, and a signal left set would open the dialog again. */
+  onDialogClose?: () => void;
 }
 
 export function BookingAddonsSection({
-  bookingId, spaceId, canEdit, onChange, prefill, openSignal,
+  bookingId, spaceId, canEdit, onChange, prefill, openSignal, onDialogClose,
 }: Props) {
   const [addons, setAddons] = useState<BookingAddon[]>([]);
   const [loading, setLoading] = useState(true);
@@ -187,7 +191,10 @@ export function BookingAddonsSection({
 
       <AddChargeDialog
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
+        onOpenChange={(open) => {
+          setDialogOpen(open);
+          if (!open) onDialogClose?.();
+        }}
         bookingId={bookingId}
         spaceId={spaceId}
         prefill={prefill}

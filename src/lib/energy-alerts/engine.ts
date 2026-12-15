@@ -22,11 +22,11 @@ export const REMINDER_LABELS: Record<ReminderSchedule, string> = {
   none: "none",
 };
 
-// An episode only counts as recovered once usage is well inside the tolerance, not
-// merely back under it — otherwise usage hovering at the edge would open and close
-// (and email) repeatedly.
+// An episode only counts as recovered once usage is back inside the normal range, or past
+// it by less than this fraction of the trigger margin — otherwise usage hovering at the
+// trigger point would open and close (and email) repeatedly.
 export const RECOVER_FRACTION = 0.6;
-// A further email for a worsening deviation is allowed at 1x, 2x and 4x the tolerance.
+// A further email for a worsening deviation is allowed at 1x, 2x and 4x the trigger margin.
 export const STEP_MULTIPLES = [1, 2, 4] as const;
 
 export interface RuleParams {
@@ -60,7 +60,11 @@ export interface EngineState {
 export interface SlotReading {
   tsMs: number; // slot start
   actualKw: number | null;
-  typicalKw: number | null;
+  typicalKw: number | null; // median, for "x% vs usual" and the extra-energy figure
+  // What recent comparable days actually reached around this time. Alerts are judged
+  // against these edges; without them both edges fall back to the usual figure.
+  lowKw?: number | null;
+  highKw?: number | null;
 }
 
 export type AlertKind = "opened" | "worse" | "reminder" | "resolved";
@@ -70,6 +74,8 @@ export interface AlertEffect {
   tsMs: number;
   actualKw: number;
   typicalKw: number;
+  lowKw: number; // normal range for this slot
+  highKw: number;
   devPct: number; // signed
   extraKwh: number;
 }
@@ -85,18 +91,24 @@ export function emptyState(): EngineState {
   return { streakSlots: 0, streakDir: 0, streakKwh: 0, episode: null };
 }
 
-export function stepOf(absDevFraction: number, tolFraction: number): number {
-  if (absDevFraction >= tolFraction * STEP_MULTIPLES[2]) return 3;
-  if (absDevFraction >= tolFraction * STEP_MULTIPLES[1]) return 2;
+/** How far past an edge of the normal range a reading must be to count: the tolerance
+ *  (percent of that edge) or the kW floor, whichever is larger. */
+export function marginKw(edgeKw: number, p: Pick<RuleParams, "tolerancePct" | "minKw">): number {
+  return Math.max((edgeKw * p.tolerancePct) / 100, p.minKw);
+}
+
+export function stepOf(excessKw: number, margin: number): number {
+  if (excessKw >= margin * STEP_MULTIPLES[2]) return 3;
+  if (excessKw >= margin * STEP_MULTIPLES[1]) return 2;
   return 1;
 }
 
-/** Is this slot out of band for the rule? Also true only when it is far enough in kW to matter. */
-export function isOutOfBand(actualKw: number, typicalKw: number, p: RuleParams): boolean {
-  if (typicalKw <= 0) return false;
-  const diff = actualKw - typicalKw;
-  const dirOk = p.direction === "both" || (p.direction === "high" && diff > 0) || (p.direction === "low" && diff < 0);
-  return dirOk && (Math.abs(diff) / typicalKw) * 100 > p.tolerancePct && Math.abs(diff) >= p.minKw;
+/** 1 = above the normal range by more than the margin, -1 = below it, 0 = not out (for this rule). */
+export function outOfRange(actualKw: number, lowKw: number, highKw: number, p: RuleParams): 1 | -1 | 0 {
+  const past = (excess: number, edge: number) => excess >= p.minKw && excess > (edge * p.tolerancePct) / 100;
+  if (p.direction !== "low" && past(actualKw - highKw, highKw)) return 1;
+  if (p.direction !== "high" && past(lowKw - actualKw, lowKw)) return -1;
+  return 0;
 }
 
 export function stepSlot(prev: EngineState, slot: SlotReading, p: RuleParams): StepResult {
@@ -112,31 +124,34 @@ export function stepSlot(prev: EngineState, slot: SlotReading, p: RuleParams): S
 
   const a = slot.actualKw;
   const t = slot.typicalKw;
+  const lo = slot.lowKw ?? t;
+  const hi = slot.highKw ?? t;
   const diff = a - t;
-  const absDev = Math.abs(diff) / t;
-  const sign: 1 | -1 = diff >= 0 ? 1 : -1;
   const devPct = (diff / t) * 100;
-  const out = isOutOfBand(a, t, p);
+  const sign = outOfRange(a, lo, hi, p);
+  // How far past one edge of the range this reading is (negative = inside it).
+  const excess = (dir: 1 | -1) => (dir === 1 ? a - hi : lo - a);
+  const margin = (dir: 1 | -1) => marginKw(dir === 1 ? hi : lo, p);
   const effects: AlertEffect[] = [];
   const effect = (kind: AlertKind, extraKwh: number): void => {
-    effects.push({ kind, tsMs: slot.tsMs, actualKw: a, typicalKw: t, devPct, extraKwh });
+    effects.push({ kind, tsMs: slot.tsMs, actualKw: a, typicalKw: t, lowKw: lo, highKw: hi, devPct, extraKwh });
   };
 
   if (!state.episode) {
-    if (out) {
+    if (sign !== 0) {
       if (state.streakDir === sign) state.streakSlots++;
       else { state.streakSlots = 1; state.streakDir = sign; state.streakKwh = 0; }
       state.streakKwh += Math.abs(diff) * 0.25;
     } else {
       state.streakSlots = 0; state.streakDir = 0; state.streakKwh = 0;
     }
-    if (state.streakSlots >= p.persistSlots) {
+    if (sign !== 0 && state.streakSlots >= p.persistSlots) {
       const ep: OpenEpisode = {
         dir: sign,
         startedMs: slot.tsMs - (p.persistSlots - 1) * SLOT_MS,
         openedMs: slot.tsMs,
-        peakDevPct: absDev * 100,
-        step: stepOf(absDev, p.tolerancePct / 100),
+        peakDevPct: Math.abs(devPct),
+        step: stepOf(excess(sign), margin(sign)),
         remindersSent: 0,
         calmSlots: 0,
         extraKwh: state.streakKwh,
@@ -153,13 +168,14 @@ export function stepSlot(prev: EngineState, slot: SlotReading, p: RuleParams): S
   const ep = state.episode;
   ep.extraKwh += Math.abs(diff) * 0.25;
 
-  if (out && sign === ep.dir) {
+  const past = excess(ep.dir);
+  if (sign === ep.dir) {
     ep.calmSlots = 0;
-    ep.peakDevPct = Math.max(ep.peakDevPct, absDev * 100);
-    const st = stepOf(absDev, p.tolerancePct / 100);
+    ep.peakDevPct = Math.max(ep.peakDevPct, Math.abs(devPct));
+    const st = stepOf(past, margin(ep.dir));
     // A worsening step may email even when acknowledged: "I know" does not cover "it got worse".
     if (st > ep.step) { ep.step = st; effect("worse", ep.extraKwh); }
-  } else if (absDev * 100 < p.tolerancePct * RECOVER_FRACTION) {
+  } else if (past <= 0 || past < margin(ep.dir) * RECOVER_FRACTION) {
     ep.calmSlots++;
   } else {
     ep.calmSlots = 0;

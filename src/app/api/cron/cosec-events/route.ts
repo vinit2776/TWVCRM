@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
+import { retryPendingSuspensions } from "@/lib/staff-access";
+import { retryPendingDoorChanges } from "@/lib/door-sync";
+import { recordDoorHealth } from "@/lib/door-health";
+import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
+import { retryStaffEnrollments } from "@/lib/staff-enrollment";
 
 /**
  * GET /api/cron/cosec-events
@@ -13,6 +18,9 @@ import { withCronHealth } from "@/lib/cron-ping";
  *   4. ACCESS_GRANTED / DENIED → write to access_logs with entity_name + denial_reason
  *   5. IN/OUT events → upsert cosec_presence (live presence state)
  *   6. Updates device polling cursors
+ *   7. Retries staff suspensions a device missed
+ *   8. Retries staff enrollments on devices that were offline; adds new devices
+ *   9. Applies blocks / unblocks queued while a door was offline
  */
 async function handler(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -24,7 +32,7 @@ async function handler(request: NextRequest) {
 
   const { data: devices, error: devErr } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
+    .select("id, label, device_code, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
     .eq("is_enabled", true);
 
   if (devErr) {
@@ -41,10 +49,14 @@ async function handler(request: NextRequest) {
     access: number; denied: number; error?: string;
   }> = {};
 
+  const notices: DoorHealthNotice[] = [];
+  const unreachable = new Set<string>();
+
   for (const dev of devices) {
     const device = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
     summary[dev.id] = { events: 0, enrolled: 0, cardEnrolled: 0, access: 0, denied: 0 };
 
+    let reached = false;
     try {
       const { events, lastRollOverCount, lastSeqNumber } = await pollEvents(
         device,
@@ -52,6 +64,9 @@ async function handler(request: NextRequest) {
         dev.last_seq_number + 1,
         100
       );
+      reached = true;
+      const up = await recordDoorHealth(admin, dev.id, true, null);
+      if (up.alertUp) notices.push({ kind: "up", label: dev.label, code: dev.device_code });
 
       if (events.length === 0) {
         // Still update last_polled_at
@@ -219,10 +234,48 @@ async function handler(request: NextRequest) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cosec-events] device ${dev.id} error:`, msg);
       summary[dev.id].error = msg;
+      // Only a failure to reach the door counts against it, not a failure while saving its events.
+      if (!reached) {
+        unreachable.add(dev.id);
+        const down = await recordDoorHealth(admin, dev.id, false, msg);
+        if (down.alertDown) notices.push({ kind: "down", label: dev.label, code: dev.device_code, error: msg });
+      }
     }
   }
 
-  return NextResponse.json({ ok: true, summary });
+  if (notices.length > 0) {
+    try {
+      await sendDoorHealthEmail(notices);
+    } catch (err) {
+      console.error("[cosec-events] door health email failed:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Staff suspensions a device missed (offline when the CRM user was deactivated).
+  let suspensions = { retried: 0, stillFailing: 0 };
+  try {
+    suspensions = await retryPendingSuspensions(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry suspensions error:", err instanceof Error ? err.message : err);
+  }
+
+  // Staff enrollments: retry devices that were offline, and pick up newly added devices.
+  let enrollments = { backfilled: 0, retried: 0, stillFailing: 0 };
+  try {
+    enrollments = await retryStaffEnrollments(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry staff enrollments error:", err instanceof Error ? err.message : err);
+  }
+
+  // Blocks / unblocks made while a door was offline.
+  let doorChanges = { applied: 0, stillPending: 0 };
+  try {
+    doorChanges = await retryPendingDoorChanges(admin, unreachable);
+  } catch (err) {
+    console.error("[cosec-events] retry door changes error:", err instanceof Error ? err.message : err);
+  }
+
+  return NextResponse.json({ ok: true, summary, suspensions, enrollments, doorChanges });
 }
 
 // ── Entity name resolution ────────────────────────────────────────────────────

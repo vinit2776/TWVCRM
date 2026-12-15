@@ -1,3 +1,4 @@
+import { asBuyer, BUYER_VIEW_COLUMNS } from "@/lib/aggregator-booking";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
@@ -84,10 +85,11 @@ export async function POST(
   const { data: taskRow } = await adminClient
     .from("booking_gst_tasks")
     .select(`
-      id, handoff_state, booking_id, kind, amount_with_gst,
+      id, handoff_state, booking_id, kind, amount_with_gst, payer,
       booking:bookings!booking_gst_tasks_booking_id_fkey(
         id, booking_number, total_amount_with_gst, payment_status,
-        guest_name, guest_email, guest_phone, guest_company,
+        guest_name, guest_email, guest_phone, guest_company, ${BUYER_VIEW_COLUMNS},
+        total_amount, gst_amount, booking_addons(total_with_gst),
         lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, mobile, phone, gst_number)
       )
     `)
@@ -101,8 +103,10 @@ export async function POST(
     handoff_state: string;
     booking_id: string;
     kind: string;
+    payer: string;
     amount_with_gst: number | null;
     booking: {
+      booking_aggregator_id: string | null;
       id: string;
       booking_number: string | null;
       total_amount_with_gst: number;
@@ -125,6 +129,8 @@ export async function POST(
   };
 
   if (!task.booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+  // Invoice the buyer of this task: on an aggregator booking, the aggregator or the attendee.
+  task.booking = asBuyer(task.booking, task.payer);
 
   // Fix #1: Block re-uploads on completed tasks — would re-open the task and re-send the email.
   if (task.handoff_state === "complete") {
@@ -135,7 +141,7 @@ export async function POST(
   // An extra added after checkout reopens the booking's balance. The invoice waits until
   // it is paid, so accounts raise one invoice for everything instead of re-doing it.
   const unissuedMain = task.kind === "main" && task.handoff_state === "gst_to_issue";
-  if (unissuedMain && task.booking.payment_status !== "paid") {
+  if (unissuedMain && !task.booking.booking_aggregator_id && task.booking.payment_status !== "paid") {
     return badRequest(
       `${task.booking.booking_number ?? "This booking"} has an extra charge that is not paid yet. ` +
       `Wait for it to be collected on the booking (Collect Payment); this task releases by itself and the invoice then covers the full amount.`,
@@ -272,7 +278,8 @@ export async function POST(
 
   // The main invoice covers every charge on the booking so far; anything added after it
   // is claimed by a supplement.
-  if (task.kind === "main") {
+  // The aggregator never buys extras, so its invoice claims none.
+  if (task.kind === "main" && task.payer !== "aggregator") {
     await adminClient.from("booking_addons").update({ gst_task_id: task.id }).eq("booking_id", task.booking_id).is("gst_task_id", null);
   }
 

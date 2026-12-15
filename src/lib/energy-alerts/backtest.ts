@@ -2,7 +2,7 @@
 // against history instead of guessed: "this would have sent 6 emails, not 140".
 
 import { addDays, istToday, type HolidayEntry, type LedgerBucket } from "@/lib/energy-baseline";
-import { emptyState, isOutOfBand, SLOT_MS, stepSlot, type RuleParams } from "./engine";
+import { emptyState, outOfRange, SLOT_MS, stepSlot, type RuleParams } from "./engine";
 import { makeBaselineCtx, typicalFor } from "./baseline";
 
 export const BACKTEST_DAYS = 14;
@@ -34,29 +34,31 @@ export function backtestRule(
   holidays: HolidayEntry[],
   p: RuleParams,
   dailyCap: number,
-  now: Date = new Date()
+  now: Date = new Date(),
+  sendResolved = true
 ): BacktestResult {
   const today = istToday(now);
   const ctx = makeBaselineCtx(rows, holidays, today);
   const result: BacktestResult = { days: 0, outSlots: 0, episodes: 0, emails: 0, held: 0, perDay: [] };
 
+  // Carried from day to day, as the live run does: an alert open at midnight stays open.
+  let state = emptyState();
   for (let i = BACKTEST_DAYS; i >= 1; i--) {
     const date = addDays(today, -i);
     const curve = ctx.curves.get(date);
-    const { typical, peers } = typicalFor(ctx, date);
+    const { typical, low, high, peers } = typicalFor(ctx, date);
     if (!curve || peers === 0 || typical.every((v) => v == null)) continue;
 
     const start = dateStartMs(date);
-    let state = emptyState();
     const day: BacktestDay = { date, outSlots: 0, episodes: 0, emails: 0, held: 0 };
     for (let k = 0; k < 96; k++) {
       const actual = curve[k];
       const usual = typical[k];
-      if (actual != null && usual != null && isOutOfBand(actual, usual, p)) day.outSlots++;
-      const step = stepSlot(state, { tsMs: start + k * SLOT_MS, actualKw: actual, typicalKw: usual }, p);
+      if (actual != null && usual != null && outOfRange(actual, low[k] ?? usual, high[k] ?? usual, p) !== 0) day.outSlots++;
+      const step = stepSlot(state, { tsMs: start + k * SLOT_MS, actualKw: actual, typicalKw: usual, lowKw: low[k], highKw: high[k] }, p);
       state = step.state;
       if (step.opened) day.episodes++;
-      step.effects.forEach(() => { if (day.emails < dailyCap) day.emails++; else day.held++; });
+      step.effects.forEach((e) => { if (e.kind === "resolved" && !sendResolved) return; if (day.emails < dailyCap) day.emails++; else day.held++; });
     }
     result.days++;
     result.outSlots += day.outSlots; result.episodes += day.episodes; result.emails += day.emails; result.held += day.held;

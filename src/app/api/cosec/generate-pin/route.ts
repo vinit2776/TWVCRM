@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { setUserPin } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { deviceCaps } from "@/lib/device-capabilities";
 import { sendDoorPinEmail, doorPinEmailProblem, type DoorPinRecord } from "@/lib/door-pin-email";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
@@ -31,7 +32,7 @@ export async function POST(request: NextRequest) {
 
   const { data: accessUser, error: auErr } = await admin
     .from("cosec_access_users")
-    .select("*, device:cosec_devices(device_ip, device_port, device_password)")
+    .select("*, device:cosec_devices(*)")
     .eq("id", parsed.data.access_user_id)
     .single();
 
@@ -43,6 +44,12 @@ export async function POST(request: NextRequest) {
   }
   if (accessUser.enrollment_status === "blocked" || accessUser.enrollment_status === "deleted") {
     return NextResponse.json({ error: "User is blocked — restore access first" }, { status: 422 });
+  }
+
+  // A door with no keypad cannot take a PIN; do not issue one that nobody can type.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  if (!deviceCaps((accessUser.device as any) ?? {}).pin) {
+    return NextResponse.json({ error: "This door has no keypad, so a PIN cannot be used here. Use the person's fingerprint (or a card, once cards are switched on for this door)." }, { status: 422 });
   }
 
   // Generate a random 4-digit PIN (1000–9999, no leading zero)

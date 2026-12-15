@@ -54,15 +54,22 @@ export default function SettingsPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Not authenticated");
 
-      const { error } = await supabase
+      // RLS lets only an active user change their own name and phone; a
+      // refused row comes back as no row rather than an error.
+      const { data: saved, error } = await supabase
         .from("users")
         .update({
           full_name: profile.full_name,
           phone: profile.phone,
         })
-        .eq("auth_id", user.id);
+        .eq("auth_id", user.id)
+        .select("id");
 
       if (error) throw error;
+      if (!saved?.length) {
+        toast.error("Profile not saved. Your account is inactive — ask an admin to reactivate it in Team.");
+        return;
+      }
       toast.success("Profile updated successfully");
     } catch {
       toast.error("Failed to update profile");

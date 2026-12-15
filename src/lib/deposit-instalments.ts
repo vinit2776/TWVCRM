@@ -158,6 +158,9 @@ export function instalmentErrorMessage(code: string, extra?: { floor?: number; p
     case "not_open": return "That request has already been paid or cancelled.";
     case "instalment_not_found": return "Deposit part not found";
     case "invalid_amount": return "Enter a valid amount";
+    case "refund_in_progress": return "A refund is in progress for this deposit, so no further receipt can be recorded.";
+    case "duplicate_receipt": return "This receipt is already recorded (same amount and reference).";
+    case "already_paid": return "This payment is already marked as paid";
     default: return "Could not complete the deposit request";
   }
 }

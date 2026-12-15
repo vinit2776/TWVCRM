@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { loadVoReminderContext, readVoRemindersMode } from "@/lib/vo-reminder-send";
+import { ownedByVoReminder } from "@/lib/vo-adhoc-statements";
 import {
   STAGES, pickStageIndex, daysOverdueFromDueDate,
   sendOneReminder, fetchCcPools,
@@ -45,6 +47,7 @@ export async function POST(
       payment_status, status, razorpay_payment_link_id, razorpay_payment_link_url,
       reminder_count, last_reminder_sent_at, voided_at, cancellation_requested_at,
       gst_invoice_number, gst_invoice_path, pi_cancelled_at,
+      statement_type, created_via, case_id, aggregator_id,
       contract:contracts!billing_statements_contract_id_fkey(
         id, contract_number,
         lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile)
@@ -70,6 +73,25 @@ export async function POST(
   }
   if (!statement.due_date) {
     return NextResponse.json({ error: "Statement has no due date — cannot determine ladder stage" }, { status: 400 });
+  }
+
+  // Virtual Office invoices are chased together per billed party, with a
+  // statement of account. A single-invoice email would contradict that, so
+  // point the user at the party page instead of sending.
+  // A case ad-hoc invoice is handed over only while VO reminders are live; in off and dry run its own reminder still works.
+  const voMode = await readVoRemindersMode(admin);
+  if (statement.aggregator_id || ownedByVoReminder({ statement_type: statement.statement_type as string | null, created_via: statement.created_via as string | null, case_id: statement.case_id as string | null }, voMode)) {
+    const ctx = await loadVoReminderContext(admin, new Date());
+    const plan = ctx.plans.find((p) => p.rows.some((r) => r.id === id));
+    return NextResponse.json(
+      {
+        error: plan
+          ? `This invoice is reminded together with the other unpaid invoices of ${plan.partyName}. Use Virtual Office reminders to send it.`
+          : "This Virtual Office invoice is not part of any reminder (it may be held, unsent or already paid). See Virtual Office reminders.",
+        voParty: plan?.partyKey ?? null,
+      },
+      { status: 409 },
+    );
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

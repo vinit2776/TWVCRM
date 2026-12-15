@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 
 const CONTRACT_MANAGE_ROLES = ["admin", "manager", "sales_rep"];
@@ -63,7 +63,7 @@ export async function POST(
   }
 
   const now = new Date().toISOString();
-  const { data: updated, error: updateErr } = await supabase
+  const { data: updated, error: updateErr } = await createAdminClient(user.id)
     .from("contracts")
     .update({
       signature_copy_generated_at: now,

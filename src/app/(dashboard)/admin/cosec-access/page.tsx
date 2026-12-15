@@ -73,11 +73,11 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending:            { label: "Pending",            className: "bg-gray-100 text-gray-600" },
-  provisioned:        { label: "Provisioned",        className: "bg-blue-50 text-blue-700 border-blue-200" },
-  biometric_enrolled: { label: "Biometric",          className: "bg-green-50 text-green-700 border-green-200" },
-  card_enrolled:      { label: "Card",               className: "bg-purple-50 text-purple-700 border-purple-200" },
-  fully_enrolled:     { label: "Fully Enrolled",     className: "bg-green-100 text-green-800 border-green-300" },
+  pending:            { label: "Not on the door yet",            className: "bg-gray-100 text-gray-600" },
+  provisioned:        { label: "On the door, no credential yet",        className: "bg-blue-50 text-blue-700 border-blue-200" },
+  biometric_enrolled: { label: "Fingerprint enrolled",          className: "bg-green-50 text-green-700 border-green-200" },
+  card_enrolled:      { label: "Card issued",               className: "bg-purple-50 text-purple-700 border-purple-200" },
+  fully_enrolled:     { label: "Fingerprint and card",     className: "bg-green-100 text-green-800 border-green-300" },
   blocked:            { label: "Blocked",            className: "bg-red-50 text-red-700 border-red-200" },
 };
 
@@ -207,7 +207,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); }
       else toast.error(result.error || "Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));
@@ -243,7 +243,7 @@ export default function CosecAccessPage() {
         body: JSON.stringify({ access_user_id: enrollment.id }),
       });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); }
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); }
       else toast.error(result.error || "Failed to restore");
     } finally {
       setActionLoading(a => ({ ...a, [enrollment.id]: false }));
@@ -701,7 +701,7 @@ export default function CosecAccessPage() {
                           <span>Valid until {formatDate(e.valid_until)}</span>
                         )}
                         {e.provisioned_at && (
-                          <span>Provisioned {formatDate(e.provisioned_at)}</span>
+                          <span>Sent to the door {formatDate(e.provisioned_at)}</span>
                         )}
                         {e.blocked_at && (
                           <span className="text-red-500">Blocked {formatDate(e.blocked_at)}</span>

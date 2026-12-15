@@ -49,6 +49,8 @@ export async function sendDoorPinEmail(params: {
    * (card-only readers) or when the card or finger isn't working.
    */
   purpose: DoorPinPurpose;
+  /** Doors the person is on that have no keypad, so this PIN does not work there. */
+  noPinDoors?: string[];
   record?: DoorPinRecord;
 }): Promise<DoorPinEmailResult> {
   const result = await deliverDoorPinEmail(params);
@@ -65,6 +67,7 @@ export async function sendDoorPinEmail(params: {
           new: {
             member_id: r.memberId,
             purpose: params.purpose,
+            ...(params.noPinDoors?.length ? { no_pin_doors: params.noPinDoors } : {}),
             email: params.to?.trim() || null,
             sent: result.sent,
             reason: result.sent ? null : result.reason,
@@ -82,6 +85,7 @@ async function deliverDoorPinEmail(params: {
   name: string;
   pin: string;
   purpose: DoorPinPurpose;
+  noPinDoors?: string[];
 }): Promise<DoorPinEmailResult> {
   const to = params.to?.trim();
   if (!to) return { sent: false, reason: "no_email" };
@@ -100,6 +104,11 @@ async function deliverDoorPinEmail(params: {
     : `<li>Go to the door reader and type this PIN on the keypad.</li>
             <li>The door will open. Once you have your access card, use it as usual.</li>`;
 
+  const noPin = (params.noPinDoors ?? []).map(escapeHtml);
+  const noPinNote = noPin.length
+    ? `<p style="color:#333;font-size:14px;"><strong>${noPin.join(", ")}:</strong> this door has no keypad, so the PIN does not work there. Use your fingerprint instead; we will help you set it up.</p>`
+    : "";
+
   try {
     const result = await resend.emails.send({
       from: EMAIL_FROM,
@@ -116,6 +125,7 @@ async function deliverDoorPinEmail(params: {
             <p style="color:#015E65;font-size:36px;font-weight:bold;margin:0;letter-spacing:8px;font-family:monospace;">${pin}</p>
           </div>
           <ol style="color:#333;font-size:14px;line-height:1.6;padding-left:20px;">${steps}</ol>
+          ${noPinNote}
           <p style="color:#444;font-size:13px;line-height:1.5;"><strong>Please do not share this confidential information with anyone else.</strong> This PIN is specific to you and will be kept on record against your access. Any misuse of it will be solely your responsibility.</p>
           <p style="color:#666;font-size:12px;">If you were not expecting door access, reply to this email and let us know.</p>
         </div>`,

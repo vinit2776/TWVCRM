@@ -26,6 +26,8 @@ import {
   type InboxResponse,
   type InboxRow,
 } from "@/lib/tally-handoff";
+import { statementNextStep, type StatementFacts } from "@/lib/click-confidence/statement-next-step";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
 
 // ─── Module-scoped 30s SWR cache, keyed by statement_id ─────────────────────
 // Multiple components on the same page asking for the same statement share
@@ -264,6 +266,11 @@ export interface StatementLifecyclePanelProps {
   row?: InboxRow | null;
   /** The statement's own status, used when there is no Tally handoff row yet. */
   fallbackStatus?: string;
+  /**
+   * Facts the inbox row doesn't carry (due date, proforma sent, write-off,
+   * customer name). When given, the "what's left" bar shows under the badge.
+   */
+  nextStepFacts?: Pick<StatementFacts, "status" | "dueDate" | "proformaSentAt" | "since" | "writtenOff" | "partyName" | "billingMode" | "totalAmount" | "paymentStatus">;
 }
 
 /**
@@ -271,8 +278,33 @@ export interface StatementLifecyclePanelProps {
  * Shows the badge, a one-line state description, and the quick-action row.
  * Pulls timeline events on demand if the user opens the timeline component.
  */
-export function StatementLifecyclePanel({ statementId, row: presetRow, fallbackStatus }: StatementLifecyclePanelProps) {
+export function StatementLifecyclePanel({ statementId, row: presetRow, fallbackStatus, nextStepFacts }: StatementLifecyclePanelProps) {
   const { row, loading, error, refresh } = useLifecycle(statementId, presetRow);
+
+  const nextStep = useMemo(() => {
+    if (!nextStepFacts || (loading && !row)) return null;
+    return statementNextStep({
+      statementId,
+      status: nextStepFacts.status ?? fallbackStatus ?? null,
+      handoffState: row?.handoff_state ?? null,
+      paymentStatus: row?.payment_status ?? nextStepFacts.paymentStatus ?? null,
+      billingMode: row?.contract?.billing_mode ?? nextStepFacts.billingMode ?? null,
+      piWasCancelled: row?.pi_was_cancelled ?? false,
+      totalAmount: row?.statement_total_amount ?? nextStepFacts.totalAmount,
+      totalPaid: row?.total_paid ?? 0,
+      dueDate: nextStepFacts.dueDate ?? null,
+      proformaSentAt: nextStepFacts.proformaSentAt ?? null,
+      since: row?.handoff_state ? row.state_changed_at : (nextStepFacts.since ?? null),
+      partyName: nextStepFacts.partyName ?? null,
+      isVoided: row?.is_voided ?? false,
+      isHeld: row?.is_held ?? false,
+      holdReason: row?.hold_reason ?? null,
+      hasDiscrepancy: row?.has_discrepancy ?? false,
+      cancellationRequested: !!row?.cancellation_requested_at && !row?.is_voided,
+      gstWaived: !!row?.gst_waived_at,
+      writtenOff: nextStepFacts.writtenOff ?? false,
+    });
+  }, [nextStepFacts, loading, row, statementId, fallbackStatus]);
 
   const summary = useMemo(() => {
     if (!row) return null;
@@ -302,12 +334,15 @@ export function StatementLifecyclePanel({ statementId, row: presetRow, fallbackS
   }
 
   return (
-    <div className="rounded border bg-muted/30 px-3 py-2 flex items-center gap-2 flex-wrap">
-      <StatementLifecycleBadge statementId={statementId} row={row} compact fallbackStatus={fallbackStatus} />
-      <span className="text-xs text-muted-foreground flex-1 min-w-0 truncate">
-        {loading && !row ? "Loading lifecycle…" : summary}
-      </span>
-      <StatementQuickActions statementId={statementId} row={row} compact />
+    <div className="space-y-2">
+      <div className="rounded border bg-muted/30 px-3 py-2 flex items-center gap-2 flex-wrap">
+        <StatementLifecycleBadge statementId={statementId} row={row} compact fallbackStatus={fallbackStatus} />
+        <span className="text-xs text-muted-foreground flex-1 min-w-0 truncate">
+          {loading && !row ? "Loading lifecycle…" : summary}
+        </span>
+        <StatementQuickActions statementId={statementId} row={row} compact />
+      </div>
+      {nextStep && <NextStepBar next={nextStep} />}
     </div>
   );
 }

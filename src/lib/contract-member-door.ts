@@ -11,6 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { provisionUser, memberCosecId, uuidToRefId, generatePin } from "@/lib/cosec";
 import { sendDoorPinEmail, type DoorPinEmailResult } from "@/lib/door-pin-email";
 import { FRESH_DOOR_RECORD_RESET } from "@/lib/contract-people";
+import { deviceCaps, pinPlan, provisionFlags } from "@/lib/device-capabilities";
 
 export interface ProvisionDoorResult {
   /** Devices at the location that were tried. 0 means there is nothing to provision on. */
@@ -31,7 +32,8 @@ export async function provisionMemberDoor(
 
   const { data: devices } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, supports_biometric")
+    // select("*"): supports_card / supports_pin may not exist until their migration is applied.
+    .select("*")
     .eq("location_id", contract.location_id)
     .eq("is_enabled", true)
     .eq("device_category", "entry_point"); // business_centre devices (conference/meeting rooms) are excluded
@@ -40,12 +42,16 @@ export async function provisionMemberDoor(
 
   const cosecUserId = memberCosecId(member.id);
   const cosecRefId = uuidToRefId(member.id, 1, 49999);
-  const pin = generatePin();
+  // One PIN is shared by every door the person is on, so it is only issued when at least one
+  // of them has a keypad. A door with no keypad (no display) gets no PIN at all.
+  const plan = pinPlan(devices);
+  const pin = plan.issuePin ? generatePin() : null;
   const validUntil = contract.end_date ? new Date(contract.end_date) : undefined;
   const now = new Date().toISOString();
 
   const results = await Promise.allSettled(
     devices.map(async (dev) => {
+      const flags = provisionFlags(dev);
       await provisionUser(
         { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
         {
@@ -54,8 +60,8 @@ export async function provisionMemberDoor(
           name: member.name.slice(0, 15),
           userActive: false,
           validUntil,
-          pin,
-          selfEnrollmentEnable: true,
+          pin: flags.pin && pin ? pin : undefined,
+          selfEnrollmentEnable: flags.selfEnrollmentEnable,
         }
       );
       await admin.from("cosec_access_users").upsert(
@@ -66,7 +72,7 @@ export async function provisionMemberDoor(
           user_type: "member",
           entity_id: member.id,
           enrollment_status: "provisioned",
-          access_pin: pin,
+          access_pin: flags.pin ? pin : null,
           valid_until: contract.end_date ?? null,
           provisioned_at: now,
           updated_at: now,
@@ -81,12 +87,17 @@ export async function provisionMemberDoor(
   });
 
   const provisioned = results.filter((r) => r.status === "fulfilled").length;
-  // Wording depends on the reader: on a fingerprint reader the PIN starts the fingerprint
-  // set-up; on a card-only reader it is the way in until the member's card is issued.
-  const onBiometricReader = devices.some((d, i) => results[i].status === "fulfilled" && d.supports_biometric !== false);
-  const pinEmail = provisioned > 0
+  // Email the PIN only if one was issued and a keypad door took it. Wording depends on the reader:
+  // on a fingerprint reader the PIN starts the fingerprint set-up; on a card-only reader it is the
+  // way in until the member's card is issued. Doors with no keypad are named so the person knows
+  // the PIN does not work there.
+  const okDoors = devices.filter((_, i) => results[i].status === "fulfilled");
+  const okPinDoors = okDoors.filter((d) => deviceCaps(d).pin);
+  const noPinDoors = okDoors.filter((d) => !deviceCaps(d).pin).map((d) => (d.label as string | null) ?? "a door");
+  const onBiometricReader = okPinDoors.some((d) => deviceCaps(d).fingerprint);
+  const pinEmail = pin && okPinDoors.length > 0
     ? await sendDoorPinEmail({
-        to: member.email, name: member.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback",
+        to: member.email, name: member.name, pin, purpose: onBiometricReader ? "enrollment" : "fallback", noPinDoors,
         record: { admin, contractId: contract.id, memberId: member.id, performedBy: issuedBy, validUntil: contract.end_date },
       })
     : null;

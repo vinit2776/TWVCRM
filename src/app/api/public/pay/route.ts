@@ -1,5 +1,6 @@
+import { attendeeBalance } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
 
 // GET — Fetch booking payment details by payment token (no auth)
 export async function GET(request: NextRequest) {
@@ -31,7 +32,8 @@ export async function GET(request: NextRequest) {
     .eq("status", "verified");
 
   const totalPaid = (payments || []).reduce((s, p) => s + Number(p.amount), 0);
-  const balanceDue = Number(booking.total_amount) - totalPaid;
+  const extrasDue = await attendeeBalance(createAdminClient(), booking.id);
+  const balanceDue = extrasDue ?? Number(booking.total_amount) - totalPaid;
 
   return NextResponse.json({
     data: {
@@ -40,7 +42,7 @@ export async function GET(request: NextRequest) {
       booking_date: booking.booking_date,
       start_time: booking.start_time,
       end_time: booking.end_time,
-      total_amount: Number(booking.total_amount),
+      total_amount: extrasDue ?? Number(booking.total_amount),
       total_paid: totalPaid,
       balance_due: balanceDue,
       payment_status: booking.payment_status,
@@ -84,6 +86,11 @@ export async function POST(request: NextRequest) {
 
   if (booking.status === "cancelled") {
     return NextResponse.json({ error: "This booking has been cancelled" }, { status: 400 });
+  }
+
+  const owed = await attendeeBalance(createAdminClient(), booking.id);
+  if (owed !== null && (!amount || amount > owed + 0.5)) {
+    return NextResponse.json({ error: "Only the extras on this booking can be paid here." }, { status: 400 });
   }
 
   const { data: payment, error: insertError } = await supabase

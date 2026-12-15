@@ -10,14 +10,15 @@ import {
 import { soaFyOptions } from "@/lib/statement-of-account";
 
 /** Download-only: nothing is sent to the customer. */
-export function StatementOfAccountButton({ leadId }: { leadId: string }) {
+export function StatementOfAccountButton({ leadId, endpoint }: { leadId?: string; endpoint?: string }) {
+  const base = endpoint ?? `/api/leads/${leadId}/statement-of-account`;
   const [busy, setBusy] = useState(false);
   const options = soaFyOptions();
 
   async function download(fyStartYear: number) {
     setBusy(true);
     try {
-      const res = await fetch(`/api/leads/${leadId}/statement-of-account?fy=${fyStartYear}`);
+      const res = await fetch(`${base}?fy=${fyStartYear}`);
       if (!res.ok) {
         const j = await res.json().catch(() => null);
         throw new Error(j?.error || "Could not build the statement");

@@ -47,6 +47,7 @@ export const backtestSchema = z.object({
   recover_slots: z.number().int().min(1).max(16),
   reminder_schedule: z.enum(["std", "4h", "none"]),
   daily_cap: z.number().int().min(1).max(24),
+  send_resolved: z.boolean().optional(),
 });
 export const modeSchema = z.object({ mode: z.enum(["off", "dry_run", "live"]) });
 export const runSchema = z.object({ rule_id: z.string().uuid().optional(), dry: z.boolean().optional() });

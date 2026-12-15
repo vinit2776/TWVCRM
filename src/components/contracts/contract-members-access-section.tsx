@@ -35,6 +35,10 @@ import {
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
+import { RemoteFingerprintPanel } from "@/components/contracts/remote-fingerprint-panel";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContractAccess } from "@/lib/contract-proposal-roles";
+import { accessState } from "@/lib/access-state";
 
 // ── Member types ───────────────────────────────────────────────────────────────
 
@@ -90,6 +94,8 @@ interface WizardEntry {
   device_label: string;
   device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  supports_pin?: boolean;
   entity_name: string | null;
   phone: string | null;
   first_access_at: string | null;
@@ -114,6 +120,9 @@ interface PersonGroup {
   allEntries: WizardEntry[];
   // true if ANY entry-point device on this group supports biometric
   supports_biometric: boolean;
+  // cards are issued here / the door has a keypad (default true)
+  supports_card: boolean;
+  supports_pin: boolean;
 }
 
 // ── Wizard helpers ─────────────────────────────────────────────────────────────
@@ -133,21 +142,6 @@ function bestEnrollmentStatus(entries: WizardEntry[]): string {
       ? e.enrollment_status
       : best;
   }, "pending");
-}
-
-function currentStep(group: PersonGroup, cardSkipped: boolean): number {
-  // For NFC-only devices, biometric is not required — treat it as always done.
-  const biometricDone =
-    !group.supports_biometric ||
-    !!group.biometric_enrolled_at ||
-    ["biometric_enrolled", "fully_enrolled", "card_enrolled"].includes(group.bestStatus);
-  const cardDone = !!group.nfc_card_number;
-  const accessDone = !!group.first_access_at;
-
-  if (!biometricDone) return 2;
-  if (!cardDone && !cardSkipped) return 3;
-  if (!accessDone) return 4;
-  return 5;
 }
 
 function buildWizardGroup(entityId: string, entryList: WizardEntry[]): PersonGroup {
@@ -182,99 +176,9 @@ function buildWizardGroup(entityId: string, entryList: WizardEntry[]): PersonGro
     primaryEntry: primary,
     allEntries: entryList,
     supports_biometric: supportsBio,
+    supports_card: primary.supports_card ?? true,
+    supports_pin: primary.supports_pin ?? true,
   };
-}
-
-// ── Step bar ──────────────────────────────────────────────────────────────────
-
-const STEPS_BIOMETRIC = [
-  { short: "Created" },
-  { short: "Biometric" },
-  { short: "NFC Card" },
-  { short: "Active" },
-];
-
-const STEPS_NFC_ONLY = [
-  { short: "Created" },
-  { short: "NFC Card" },
-  { short: "Active" },
-];
-
-// For NFC-only, remap the 4-step numbering to 3 steps.
-// step 1 = Created, step 3 = NFC Card (shown as 2), step 4 = Active (shown as 3), step 5 = done
-function toDisplayStep(step: number, supportsBiometric: boolean): number {
-  if (supportsBiometric) return step;
-  // step 1→1, step 3→2, step 4→3, step 5→4 (all done)
-  if (step <= 1) return 1;
-  if (step === 3) return 2;
-  if (step === 4) return 3;
-  return 4; // done
-}
-
-function StepBar({ active, skipped, supportsBiometric }: { active: number; skipped: boolean; supportsBiometric: boolean }) {
-  const steps = supportsBiometric ? STEPS_BIOMETRIC : STEPS_NFC_ONLY;
-  const displayActive = toDisplayStep(active, supportsBiometric);
-  return (
-    <div className="flex items-center gap-0 mt-3">
-      {steps.map((step, i) => {
-        const stepNum = i + 1;
-        const done = stepNum < displayActive || displayActive > steps.length;
-        const current = stepNum === displayActive && displayActive <= steps.length;
-        // Card step is the last step before Active
-        const isCardStep = stepNum === steps.length - 1;
-        const skippedStep = isCardStep && skipped && !done;
-
-        return (
-          <div key={i} className="flex items-center">
-            <div className="flex flex-col items-center gap-1">
-              <div
-                className={cn(
-                  "w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold border-2 transition-all",
-                  done
-                    ? "bg-green-500 border-green-500 text-white"
-                    : skippedStep
-                    ? "bg-slate-200 border-slate-300 text-slate-400"
-                    : current
-                    ? "bg-blue-600 border-blue-600 text-white shadow-sm shadow-blue-200"
-                    : "bg-background border-border text-muted-foreground"
-                )}
-              >
-                {done ? (
-                  <CheckCircle2 size={14} strokeWidth={2.5} />
-                ) : skippedStep ? (
-                  <SkipForward size={11} />
-                ) : (
-                  stepNum
-                )}
-              </div>
-              <span
-                className={cn(
-                  "text-[10px] font-medium whitespace-nowrap",
-                  done
-                    ? "text-green-600"
-                    : current
-                    ? "text-blue-600"
-                    : skippedStep
-                    ? "text-slate-400"
-                    : "text-muted-foreground"
-                )}
-              >
-                {step.short}
-              </span>
-            </div>
-            {i < steps.length - 1 && (
-              <div
-                className={cn(
-                  "h-0.5 w-8 mb-4 transition-colors",
-                  stepNum < displayActive ? "bg-green-400" : "bg-border"
-                )}
-              />
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
 }
 
 // ── Step panel ────────────────────────────────────────────────────────────────
@@ -283,10 +187,13 @@ function StepPanel({
   step,
   group,
   onRefresh,
+  hideSkip = false,
 }: {
   step: number;
   group: PersonGroup;
   onRefresh: () => void;
+  /** Credentials are independent now, so there is nothing to skip past. */
+  hideSkip?: boolean;
   // Note: step is always in 4-step space; NFC-only just skips step 2
 }) {
   const [pinLoading, setPinLoading] = useState(false);
@@ -341,6 +248,18 @@ function StepPanel({
       setCardLoading(false);
       setCardCountdown(0);
     }
+  }
+
+  // A door with no keypad or display: nothing can be typed to begin, so head office starts it.
+  if (step === 2 && !group.supports_pin) {
+    return (
+      <RemoteFingerprintPanel
+        accessUserId={group.primaryEntry.id}
+        personName={displayName}
+        deviceLabel={device}
+        onDone={onRefresh}
+      />
+    );
   }
 
   if (step === 2) {
@@ -418,14 +337,21 @@ function StepPanel({
               <><CreditCard size={12} />Scan Card Now</>
             )}
           </Button>
-          {!cardLoading && (
+          {!cardLoading && !hideSkip && (nfcOnly ? (
             <span className="text-xs text-muted-foreground">
               or{" "}
               <button onClick={onRefresh} className="underline underline-offset-2 hover:text-foreground transition-colors">
                 skip this step
               </button>
             </span>
-          )}
+          ) : (
+            <>
+              <Button size="sm" variant="outline" onClick={onRefresh} className="h-7 text-xs gap-1.5">
+                <Fingerprint size={12} />Fingerprint only, no card
+              </Button>
+              <span className="text-xs text-muted-foreground">A card can be issued later.</span>
+            </>
+          ))}
         </div>
       </div>
     );
@@ -456,7 +382,44 @@ function StepPanel({
   return null;
 }
 
-// ── Per-member lifecycle inline ────────────────────────────────────────────────
+// ── Per-member credentials ─────────────────────────────────────────────────────
+
+/** Complete = the main credential is in place and the person has been through the door. A card is optional where there is a fingerprint reader. */
+function isMemberComplete(group: PersonGroup): boolean {
+  const fingerDone = !!group.biometric_enrolled_at || ["biometric_enrolled", "fully_enrolled"].includes(group.bestStatus);
+  const main = group.supports_biometric ? fingerDone : !!group.nfc_card_number;
+  return main && !!group.first_access_at;
+}
+
+/** One credential line: what it is, whether it is in place and when, and an action to add it. */
+function CredentialRow({
+  icon, label, done, detail, actionLabel, open, onToggle, optional = false, children,
+}: {
+  icon: React.ReactNode; label: string; done: boolean; detail: string;
+  actionLabel?: string; open?: boolean; onToggle?: () => void; optional?: boolean; children?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className={cn("w-7 h-7 rounded-full flex items-center justify-center shrink-0", done ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-500")}>
+            {done ? <CheckCircle2 size={15} /> : icon}
+          </span>
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{label}{optional && !done && <span className="ml-1.5 text-xs font-normal text-muted-foreground">optional</span>}</div>
+            <div className={cn("text-xs", done ? "text-green-700" : "text-muted-foreground")}>{detail}</div>
+          </div>
+        </div>
+        {!done && actionLabel && onToggle && (
+          <Button size="sm" variant={open ? "outline" : "default"} className="h-7 text-xs" onClick={onToggle}>
+            {open ? "Close" : actionLabel}
+          </Button>
+        )}
+      </div>
+      {open && !done && children}
+    </div>
+  );
+}
 
 function MemberLifecycle({
   group,
@@ -465,59 +428,50 @@ function MemberLifecycle({
   group: PersonGroup;
   onRefresh: () => void;
 }) {
-  const [cardSkipped, setCardSkipped] = useState(false);
-  const step = currentStep(group, cardSkipped);
-  const allDone = step === 5;
+  // Each credential is added on its own, in any order. Nothing waits on the other.
+  const [open, setOpen] = useState<"finger" | "card" | null>(null);
+  const done = () => { setOpen(null); onRefresh(); };
+
+  const fingerDone = !!group.biometric_enrolled_at || ["biometric_enrolled", "fully_enrolled"].includes(group.bestStatus);
+  const cardDone = !!group.nfc_card_number;
+  const cardAt = group.allEntries.map((e) => e.card_enrolled_at).filter(Boolean).sort()[0] ?? null;
+  const door = group.primaryEntry.device_label;
 
   return (
-    <div className="mt-3 border-t pt-3">
-      <StepBar active={step} skipped={cardSkipped && !group.nfc_card_number} supportsBiometric={group.supports_biometric} />
+    <div className="mt-3 border-t pt-3 space-y-2">
+      <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Door access at {door}</div>
 
-      {!allDone && (
-        <StepPanel
-          step={step}
-          group={group}
-          onRefresh={() => {
-            if (step === 3 && !cardSkipped) {
-              setCardSkipped(true);
-            } else {
-              onRefresh();
-            }
-          }}
-        />
+      {group.supports_biometric && (
+        <CredentialRow
+          icon={<Fingerprint size={15} />} label="Fingerprint" done={fingerDone}
+          detail={fingerDone ? (group.biometric_enrolled_at ? `Enrolled ${formatDate(group.biometric_enrolled_at)}` : "Enrolled") : "Not enrolled yet"}
+          actionLabel="Enroll fingerprint" open={open === "finger"} onToggle={() => setOpen(open === "finger" ? null : "finger")}
+        >
+          <StepPanel step={2} group={group} onRefresh={done} />
+        </CredentialRow>
       )}
 
-      {allDone && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          {group.biometric_enrolled_at && (
-            <span className="flex items-center gap-1">
-              <Fingerprint size={11} className="text-green-500" />
-              Enrolled {formatDate(group.biometric_enrolled_at)}
-            </span>
-          )}
-          {group.nfc_card_number && (
-            <span className="flex items-center gap-1">
-              <CreditCard size={11} className="text-violet-500" />
-              <span className="font-mono font-medium text-foreground tracking-wide">{group.nfc_card_number}</span>
-            </span>
-          )}
-          {group.first_access_at && (
-            <span className="flex items-center gap-1">
-              <DoorOpen size={11} className="text-green-500" />
-              First access {formatDate(group.first_access_at)}
-            </span>
-          )}
-          {group.last_seen_at && (
-            <span className={cn(
-              "flex items-center gap-1",
-              group.is_inside ? "text-green-600" : ""
-            )}>
-              <Wifi size={11} />
-              {group.is_inside ? "Inside now" : `Last seen ${formatDate(group.last_seen_at)}`}
-            </span>
-          )}
-        </div>
+      {group.supports_card && (
+        <CredentialRow
+          icon={<CreditCard size={15} />} label="NFC card" done={cardDone} optional={group.supports_biometric}
+          detail={cardDone ? `Card ${group.nfc_card_number}${cardAt ? `, issued ${formatDate(cardAt)}` : ""}` : "No card issued"}
+          actionLabel="Add card" open={open === "card"} onToggle={() => setOpen(open === "card" ? null : "card")}
+        >
+          <StepPanel step={3} group={group} onRefresh={done} hideSkip />
+        </CredentialRow>
       )}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground pt-1">
+        {group.first_access_at
+          ? <span className="flex items-center gap-1"><DoorOpen size={11} className="text-green-500" />First entry {formatDate(group.first_access_at)}</span>
+          : <span className="flex items-center gap-1"><DoorOpen size={11} />No entry yet</span>}
+        {group.last_seen_at && (
+          <span className={cn("flex items-center gap-1", group.is_inside ? "text-green-600" : "")}>
+            <Wifi size={11} />
+            {group.is_inside ? "Inside now" : `Last seen ${formatDate(group.last_seen_at)}`}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -556,6 +510,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
   const [saving, setSaving] = useState(false);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
+  const { user } = useCurrentUser();
+  const mayManage = canManageContractAccess(user?.role);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -656,7 +612,11 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access_user_id: firstAccess.device_id }),
       });
-      if (res.ok) { toast.success("Access blocked"); await load(); }
+      if (res.ok) {
+        const result = await res.json();
+        if (result.queued) toast.warning(result.message); else toast.success("Access blocked");
+        await load();
+      }
       else toast.error("Failed to block");
     } finally {
       setActionLoading(a => ({ ...a, [`block_${member.id}`]: false }));
@@ -680,7 +640,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
   }
 
   const activeCount = members.length;
-  const canAdd = allowAdd && (contractStatus === "active" || contractStatus === "draft");
+  const canAdd = mayManage && allowAdd && (contractStatus === "active" || contractStatus === "draft");
 
   // Step legend — shown once at top when there are members with access
   const hasWizardData = wizardGroupMap.size > 0;
@@ -750,6 +710,8 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
             const isRemoveLoading = actionLoading[`remove_${member.id}`];
             const isBlocked       = status === "blocked";
             const wizardGroup     = wizardGroupMap.get(member.id);
+            const groupCaps       = wizardGroup ? { fingerprint: wizardGroup.supports_biometric, card: wizardGroup.supports_card } : null;
+            const stateOf         = (st: string) => accessState({ status: st, caps: groupCaps, firstAccess: !!wizardGroup?.first_access_at });
 
             return (
               <div
@@ -757,7 +719,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                 className={cn(
                   "rounded-lg border px-4 py-3",
                   isBlocked ? "opacity-60" : "",
-                  wizardGroup && currentStep(wizardGroup, false) === 5
+                  wizardGroup && isMemberComplete(wizardGroup)
                     ? "border-green-200 bg-green-50/30"
                     : ""
                 )}
@@ -767,17 +729,19 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-sm">{member.name}</span>
-                      <Badge variant={badge.variant} className="text-xs">{badge.label}</Badge>
-                      {status === "not_issued" && (
-                        <span className="text-xs text-amber-700">Issue it from People &amp; Access above</span>
-                      )}
-                      {wizardGroup && currentStep(wizardGroup, false) === 5 && (
+                      <Badge variant={badge.variant} className="text-xs">{stateOf(status).label}</Badge>
+                      {wizardGroup && isMemberComplete(wizardGroup) && (
                         <Badge variant="outline" className="text-[10px] border-green-400 text-green-700 bg-green-50 gap-1">
                           <CheckCircle2 size={10} />
                           Complete
                         </Badge>
                       )}
                     </div>
+                    {stateOf(status).next && (
+                      <div className={cn("text-xs mt-1", stateOf(status).tone === "bad" ? "text-red-700" : "text-amber-700")}>
+                        Next: {stateOf(status).next}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
                       <span>{member.phone}</span>
                       {member.email && <span>{member.email}</span>}
@@ -799,7 +763,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                     {member.access.length > 0 && (
                       <div className="flex flex-wrap gap-2 mt-2">
                         {member.access.map((au) => {
-                          const s = STATUS_BADGE[au.enrollment_status] ?? STATUS_BADGE.pending;
+                          const s = accessState({ status: au.enrollment_status, caps: groupCaps, firstAccess: !!wizardGroup?.first_access_at });
                           const isActive =
                             au.enrollment_status === "biometric_enrolled" ||
                             au.enrollment_status === "fully_enrolled" ||
@@ -828,7 +792,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                   {/* Actions */}
                   <div className="flex items-center gap-1 shrink-0">
                     {/* Resend enrollment PIN — biometric devices only, during enrollment phase */}
-                    {status === "provisioned" && wizardGroup?.supports_biometric !== false && (
+                    {status === "provisioned" && wizardGroup?.supports_biometric !== false && wizardGroup?.supports_pin !== false && (
                       <Button
                         size="sm" variant="outline" className="text-xs h-7"
                         onClick={() => handleSendPin(member)}
@@ -842,7 +806,7 @@ export function ContractMembersAccessSection({ contractId, seats, contractStatus
                       </Button>
                     )}
                     {/* Issue access PIN — available for any provisioned/enrolled status */}
-                    {wizardGroup && !isBlocked && !["pending", "not_issued", "deleted"].includes(status) && (
+                    {wizardGroup && wizardGroup.supports_pin !== false && !isBlocked && !["pending", "not_issued", "deleted"].includes(status) && (
                       <Button
                         size="sm" variant="outline" className="text-xs h-7 gap-1"
                         onClick={() => handleIssuePin(member, wizardGroup)}

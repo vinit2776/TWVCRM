@@ -107,4 +107,28 @@ describe("statement of account", () => {
       [{ description: "Printing", is_waived: false }, { description: "Waived", is_waived: true }],
     )).toEqual(["Rent, 2 seats", "2026-06-02 · Room A · 10:00-12:00", "Printing"]);
   });
+
+  it("a write-off is a credit that nets the invoice to zero", () => {
+    const ledger = buildLedger(
+      [stmt({ id: "w", total_amount: 1000, written_off_at: "2026-09-01T05:00:00Z", written_off_amount: 400 })],
+      [{ billing_statement_id: "w", amount: 600, tds_amount: 0, payment_date: "2026-07-01", payment_mode: "upi", payment_reference: null }],
+      soaRange(2026), today,
+    );
+    expect(ledger.rows.map((r) => r.credit)).toEqual([0, 600, 400]);
+    expect(ledger.closing).toBe(0);
+    expect(ledger.outstanding).toHaveLength(0);
+  });
+
+  it("still ages a write-off that has not happened yet at the as-of date", () => {
+    const ledger = buildLedger(
+      [stmt({ id: "w", total_amount: 1000, written_off_at: "2026-12-30T05:00:00Z", written_off_amount: 1000 })],
+      [], soaRange(2026), today,
+    );
+    expect(ledger.outstanding[0].balance).toBe(1000);
+  });
+
+  it("counts an invoice delivered through Tally as customer-facing", () => {
+    const ledger = buildLedger([stmt({ id: "t", proforma_sent_at: null, tally_delivered_at: "2026-06-12T05:00:00Z" })], [], soaRange(2026));
+    expect(ledger.rows).toHaveLength(1);
+  });
 });

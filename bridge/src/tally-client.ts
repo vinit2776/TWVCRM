@@ -12,6 +12,7 @@
 import http from "http";
 import { log } from "./logger";
 import { Config } from "./config";
+import { classifyVoucherKind, extractAgainstRefs, extractPartyAmount } from "./voucher-parse";
 
 // Tally responses are parsed by direct tag extraction (see tag() / matchAll below)
 // rather than a full XML parser — simpler and avoids a dependency we don't need.
@@ -1017,12 +1018,10 @@ export class TallyClient {
       if (!masterId) continue;
 
       const typeName = firstTag(block, "VOUCHERTYPENAME").toLowerCase();
-      const kind: "sales" | "receipt" | "credit_note" | null =
-        typeName.includes("credit note") ? "credit_note"
-        : typeName.includes("receipt") ? "receipt"
-        : typeName.includes("sales") || typeName.includes("invoice") ? "sales"
-        : null;
+      const kind = classifyVoucherKind(typeName);
 
+      const partyName = firstTag(block, "PARTYLEDGERNAME") || firstTag(block, "PARTYNAME") || null;
+      const partyAmount = extractPartyAmount(block, partyName);
       const amtRaw = firstTag(block, "AMOUNT")
         || firstTag(block, "INVOICETOTAL")
         || firstTag(block, "GROSSAMOUNT");
@@ -1034,11 +1033,10 @@ export class TallyClient {
         ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
         : null;
 
-      // Receipt-specific: which sales voucher this receipt clears.
-      const againstVoucher =
-        firstTag(block, "BILLALLOCATIONS.LIST")
-        // Fallback: look at any BILLNAME field inside the block
-        || (block.match(/<BILLNAME>([\s\S]*?)<\/BILLNAME>/i)?.[1]?.trim() ?? "");
+      // Receipts / credit notes: the invoice number(s) they clear. Sales
+      // vouchers carry their own "New Ref" bill, which is not an "against".
+      const againstRefs = kind === "sales" ? [] : extractAgainstRefs(block);
+      const againstVoucher = againstRefs[0] ?? "";
 
       // Custom fields — narration, voucher class, etc. Bridge captures
       // liberally; CRM decides what to surface.
@@ -1049,16 +1047,18 @@ export class TallyClient {
       if (voucherClass) customFields.voucher_class = voucherClass;
       const costCentre = firstTag(block, "COSTCENTRENAME");
       if (costCentre) customFields.cost_centre = costCentre;
+      // A receipt can clear several invoices; against_voucher holds the first.
+      if (againstRefs.length > 1) customFields.against_vouchers = againstRefs.join("|");
 
       out.push({
         voucher_master_id: masterId,
         voucher_kind:      kind,
         voucher_series:    firstTag(block, "VOUCHERTYPENAME") || null,
         invoice_number:    firstTag(block, "VOUCHERNUMBER") || null,
-        party_name:        firstTag(block, "PARTYLEDGERNAME") || firstTag(block, "PARTYNAME") || null,
+        party_name:        partyName,
         party_gstin:       firstTag(block, "PARTYGSTIN") || firstTag(block, "CONSIGNEEGSTIN") || null,
         voucher_date:      isoDate,
-        voucher_amount:    Number.isFinite(amount) ? Math.abs(amount) : null,
+        voucher_amount:    partyAmount ?? (Number.isFinite(amount) ? Math.abs(amount) : null),
         irn:               firstTag(block, "IRN") || null,
         against_voucher:   againstVoucher || null,
         custom_fields:     customFields,

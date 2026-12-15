@@ -12,7 +12,7 @@
 
 import { useEffect, useState } from "react";
 import {
-  FileText, Send, FileCheck, BanknoteArrowDown, AlertCircle, RefreshCw, History, XCircle,
+  FileText, Send, FileCheck, BanknoteArrowDown, AlertCircle, RefreshCw, History, XCircle, Replace,
 } from "lucide-react";
 import type {
   InboxResponse, InboxRow, TimelineEvent, TimelineEventKind,
@@ -26,6 +26,7 @@ function iconFor(kind: TimelineEventKind) {
     case "gst_uploaded": return FileCheck;
     case "gst_sent": return Send;
     case "state_changed": return RefreshCw;
+    case "gst_replaced": return Replace;
     case "voided": return XCircle;
   }
 }
@@ -38,6 +39,7 @@ function colorFor(kind: TimelineEventKind): string {
     case "gst_uploaded": return "text-blue-700";
     case "gst_sent": return "text-green-700";
     case "state_changed": return "text-muted-foreground";
+    case "gst_replaced": return "text-amber-700";
     case "voided": return "text-red-700";
   }
 }
@@ -132,6 +134,7 @@ export function StatementTimeline({ statementId, maxHeight }: StatementTimelineP
             </div>
             <div className="flex-1 min-w-0 text-xs">
               <div className="font-medium truncate" title={ev.label}>{ev.label}</div>
+              {ev.note && <div className="text-muted-foreground break-words">{ev.note}</div>}
               <div className="text-muted-foreground">{fmtDateTime(ev.at)}</div>
             </div>
           </li>

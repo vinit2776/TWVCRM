@@ -25,6 +25,8 @@ interface Review {
   timeline: Array<{ action: string; changes: Record<string, { old: unknown; new: unknown }>; at: string; by: string | null }>;
   checks: Array<{ ok: boolean; warn?: boolean; label: string }>;
   self_cleared: boolean;
+  transfer_to_name: string | null;
+  needs_other_admin: boolean;
 }
 
 const MONEY = (v: unknown) => (typeof v === "number" ? formatCurrency(v) : String(v ?? ""));
@@ -39,6 +41,12 @@ function describe(a: Review["timeline"][number]): string {
     case "exit_charge_added": return `Added charge ${String(c.charge?.new ?? "")}`;
     case "exit_charge_updated": return `Edited a charge (${Object.keys(c).join(", ")})`;
     case "exit_charge_removed": return `Removed charge ${String(c.charge?.old ?? "")}`;
+    case "exit_sales_cleared": return `Gave sales clearance${c.note?.new ? `: ${String(c.note.new)}` : ""}`;
+    case "exit_claims_submitted": return `Submitted the floor inspection: ${String(c.claims?.new ?? 0)} claim(s), ${MONEY(c.total?.new)} before GST`;
+    case "exit_claims_returned": return `Sent the claims back: ${String(c.reason?.new ?? "")}`;
+    case "exit_claims_approved": return `Approved claims: ${MONEY(c.approved?.new)} of ${MONEY(c.asked?.new)} asked, before GST`;
+    case "exit_customer_informed": return `Recorded the customer was told on ${String(c.informed_on?.new ?? "")} (${String(c.how?.new ?? "")})`;
+    case "exit_damage_invoice_raised": return `Raised GST invoice ${String(c.invoice_number?.new ?? "")} for ${MONEY(c.total?.new)}`;
     case "exit_cleared": return `Sent for approval: refund ${MONEY(c.refund?.new)}, retained ${MONEY(c.retained?.new)}, owed ${MONEY(c.owed?.new)}`;
     case "exit_returned": return `Returned for changes: ${String(c.reason?.new ?? "")}`;
     case "exit_approved": return "Approved";
@@ -106,12 +114,24 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
           <Card>
             <CardHeader className="pb-2"><CardTitle className="text-base">{s.refund_amount > 0 ? "Refund" : "Settlement"}</CardTitle></CardHeader>
             <CardContent className="space-y-1.5 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">Deposit held</span><span>{formatCurrency(s.deposit_amount)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Releasable deposit</span><span>{formatCurrency(s.deposit_amount)}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Inspection charges</span><span>− {formatCurrency(s.charges_total)}</span></div>
               <div className="flex justify-between border-t pt-2 font-medium">
                 <span>{s.owed_amount > 0 ? "Customer owes after the deposit" : "Refund to customer"}</span>
                 <span>{formatCurrency(s.owed_amount > 0 ? s.owed_amount : s.refund_amount)}</span>
               </div>
+              {s.transfer_amount > 0 && (
+                <div className="space-y-1 border-t pt-2">
+                  <div className="flex justify-between gap-3 font-medium"><span>Move to {data.transfer_to_name ?? "another customer"}</span><span>{formatCurrency(s.transfer_amount)}</span></div>
+                  <p className="text-xs text-muted-foreground">
+                    {s.transfer_reason}
+                    {s.transfer_proof_url && <> · <a href={s.transfer_proof_url} target="_blank" rel="noreferrer" className="underline">file</a></>}
+                  </p>
+                </div>
+              )}
+              {s.kept_amount > 0 && (
+                <div className="flex justify-between"><span className="text-muted-foreground">Kept for this customer</span><span>{formatCurrency(s.kept_amount)}</span></div>
+              )}
               {s.refund_amount > 0 && (
                 <div className="space-y-1 pt-2">
                   <div className="flex justify-between"><span className="text-muted-foreground">Pay to</span><span>{s.bank_account_name}</span></div>
@@ -125,9 +145,12 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
 
               {s.status === "pending_approval" && isAdmin && (
                 <div className="flex gap-2 pt-3">
-                  <Button disabled={busy} onClick={() => post("approve", {}, "Approved")}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Approve</Button>
+                  <Button disabled={busy || data.needs_other_admin} onClick={() => post("approve", {}, "Approved")}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Approve</Button>
                   <Button variant="outline" disabled={busy} onClick={() => setReturnOpen(true)}>Return for changes</Button>
                 </div>
+              )}
+              {s.status === "pending_approval" && isAdmin && data.needs_other_admin && (
+                <p className="pt-2 text-xs text-amber-700">You sent this for approval, so another admin has to approve it. Ask another admin to open this page; it is in their Waiting for me list.</p>
               )}
               {s.status === "pending_approval" && !isAdmin && (
                 <p className="pt-3 text-xs text-muted-foreground">Waiting for the admin to approve. Payment opens after that.</p>

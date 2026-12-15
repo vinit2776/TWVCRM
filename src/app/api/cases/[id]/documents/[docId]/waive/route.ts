@@ -1,5 +1,7 @@
+import { syncComplianceWithDocuments } from "@/lib/case-compliance-sync";
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { waiverColumnsPresent } from "@/lib/kyc-waiver";
 
@@ -90,6 +92,9 @@ export async function POST(request: NextRequest, { params }: Params) {
     },
   });
 
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
+  await activateCaseIfReady(await createAdminClient(), caseId, "document_waived");
+
   return NextResponse.json({ data: updated });
 }
 
@@ -153,6 +158,9 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       },
     },
   });
+
+  await syncComplianceWithDocuments(supabase, caseId, dbUser.id);
+  await activateCaseIfReady(await createAdminClient(), caseId, "document_waived");
 
   return NextResponse.json({ data: updated });
 }

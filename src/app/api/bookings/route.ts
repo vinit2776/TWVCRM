@@ -1,3 +1,5 @@
+import { canOverrideAggregator, AGGREGATOR_PRICE_MESSAGE } from "@/lib/aggregator-booking";
+import { sendAggregatorBookingConfirmation } from "@/lib/booking-aggregator-server";
 import { isPrepaidApplicableToSpace, isPrepaidOwnedByCustomer, isPrepaidValidAtLocation } from "@/lib/prepaid";
 import { roundToRupee } from "@/lib/booking-payment-rules";
 import { NextRequest, NextResponse } from "next/server";
@@ -428,6 +430,40 @@ export async function POST(request: NextRequest) {
   // Whole rupees: nobody pays paise, and the leftover would otherwise block "fully paid".
   const totalAmountWithGst = roundToRupee(totalAmount + gstAmount);
 
+  // 3a. Billed to a booking aggregator: it must be switched on, and nothing that
+  // moves money at the counter applies.
+  let aggregator: { id: string; name: string; billing_email: string } | null = null;
+  if (input.booking_aggregator_id) {
+    if (body.credit_id || body.prepaid_purchase_id || body.advance_payment || input.settle_charge_ids?.length) {
+      return NextResponse.json({ error: "Credits, packages, advances and old dues don't apply to a booking aggregator booking." }, { status: 400 });
+    }
+    const { data: row } = await supabase
+      .from("booking_aggregators")
+      .select("id, name, billing_email, is_active")
+      .eq("id", input.booking_aggregator_id)
+      .maybeSingle();
+    if (!row?.is_active) {
+      return NextResponse.json({ error: "That booking aggregator is not active" }, { status: 400 });
+    }
+    const listRate = Number(isDaily ? space.daily_rate : space.hourly_rate) || 0;
+    if (effectiveRate < listRate && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
+    // Wildcards escaped so the lookup is an exact, case-blind match, like the unique index.
+    const ref = input.aggregator_booking_id!.trim().replace(/[%_\\]/g, "\\$&");
+    const { data: used } = await supabase
+      .from("bookings")
+      .select("booking_number")
+      .eq("booking_aggregator_id", row.id)
+      .ilike("aggregator_booking_id", ref)
+      .neq("status", "cancelled")
+      .limit(1);
+    if (used?.length) {
+      return NextResponse.json({ error: `Booking ID ${input.aggregator_booking_id} is already used on ${used[0].booking_number}. Check it with the aggregator.` }, { status: 409 });
+    }
+    aggregator = row;
+  }
+
   // 3b. Prepaid purchase validation (if caller passes prepaid_purchase_id in body)
   let prepaidPurchaseId: string | undefined;
   let prepaidCreditsUsed: number | undefined;
@@ -654,7 +690,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  if (input.customer_type === "walk_in") {
+  if (aggregator) {
+    // No lead per attendee: the aggregator is the customer.
+    paymentStatus = "pending";
+  } else if (input.customer_type === "walk_in") {
     if (input.lead_id) {
       leadId = input.lead_id;
     } else {
@@ -760,7 +799,8 @@ export async function POST(request: NextRequest) {
       lead_id: leadId,
       booker_phone: input.booker_phone,
       guest_name: input.guest_name,
-      guest_email: input.guest_email || null,
+      // An aggregator booking's attendee gets no money emails.
+      guest_email: aggregator ? null : input.guest_email || null,
       guest_phone: input.guest_phone,
       guest_company: input.guest_company,
       hourly_rate: effectiveRate,    // legacy column — for daily, this equals the day rate
@@ -779,7 +819,8 @@ export async function POST(request: NextRequest) {
       complimentary_reason: complimentaryReason,
       complimentary_details: complimentaryDetails,
       notes: input.notes,
-      aggregator_booking_id: input.aggregator_booking_id || null,
+      aggregator_booking_id: input.aggregator_booking_id?.trim() || null,
+      booking_aggregator_id: aggregator?.id ?? null,
       purpose: input.purpose || null,
       loi_number: input.loi_number || null,
       access_provided_by: input.access_provided_by || null,
@@ -980,6 +1021,21 @@ export async function POST(request: NextRequest) {
       if (body.send_sms !== false) {
         dltSms.bookingConfirmation(phone, guestName, bookingRef, booking.id as string).catch(console.error);
       }
+    });
+  }
+
+  // 11b. Tell the aggregator at once, so a booking they did not make shows up today.
+  if (aggregator) {
+    await sendAggregatorBookingConfirmation({
+      to: aggregator.billing_email,
+      aggregatorName: aggregator.name,
+      attendeeName: input.guest_name ?? "",
+      bookingRef: input.aggregator_booking_id ?? "",
+      spaceName: space.name,
+      bookingDate: input.booking_date,
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
+      amount: totalAmountWithGst,
     });
   }
 

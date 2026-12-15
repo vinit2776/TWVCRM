@@ -8,7 +8,7 @@ import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft, Loader2, Truck, FileText, Calendar, CreditCard, Package, ExternalLink,
@@ -46,13 +46,21 @@ import { ElectricityBillBreakupCard } from "@/components/procurement/electricity
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
 import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
-import { acceptedDeductionTotal, billGrossPayable, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
+import { acceptedDeductionTotal, billGrossPayable, billPayableCeiling, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import { BillAttachToAccount } from "@/components/procurement/bill-attach-to-account";
+import { RecurringSetupDialog } from "@/components/procurement/recurring-setup-dialog";
+import {
+  AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
+  type PreapprovalValue,
+} from "@/components/procurement/account-preapproval";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
+import { PaymentTracker } from "@/components/procurement/payment-tracker";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -68,6 +76,8 @@ type ChainData = {
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null;
     approved_amount: number | null;
+    deduction_amount?: number | null;
+    deduction_gst?: number | null;
     approved_amount_note: string | null;
     gst_amount: number | null;
     creator: { id: string; full_name: string } | null;
@@ -163,6 +173,8 @@ export default function VendorBillDetailPage() {
   // Discount / credit-note claims on this bill (reported by the Deductions card)
   const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
+  const [recurringOpen, setRecurringOpen] = useState(false);
+  const wantsRecurring = useSearchParams().get("recurring") === "1";
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
   const [approveToleranceAck, setApproveToleranceAck] = useState(false);
@@ -232,6 +244,11 @@ export default function VendorBillDetailPage() {
     setLoading(false);
   }, [id, router]);
 
+  const canMakeRecurring = currentUserRole === "admin" && bill?.approval_status === "approved";
+  useEffect(() => {
+    if (wantsRecurring && canMakeRecurring) setRecurringOpen(true);
+  }, [wantsRecurring, canMakeRecurring]);
+
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
   // Open queries on this bill (e.g. Accounts: "total doesn't match the PO") so the
@@ -269,6 +286,8 @@ export default function VendorBillDetailPage() {
       setResendLoading(false);
     }
   };
+
+  const [preapproval, setPreapproval] = useState<PreapprovalValue>(EMPTY_PREAPPROVAL);
 
   const handleApprove = async (forceAckBlankGst = false) => {
     if (!bill) return;
@@ -321,6 +340,15 @@ export default function VendorBillDetailPage() {
       body.approved_amount_note = approveNote.trim();
       body.approved_amount_reason = approveReason;
     }
+    if (preapproval.enabled && approveType === "full" && bill.billing_account) {
+      const problem = preapprovalProblem(preapproval, Number(bill.total_amount));
+      if (problem) {
+        toast.error(problem);
+        setApproveLoading(false);
+        return;
+      }
+      body.preapprove_account = preapprovalPayload(preapproval, Number(bill.total_amount));
+    }
     try {
       const res = await fetch(`/api/procurement/bills/${id}`, {
         method: "PATCH",
@@ -339,6 +367,8 @@ export default function VendorBillDetailPage() {
         return;
       }
       toast.success(approveType === "partial" ? "Invoice partially approved" : "Invoice approved");
+      if (json.warning) toast.warning(json.warning, { duration: 8000 });
+      setPreapproval(EMPTY_PREAPPROVAL);
       setApproveDialog(false);
       setBatchType("");
       setApproveGstAmount("");
@@ -523,7 +553,9 @@ export default function VendorBillDetailPage() {
   }));
   const deductionApproveBlock = deductionsBlockApproval(deductionLikes);
   const acceptedDeductions = acceptedDeductionTotal(deductionLikes);
-  const remaining = Number(bill.total_amount) + billGst - Number(bill.amount_paid);
+  // Accepted vendor deductions (snapshotted at approval) lower what is owed.
+  const acceptedDeductionsGross = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+  const remaining = Number(bill.total_amount) + billGst - acceptedDeductionsGross - Number(bill.amount_paid);
   const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
     .filter((p) => !p.reversed_at).length;
@@ -628,6 +660,31 @@ export default function VendorBillDetailPage() {
         fallbackParent={{ href: "/procurement/bills", label: "Vendor Bills" }}
       />
       <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
+      <AutoApprovalBanner bill={bill} />
+      {isPreApproved(bill) && (
+        <PaymentTracker
+          bill={bill}
+          holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
+        />
+      )}
+      {currentUserRole === "admin" && bill.approval_status === "approved" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
+          <p>
+            {bill.account_rule
+              ? <>Recurring bill: {bill.billing_account?.account_number} · {bill.billing_account?.label}, usually {formatCurrency(bill.account_rule.expected_amount)} ±{bill.account_rule.tolerance_percent}%.</>
+              : "Does this bill repeat every month or quarter? Make it recurring so the next ones go straight to Accounts."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setRecurringOpen(true)}>
+            {bill.account_rule ? "Edit recurring setup" : "Make this a recurring bill"}
+          </Button>
+        </div>
+      )}
+      {currentUserRole === "admin" && bill.approval_status !== "rejected" && !bill.billing_account_id && (
+        <BillAttachToAccount vendorId={bill.vendor_id} billId={bill.id} onDone={fetchAll} />
+      )}
+      {recurringOpen && (
+        <RecurringSetupDialog bill={bill} open={recurringOpen} onOpenChange={setRecurringOpen} onSaved={fetchAll} />
+      )}
 
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
@@ -647,11 +704,7 @@ export default function VendorBillDetailPage() {
               <Badge variant="secondary" className={BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}>
                 {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
               </Badge>
-              {bill.auto_approved && (
-                <Badge variant="secondary" className={AUTO_APPROVED_BADGE_CLASS}>
-                  Auto-approved
-                </Badge>
-              )}
+              <PreApprovedBadge bill={bill} />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               {vendor?.name ?? "Unknown vendor"}
@@ -659,8 +712,10 @@ export default function VendorBillDetailPage() {
             <div className="mt-2">
               <QueryButton entityType="vendor_bill" entityId={bill.id} />
             </div>
-            {bill.auto_approved && bill.auto_approval_note && (
-              <p className="text-xs text-muted-foreground mt-1">{bill.auto_approval_note}</p>
+            {bill.billing_account && (
+              <p className="text-xs text-muted-foreground mt-1">
+                Account {bill.billing_account.account_number} · {bill.billing_account.label}
+              </p>
             )}
           </div>
         </div>
@@ -1149,6 +1204,12 @@ export default function VendorBillDetailPage() {
                 )}
               </div>
             )}
+            {acceptedDeductionsGross > 0 && (
+              <div className="flex justify-between text-sm" data-testid="bill-accepted-deductions">
+                <span className="text-muted-foreground">Less: accepted deductions (credit notes, discounts)</span>
+                <span className="font-medium text-green-700">− {formatCurrency(acceptedDeductionsGross)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Amount Paid</span>
               <span className="font-medium text-green-700">{formatCurrency(bill.amount_paid)}</span>
@@ -1158,7 +1219,7 @@ export default function VendorBillDetailPage() {
                 <div className="flex justify-between text-sm">
                   <span className="text-teal-700 font-medium">Balance Approved</span>
                   <span className="font-medium text-teal-700">
-                    {formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))}
+                    {formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))}
                   </span>
                 </div>
                 <div className="flex justify-between text-sm">
@@ -1654,7 +1715,7 @@ export default function VendorBillDetailPage() {
                   </td>
                   <td colSpan={4} className="px-4 py-2.5 text-xs text-muted-foreground">
                     {bill.approved_amount !== null && Number(bill.approved_amount) < Number(bill.total_amount)
-                      ? `Balance approved: ${formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
+                      ? `Balance approved: ${formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
                       : `Outstanding: ${formatCurrency(Math.max(0, Number(bill.total_amount) + billGst - Number(bill.amount_paid)))}`
                     }
                   </td>
@@ -1721,7 +1782,7 @@ export default function VendorBillDetailPage() {
 
       {/* Approve Invoice Dialog */}
       <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Approve Invoice</DialogTitle>
           </DialogHeader>
@@ -1866,6 +1927,13 @@ export default function VendorBillDetailPage() {
                 </button>
               </div>
             </div>
+            {approveType === "full" && bill.billing_account && (
+              <PreapproveAccountFields
+                bill={bill}
+                value={preapproval}
+                onChange={setPreapproval}
+              />
+            )}
             {approveType === "partial" && (
               <>
                 <div className="space-y-1.5">

@@ -12,6 +12,11 @@ import {
   nextStep,
   paymentEvent,
   proposalEvents,
+  proposalReceiptEvent,
+  proposalReceipts,
+  type ProposalMoneyRow,
+  type DepositPartRow,
+  type FirstPaymentReceiptRow,
   sortTimeline,
   statementEvent,
   type ActivityRow,
@@ -78,14 +83,48 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const activities = (activitiesRes.data ?? []) as unknown as (ActivityRow & { is_follow_up_done?: boolean })[];
   const contracts = (contractsRes.data ?? []) as ContractRow[];
 
-  // Invoices and the payments against them belong to the lead's contracts.
+  // Money received against the proposals themselves (deposit, first payment).
+  const proposalIds = (proposalsRes.data ?? []).map((p) => p.id as string);
+  let receipts: ReturnType<typeof proposalReceipts> = [];
+  if (proposalIds.length > 0) {
+    const [money, parts, first] = await Promise.all([
+      supabase
+        .from("proposals")
+        .select("id, proposal_number, deposit_payment_status, deposit_payment_amount, deposit_payment_received_at, deposit_payment_medium, deposit_payment_reference, deposit_recorder:users!proposals_deposit_payment_recorded_by_fkey(full_name), payment_status, payment_amount, payment_received_at, payment_medium, payment_reference, payment_recorder:users!proposals_payment_recorded_by_fkey(full_name)")
+        .in("id", proposalIds),
+      supabase
+        .from("proposal_deposit_instalments")
+        .select("id, proposal_id, paid_amount, paid_at, payment_medium, payment_reference, recorder:users!proposal_deposit_instalments_recorded_by_fkey(full_name)")
+        .in("proposal_id", proposalIds)
+        .eq("status", "paid"),
+      supabase
+        .from("proposal_first_payment_receipts")
+        .select("id, proposal_id, amount, received_at, payment_medium, payment_reference, recorder:users!proposal_first_payment_receipts_recorded_by_fkey(full_name)")
+        .in("proposal_id", proposalIds),
+    ]);
+    for (const res of [money, parts, first]) {
+      if (res.error) console.error("[lead-timeline] receipts lookup failed:", res.error.message);
+    }
+    receipts = proposalReceipts(
+      (money.data ?? []) as unknown as ProposalMoneyRow[],
+      (parts.data ?? []) as unknown as DepositPartRow[],
+      (first.data ?? []) as unknown as FirstPaymentReceiptRow[],
+    );
+  }
+
+  // Invoices and the payments against them belong to the lead's contracts and,
+  // for a first-month proforma raised before any contract, to its proposals.
   let statements: StatementRow[] = [];
   let payments: PaymentRow[] = [];
-  if (contracts.length > 0) {
+  const owners = [
+    contracts.length > 0 ? `contract_id.in.(${contracts.map((c) => c.id).join(",")})` : null,
+    proposalIds.length > 0 ? `proposal_id.in.(${proposalIds.join(",")})` : null,
+  ].filter(Boolean);
+  if (owners.length > 0) {
     const { data } = await supabase
       .from("billing_statements")
       .select("id, statement_number, total_amount, created_at")
-      .in("contract_id", contracts.map((c) => c.id))
+      .or(owners.join(","))
       .neq("status", "voided");
     statements = (data ?? []) as StatementRow[];
   }
@@ -109,6 +148,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     ...contracts.flatMap(contractEvents),
     ...jobs.flatMap(handoverJobEvents),
     ...statements.map((s) => statementEvent(s, formatCurrency)),
+    ...receipts.map((r) => proposalReceiptEvent(r, formatCurrency)),
     ...payments.map((p) => paymentEvent(p, statementNumber.get(p.billing_statement_id) ?? "invoice", formatCurrency)),
   ];
 

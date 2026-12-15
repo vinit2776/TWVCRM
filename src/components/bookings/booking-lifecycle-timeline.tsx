@@ -542,23 +542,25 @@ export function BookingLifecycleTimeline({ booking, compRequest, paymentReceived
           language. Pending/link-sent vs paid vs prepaid vs waived vs
           posted-to-monthly-bill all read distinctly so finance/staff can
           tell the state at a glance without leaving the lifecycle. */}
-      <Step
-        state={paymentState}
-        icon={paymentIcon}
-        label={paymentLabel}
-        timestamp={
-          booking.payment_status === "paid"
-            ? formatTs(paymentReceivedAt || booking.updated_at)
-            : paymentState === "active"
-              ? "Sent — waiting for customer"
-              : paymentState === "pending"
-                ? "Awaiting collection"
-                : undefined
-        }
-        sublabel={paymentSublabel}
-        highlight={paymentState === "active"}
-        actorName={booking.payment_status === "waived" ? booking.created_by_name : undefined}
-      />
+      {!booking.booking_aggregator_id && (
+        <Step
+          state={paymentState}
+          icon={paymentIcon}
+          label={paymentLabel}
+          timestamp={
+            booking.payment_status === "paid"
+              ? formatTs(paymentReceivedAt || booking.updated_at)
+              : paymentState === "active"
+                ? "Sent — waiting for customer"
+                : paymentState === "pending"
+                  ? "Awaiting collection"
+                  : undefined
+          }
+          sublabel={paymentSublabel}
+          highlight={paymentState === "active"}
+          actorName={booking.payment_status === "waived" ? booking.created_by_name : undefined}
+        />
+      )}
 
       {/* Step 2: Session Scheduled */}
       <Step

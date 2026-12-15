@@ -171,6 +171,8 @@ export interface GstInvoiceData {
   periodStart: string;
   periodEnd: string;
   contractNumber: string;
+  /** What contractNumber is, when it isn't a contract (e.g. "Case"). */
+  refLabel?: string;
   /**
    * Ad-hoc invoices belong to no contract and to no billing period (the
    * statement's period is just the day it was raised). Set to label the
@@ -253,7 +255,7 @@ export function generateGstInvoicePDF(data: GstInvoiceData): jsPDF {
   if (isProforma) {
     doc.text(`Proforma Ref: ${data.invoiceNumber}`, pageWidth - 14, 22, { align: "right" });
     doc.text(`Date: ${formatDateInv(data.invoiceDate)}`, pageWidth - 14, 27, { align: "right" });
-    doc.text(`${data.adhoc ? "Ref" : "Contract"}: ${data.contractNumber}`, pageWidth - 14, 32, { align: "right" });
+    doc.text(`${data.refLabel ?? (data.adhoc ? "Ref" : "Contract")}: ${data.contractNumber}`, pageWidth - 14, 32, { align: "right" });
     if (data.poNumber) {
       detailY += 5;
       doc.text(`Customer PO Number: ${data.poNumber}`, pageWidth - 14, detailY, { align: "right" });
@@ -263,7 +265,7 @@ export function generateGstInvoicePDF(data: GstInvoiceData): jsPDF {
   } else {
     doc.text(`Invoice No: ${data.invoiceNumber}`, pageWidth - 14, 22, { align: "right" });
     doc.text(`Date: ${formatDateInv(data.invoiceDate)}`, pageWidth - 14, 27, { align: "right" });
-    doc.text(`Contract: ${data.contractNumber}`, pageWidth - 14, 32, { align: "right" });
+    doc.text(`${data.refLabel ?? "Contract"}: ${data.contractNumber}`, pageWidth - 14, 32, { align: "right" });
     if (data.poNumber) {
       detailY += 5;
       doc.text(`Customer PO Number: ${data.poNumber}`, pageWidth - 14, detailY, { align: "right" });

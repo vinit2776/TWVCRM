@@ -22,6 +22,8 @@ import { addonTermKind, isAddonLiveOn } from "@/lib/addon-billing";
 import { addonLineForMonth, monthWindow } from "@/lib/addon-billing";
 import type { AddonMissedBillingRow } from "@/lib/addon-missed-billing-server";
 import type { ContractAddon } from "@/types";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { canManageContracts } from "@/lib/contract-proposal-roles";
 
 interface ContractAddonsSectionProps {
   contractId: string;
@@ -58,7 +60,9 @@ function emptyForm(termStart?: string, termEnd?: string) {
   };
 }
 
-export function ContractAddonsSection({ contractId, leadId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
+export function ContractAddonsSection({ contractId, leadId, contractStartDate, contractEndDate, taxPercentage = 18, monthlyFee, canEndBilling = false, readOnly: readOnlyProp = false, openAddSignal = 0 }: ContractAddonsSectionProps) {
+  const { user } = useCurrentUser();
+  const readOnly = readOnlyProp || !canManageContracts(user?.role);
   const [addons, setAddons] = useState<ContractAddon[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);

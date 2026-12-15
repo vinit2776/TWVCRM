@@ -57,7 +57,7 @@ export async function POST(
   // only refresh `total_amount_with_gst` to reflect charges added/removed).
   const { data: booking, error: bErr } = await supabase
     .from("bookings")
-    .select("id, total_amount, gst_rate, gst_amount, total_amount_with_gst, status, payment_status, customer_type, contract_id")
+    .select("id, total_amount, gst_rate, gst_amount, total_amount_with_gst, status, payment_status, customer_type, contract_id, booking_aggregator_id")
     .eq("id", id).single();
   if (bErr || !booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
 
@@ -73,7 +73,10 @@ export async function POST(
       { status: 400 }
     );
   }
-  if (!postCheckout) {
+  // On an aggregator booking the attendee pays for extras on their own, so a
+  // payment already taken does not stop another being added before checkout.
+  const attendeePays = !!booking.booking_aggregator_id && booking.status === "checked_in";
+  if (!postCheckout && !attendeePays) {
     if (booking.payment_status === "paid") {
       return NextResponse.json(
         { error: "Cannot add charges — payment has already been collected." },

@@ -56,14 +56,18 @@ import {
   CalendarCheck,
   FileSpreadsheet,
   BadgeIndianRupee,
+  ClipboardCheck,
   Flame,
   Flag,
   Inbox,
   Zap,
   MessageCircleQuestion,
   MessageCircle,
+  Scale,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { activeHref } from "@/lib/nav-active";
 import { useUiStore } from "@/stores/ui-store";
 import { useSidebarBadges, type SidebarBadgeKey } from "@/hooks/use-sidebar-badges";
 
@@ -94,6 +98,8 @@ function CountPill({ count, label }: { count: number; label: string }) {
 const BADGE_LABELS: Record<SidebarBadgeKey, (n: number) => string> = {
   queries_awaiting: (n) => `${n} ${n === 1 ? "query" : "queries"} waiting on you`,
   payments_to_verify: (n) => `${n} reported ${n === 1 ? "payment" : "payments"} to verify`,
+  approvals_waiting: (n) => `${n} ${n === 1 ? "approval" : "approvals"} waiting for you`,
+  exits_waiting: (n) => `${n} ${n === 1 ? "exit step" : "exit steps"} waiting on you`,
 };
 
 type NavSection = {
@@ -114,6 +120,7 @@ const topNavItems: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, roles: null },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon, roles: ["admin"] },
   { href: "/my-tickets", label: "My Tickets", icon: Ticket, roles: null },
+  { href: "/approvals", label: "Approvals", icon: ClipboardCheck, roles: ["admin", "manager"], badge: "approvals_waiting" },
   // Queries sits here rather than under Finance because it spans modules —
   // a thread can hang off a statement, a vendor bill, a contract or a PO.
   // Roles mirror ANY_QUERY_ROLE in src/lib/queries/registry.ts.
@@ -153,8 +160,10 @@ const navSections: NavSection[] = [
       // report is scoped to admin/manager/accounts only, not sales_rep/floor_manager/viewer.
       { href: "/accounting/billing-reconciliation", label: "Billing Reconciliation", icon: FileSpreadsheet, roles: ["admin", "manager", "accounts"] },
       { href: "/accounting/deposit-review", label: "Deposit Review", icon: ShieldCheck, roles: ["admin", "accounts"] },
+      { href: "/exits", label: "Exits & refunds", icon: LogOut, roles: ["admin", "manager", "sales_rep", "floor_manager", "accounts"], badge: "exits_waiting" },
       { href: "/accounting", label: "Acc Payables",             icon: Calculator,  roles: [...LEGACY_ROLES, "accounts"] },
       { href: "/accounting/inbox", label: "Tally Inbox",         icon: Inbox,       roles: ["admin", "manager", "accounts", "office_admin"], badge: "payments_to_verify" },
+      { href: "/accounting/tally-reconciliation", label: "Tally Reconciliation", icon: Scale, roles: ["admin", "manager", "accounts", "office_admin"] },
       { href: "/finance/gateway-activity", label: "Gateway Activity",   icon: Landmark,    roles: ["admin", "accounts", "viewer"] },
       { href: "/petty-cash",               label: "Petty Cash",          icon: Wallet,      roles: null },
     ],
@@ -177,6 +186,7 @@ const navSections: NavSection[] = [
       // IT roles manage each contract's vouchers and door access from the detail page.
       { href: "/contracts", label: "Contracts", icon: ScrollText,    roles: [...OPERATIONS_ROLES, "accounts", "it_manager", "it_technician"] },
       { href: "/bookings",  label: "Bookings",  icon: CalendarClock, roles: OPERATIONS_ROLES },
+      { href: "/booking-aggregators", label: "Booking Aggregators", icon: Handshake, roles: [...OPERATIONS_ROLES, "accounts"] },
       { href: "/spaces",    label: "Spaces",    icon: DoorOpen,      roles: OPERATIONS_ROLES },
       { href: "/headcount", label: "Headcount", icon: UsersRound,    roles: OPERATIONS_ROLES },
       { href: "/packages",  label: "Packages",  icon: TicketCheck,   roles: OPERATIONS_ROLES },
@@ -196,6 +206,7 @@ const navSections: NavSection[] = [
     items: [
       { href: "/aggregators", label: "Aggregators", icon: Handshake, roles: [...LEGACY_ROLES, "coordinator"] },
       { href: "/cases",       label: "Cases",       icon: Briefcase, roles: [...LEGACY_ROLES, "coordinator"] },
+      { href: "/aggregators/invoices", label: "VO Invoices", icon: Receipt, roles: ["admin", "manager", "accounts", "sales_rep"] },
     ],
   },
   {
@@ -224,9 +235,10 @@ const navSections: NavSection[] = [
     icon: Wrench,
     items: [
       { href: "/facility",               label: "Dashboard",           icon: BarChart3Icon, roles: ["coordinator", "admin", "manager", "it_manager", "it_technician", "fms", "floor_manager", "office_admin", "viewer"] },
-      { href: "/procurement/amc",        label: "AMC Contracts",       icon: Wrench,        roles: ["coordinator", "admin", "manager", "office_admin", "viewer"] },
+      { href: "/procurement/amc",        label: "AMC Contracts",       icon: Wrench,        roles: ["coordinator", "admin", "manager", "office_admin", "floor_manager", "viewer"] },
       { href: "/facility/issues",        label: "Tasks / Work Orders", icon: ClipboardList, roles: null },
       { href: "/facility/my-issues",     label: "My Tasks",            icon: Ticket,        roles: null },
+      { href: "/facility/spend",         label: "Task Spend",          icon: ClipboardList, roles: ["admin", "manager", "accounts", "office_admin"] },
       { href: "/facility/assets",        label: "Assets",              icon: Server,        roles: ["coordinator", "admin", "manager", "it_manager", "it_technician", "fms", "viewer", "floor_manager", "office_admin"] },
       { href: "/facility/team-kpi",      label: "Team KPI",            icon: TrendingUp,    roles: ["coordinator", "admin", "manager", "it_manager", "fms", "viewer"] },
       { href: "/facility/settings",      label: "Facility Settings",   icon: Settings,      roles: ["admin", "it_manager", "it_team"] },
@@ -284,10 +296,15 @@ function filterItems(items: NavItem[], userRole: string | null) {
   );
 }
 
+function currentHref(pathname: string, userRole: string | null): string | null {
+  const all = [...topNavItems, ...navSections.flatMap((section) => section.items)];
+  return activeHref(pathname, filterItems(all, userRole).map((item) => item.href));
+}
+
 function findActiveSection(pathname: string, userRole: string | null): string | null {
   for (const section of navSections) {
     const visible = filterItems(section.items, userRole);
-    if (visible.some((item) => pathname === item.href || pathname.startsWith(item.href + "/"))) {
+    if (visible.some((item) => item.href === currentHref(pathname, userRole))) {
       return section.key;
     }
   }
@@ -321,9 +338,8 @@ function CollapsibleSection({
     0,
   );
 
-  const isActive = visibleItems.some(
-    (item) => pathname === item.href || pathname.startsWith(item.href + "/")
-  );
+  const current = currentHref(pathname, userRole);
+  const isActive = visibleItems.some((item) => item.href === current);
 
   return (
     <div>
@@ -351,8 +367,7 @@ function CollapsibleSection({
       {isOpen && (
         <div className="ml-4 mt-1 space-y-1 border-l border-sidebar-accent pl-3">
           {visibleItems.map((item) => {
-            const itemActive =
-              pathname === item.href || pathname.startsWith(item.href + "/");
+            const itemActive = item.href === currentHref(pathname, userRole);
             return (
               <Link
                 key={item.href}
@@ -512,8 +527,7 @@ export function Sidebar() {
               </p>
             ) : (
               searchResults.map(({ item, section }) => {
-                const isActive =
-                  pathname === item.href || pathname.startsWith(item.href + "/");
+                const isActive = item.href === currentHref(pathname, userRole);
                 return (
                   <Link
                     key={item.href}
@@ -540,8 +554,7 @@ export function Sidebar() {
             <>
               {/* Top-level items */}
               {visibleTopItems.map((item) => {
-                const isActive =
-                  pathname === item.href || pathname.startsWith(item.href + "/");
+                const isActive = item.href === currentHref(pathname, userRole);
                 return (
                   <Link
                     key={item.href}

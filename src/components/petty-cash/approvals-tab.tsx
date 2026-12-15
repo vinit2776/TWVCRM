@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -205,6 +206,16 @@ function ExpenseInbox({
                   />
                 </div>
                 <div className="space-y-3 text-sm">
+                  {selected.task_spend && (
+                    <div className={`rounded-md border p-2 ${selected.task_spend.fits ? "border-teal-200 bg-teal-50" : "border-red-200 bg-red-50"}`}>
+                      <p className="font-medium">Pays a task spend that was already approved</p>
+                      <p className="text-muted-foreground">
+                        <Link href={`/facility/issues/${selected.task_spend.issue_id}?focus=spend`} className="underline">{selected.task_spend.issue_number}</Link>{" "}
+                        · {selected.task_spend.pr_number} · approved {formatCurrency(selected.task_spend.approved_amount)}, expenses so far {formatCurrency(selected.task_spend.covered)}.{" "}
+                        {selected.task_spend.fits ? "This fits what was approved. Check the bill, then approve." : "Together they pass what was approved. Reject and ask for the extra to be approved first."}
+                      </p>
+                    </div>
+                  )}
                   <div>
                     <p className="font-medium">Their petty cash balance</p>
                     <p className="text-muted-foreground">

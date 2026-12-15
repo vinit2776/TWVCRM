@@ -179,7 +179,7 @@ export async function POST(
       }
 
       // Store Leegality details on the contract
-      await supabase
+      await createAdminClient(user.id)
         .from("contracts")
         .update({
           leegality_document_id: result.documentId,
@@ -248,7 +248,7 @@ export async function POST(
         update.signed_at = new Date().toISOString();
       }
 
-      await supabase.from("contracts").update(update).eq("id", contractId);
+      await createAdminClient(user.id).from("contracts").update(update).eq("id", contractId);
 
       return NextResponse.json({ data: status });
     }
@@ -283,7 +283,7 @@ export async function POST(
       }
 
       const previousStatus = contract.leegality_status;
-      await supabase
+      await createAdminClient(user.id)
         .from("contracts")
         .update({
           leegality_document_id: null,

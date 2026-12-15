@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
-import { withCronHealth } from "@/lib/cron-ping";
+import { pingCronHealth } from "@/lib/cron-ping";
 import {
   SILENT_AFTER_DAYS,
   buildRecipients,
@@ -54,7 +54,7 @@ function renderEmail(r: Recipient, baseUrl: string): { subject: string; html: st
   return { subject, html };
 }
 
-async function handler(request: NextRequest) {
+async function handler(request: NextRequest, report: (d: Record<string, unknown>) => void) {
   const secret = process.env.CRON_SECRET;
   if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -63,7 +63,10 @@ async function handler(request: NextRequest) {
 
   const { data: setting } = await admin.from("app_settings").select("value").eq("key", "consumption_reminder_mode").maybeSingle();
   const mode = parseReminderMode(setting?.value as string | undefined);
-  if (mode === "off") return NextResponse.json({ mode, skipped: true });
+  if (mode === "off") {
+    report({ mode, skipped: true });
+    return NextResponse.json({ mode, skipped: true });
+  }
   const dry = mode !== "live" || request.nextUrl.searchParams.get("dry") === "1";
 
   const { data: locs, error: locErr } = await admin.from("locations").select("id, name").eq("is_active", true);
@@ -101,7 +104,16 @@ async function handler(request: NextRequest) {
     silentCentres: silent.map((c) => ({ name: c.name, daysSince: c.daysSince })),
     recipients: recipients.map((r) => ({ name: r.fullName, email: r.email, centres: r.centres.length })),
   };
-  if (dry || recipients.length === 0) return NextResponse.json({ ...summary, dry, sent: 0 });
+  // Names and counts only, no email addresses: the health record is not the place for contact details.
+  const health = {
+    mode,
+    silent_centres: silent.map((c) => ({ name: c.name, days_since: c.daysSince })),
+    recipients: recipients.map((r) => ({ name: r.fullName, centres: r.centres.length })),
+  };
+  if (dry || recipients.length === 0) {
+    report({ ...health, dry, sent: 0 });
+    return NextResponse.json({ ...summary, dry, sent: 0 });
+  }
 
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || "https://twv-crm.vercel.app";
   let sent = 0;
@@ -112,7 +124,25 @@ async function handler(request: NextRequest) {
     if (res.error) failed.push(r.userId);
     else sent += 1;
   }
+  report({ ...health, dry: false, sent, failed: failed.length });
   return NextResponse.json({ ...summary, dry: false, sent, failed: failed.length });
 }
 
-export const GET = withCronHealth("cron/consumption-reminder", handler);
+/**
+ * Same health bookkeeping as withCronHealth (a 401 probe records nothing; a throw records an error),
+ * but the record carries what the run decided, so a dry-run can be reviewed without calling the route.
+ */
+export async function GET(request: NextRequest) {
+  const job = "cron/consumption-reminder";
+  let details: Record<string, unknown> = {};
+  try {
+    const res = await handler(request, (d) => {
+      details = d;
+    });
+    if (res.status !== 401) await pingCronHealth(job, res.ok ? "ok" : "error", { http_status: res.status, ...details });
+    return res;
+  } catch (err) {
+    await pingCronHealth(job, "error", { error: String(err).slice(0, 300) });
+    throw err;
+  }
+}

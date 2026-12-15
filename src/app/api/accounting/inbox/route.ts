@@ -1,3 +1,5 @@
+import { asBuyer, BUYER_VIEW_COLUMNS } from "@/lib/aggregator-booking";
+import { BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { NextRequest, NextResponse } from "next/server";
 import { holdReason, isTaskUnissued } from "@/lib/booking-extras";
 import { createClient } from "@/lib/supabase/server";
@@ -85,9 +87,7 @@ export async function GET(req: NextRequest) {
 
   // Pull statements by tab. We select the columns the UI needs plus
   // contract → lead via the standard FK joins (same pattern as receivables).
-  let query = supabase
-    .from("billing_statements")
-    .select(`
+  const statementSelect = `
       id, statement_number, period_start, period_end,
       total_amount, payment_status, handoff_state, updated_at, po_number, notes,
       created_at, proforma_sent_at, tally_delivered_at,
@@ -128,11 +128,17 @@ export async function GET(req: NextRequest) {
       ),
       case:cases!billing_statements_case_id_fkey(
         id, case_number, bill_to, client_name, client_company_name, client_email, client_phone, client_gst_number,
-        client_address, client_city, client_state, client_pincode,
+        client_address, client_city, client_state, client_pincode, ${BILLING_PROFILE_EMBED},
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_address, billing_city, billing_state, billing_pincode)
-    `);
+    `;
+  let query = supabase.from("billing_statements").select(statementSelect);
+
+  // A search on the Closed tab has to look at every closed statement, not just
+  // the current page: the search runs in JS below (it spans joined fields), so
+  // the page is cut from the filtered list afterwards instead of in SQL.
+  const closedSearch = tab === "closed" && !singleId && !!q;
 
   if (singleId) {
     // Single-row mode: return exactly that statement regardless of state.
@@ -142,8 +148,11 @@ export async function GET(req: NextRequest) {
   } else if (tab === "closed") {
     query = query
       .or("handoff_state.eq.complete,voided_at.not.is.null")
-      .order("updated_at", { ascending: false })
-      .range((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE);
+      .order("updated_at", { ascending: false });
+    // One extra row past the page is the has_more sentinel (trimmed at the end).
+    if (!closedSearch) {
+      query = query.range((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE);
+    }
   } else {
     // A pending cancellation is a task whatever state the invoice was in, so
     // it is pulled in even when its handoff_state is not otherwise actionable.
@@ -153,7 +162,35 @@ export async function GET(req: NextRequest) {
       .order("updated_at", { ascending: true });
   }
 
-  const { data: statements, error } = await query;
+  let statements: unknown[] | null = null;
+  let error: { message: string } | null = null;
+  if (closedSearch) {
+    // PostgREST caps a response at max_rows (1000), so read the closed list in
+    // batches until a short batch comes back.
+    const BATCH = 1000;
+    const all: unknown[] = [];
+    for (let from = 0; ; from += BATCH) {
+      const res = await supabase
+        .from("billing_statements")
+        .select(statementSelect)
+        .or("handoff_state.eq.complete,voided_at.not.is.null")
+        .order("updated_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + BATCH - 1);
+      if (res.error) {
+        error = res.error;
+        break;
+      }
+      const batch = (res.data || []) as unknown[];
+      all.push(...batch);
+      if (batch.length < BATCH) break;
+    }
+    statements = all;
+  } else {
+    const res = await query;
+    statements = res.data as unknown[] | null;
+    error = res.error;
+  }
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -289,11 +326,12 @@ export async function GET(req: NextRequest) {
     aggregator: InboxAggregator | null;
   }>;
 
-  // JS post-filter for search. The result set is already capped (closed=200,
-  // open=unbounded but realistically small). Doing this in JS keeps the
-  // search flexible across joined fields (customer name, GSTIN) without
-  // fighting PostgREST's nested-OR syntax.
-  const filtered = q
+  // JS post-filter for search. Doing this in JS keeps the search flexible
+  // across joined fields (customer name, GSTIN) without fighting PostgREST's
+  // nested-OR syntax. Open is unbounded but realistically small; Closed is one
+  // page of 50 without a search, or every closed statement with one (paged
+  // just below, after the filter).
+  const searched = q
     ? statementList.filter((s) => {
         const lc = q.toLowerCase();
         const haystack: string[] = [
@@ -332,6 +370,12 @@ export async function GET(req: NextRequest) {
       })
     : statementList;
 
+  // Closed-tab search: cut the requested page (plus the has_more sentinel row)
+  // from the filtered list, so paging and "Next" follow the search results.
+  const filtered = closedSearch
+    ? searched.slice((page - 1) * CLOSED_PAGE_SIZE, page * CLOSED_PAGE_SIZE + 1)
+    : searched;
+
   const statementIds = filtered.map((s) => s.id);
 
   // PERF: the four side queries below used to await sequentially, adding
@@ -362,7 +406,7 @@ export async function GET(req: NextRequest) {
       .maybeSingle(),
     noIds ? Promise.resolve({ data: null }) : supabase
       .from("billing_payments")
-      .select("id, billing_statement_id, amount, payment_date, created_at, payment_mode, payment_reference, notes, razorpay_payment_id, recorder:users!billing_payments_recorded_by_fkey(full_name)")
+      .select("id, billing_statement_id, amount, payment_date, created_at, payment_mode, payment_reference, notes, razorpay_payment_id, recorder:users!billing_payments_recorded_by_fkey(full_name), receipt:billing_receipts!billing_payments_receipt_id_fkey(amount)")
       .in("billing_statement_id", statementIds)
       .order("payment_date", { ascending: false }),
     // Only fetched in single-row mode with ?include=timeline.
@@ -438,6 +482,21 @@ export async function GET(req: NextRequest) {
   for (const r of supportingDocsRes.data || []) {
     const sid = (r as { billing_statement_id: string }).billing_statement_id;
     supportingDocsCountByStatement.set(sid, (supportingDocsCountByStatement.get(sid) ?? 0) + 1);
+  }
+
+  // A case invoice's reference documents belong to the case, not the statement.
+  const caseInvoices = filtered
+    .map((s) => ({ id: s.id, type: s.statement_type as string | null, caseId: (s.case as unknown as { id?: string } | null)?.id }))
+    .filter((s): s is { id: string; type: string; caseId: string } => s.type === "vo_case" && !!s.caseId);
+  if (caseInvoices.length > 0) {
+    const { data: caseDocs } = await supabase
+      .from("reimbursement_supporting_documents")
+      .select("case_id")
+      .in("case_id", caseInvoices.map((s) => s.caseId));
+    for (const s of caseInvoices) {
+      const count = (caseDocs ?? []).filter((d) => d.case_id === s.caseId).length;
+      if (count) supportingDocsCountByStatement.set(s.id, count);
+    }
   }
 
   // Open query count per statement — one grouped-in-JS count from a single
@@ -546,6 +605,7 @@ export async function GET(req: NextRequest) {
       payment_reference: (p.payment_reference as string | null) ?? null,
       notes: (p.notes as string | null) ?? null,
       razorpay_payment_id: rzpId,
+      receipt_amount: Number((p as unknown as { receipt: { amount: number } | null }).receipt?.amount ?? 0) || null,
       recorded_by_name: recorder?.full_name ?? null,
       settled: settlement?.settled ?? null,
       settled_at: settlement?.settled_at ?? null,
@@ -738,6 +798,7 @@ export async function GET(req: NextRequest) {
       payments_received: payments,
       total_paid: totalPaid,
       gst_invoice_sent_at: s.gst_invoice_sent_at ?? null,
+      delivered_at: s.tally_delivered_at ?? null,
     };
   });
 
@@ -771,7 +832,7 @@ export async function GET(req: NextRequest) {
   let bookingTasksQuery = supabase
     .from("booking_gst_tasks")
     .select(`
-      id, handoff_state, updated_at, created_at, kind, sequence, amount_with_gst,
+      id, handoff_state, updated_at, created_at, kind, sequence, amount_with_gst, payer,
       gst_invoice_number, tally_invoice_number, gst_invoice_sent_at,
       voided_at, void_reason,
       booking:bookings!booking_gst_tasks_booking_id_fkey(
@@ -780,6 +841,7 @@ export async function GET(req: NextRequest) {
         booking_date, start_time, end_time, check_in_at, check_out_at,
         duration_hours, pricing_model,
         guest_name, guest_email, guest_phone, guest_company,
+        ${BUYER_VIEW_COLUMNS},
         space:spaces!bookings_space_id_fkey(id, name),
         location:locations!bookings_location_id_fkey(id, name),
         lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, gst_number, billing_emails, id_proof_path, street, city, state, zip_code),
@@ -864,7 +926,9 @@ export async function GET(req: NextRequest) {
     } | null;
   };
 
-  const rawBookingTasks = (bookingTaskData || []) as unknown as RawBookingTask[];
+  // An aggregator booking is shown as the buyer of that task sees it.
+  const rawBookingTasks = ((bookingTaskData || []) as unknown as (RawBookingTask & { payer: string })[])
+    .map((t) => ({ ...t, booking: asBuyer(t.booking, t.payer) }));
 
   // Apply search filter to booking tasks
   const filteredBookingTasks = q
@@ -904,7 +968,7 @@ export async function GET(req: NextRequest) {
       if (bookingIds.length === 0) return map;
       const { data: bpRows } = await supabase
         .from("booking_payments")
-        .select("id, booking_id, amount, payment_mode, payment_reference, razorpay_payment_id, created_at, status, verification_notes, screenshot_path")
+        .select("id, booking_id, payer, amount, payment_mode, payment_reference, razorpay_payment_id, created_at, status, verification_notes, screenshot_path")
         .in("booking_id", bookingIds)
         .in("status", ["confirmed", "captured", "verified"])
         .order("created_at", { ascending: false });
@@ -936,6 +1000,7 @@ export async function GET(req: NextRequest) {
         const list = map.get(bid) ?? [];
         list.push({
           id: bp.id as string,
+          payer: (bp as { payer?: string }).payer ?? "customer",
           amount: Number(bp.amount),
           payment_mode: bp.payment_mode as string,
           payment_reference: (bp.payment_reference as string | null) ?? null,
@@ -1014,13 +1079,22 @@ export async function GET(req: NextRequest) {
     });
     const bookingTotal = Number(t.booking?.total_amount_with_gst ?? 0);
     const taskAmount = unissued && !isSupplement ? bookingTotal : Number(t.amount_with_gst ?? bookingTotal);
+    // Each buyer of an aggregator booking is judged on their own money.
+    const ownBuyer = (p: BookingPaymentConfirmation) =>
+      !(t.booking as { booking_aggregator_id?: string | null } | null)?.booking_aggregator_id
+      || (p as { payer?: string }).payer === t.payer;
     const verifiedPaid = (bookingPaymentsMap.get(t.booking?.id ?? "") ?? [])
+      .filter(ownBuyer)
       .filter((p) => p.status === "verified")
       .reduce((s, p) => s + p.amount, 0);
     // An extra on the booking that is not yet paid holds the task: it is shown, but not as
     // work to do, and it releases by itself once the booking is paid.
     const heldReason = holdReason({
-      unissued, bookingPaymentStatus: t.booking?.payment_status ?? "paid", balance: bookingTotal - verifiedPaid,
+      unissued,
+      // An aggregator task is only created once its own buyer has paid.
+      bookingPaymentStatus: (t.booking as { booking_aggregator_id?: string | null } | null)?.booking_aggregator_id
+        ? "paid" : t.booking?.payment_status ?? "paid",
+      balance: bookingTotal - verifiedPaid,
     });
     const rowAddons = (t.booking?.booking_addons ?? []).filter((a) =>
       a.gst_task_id === t.id || (!isSupplement && unissued && !a.gst_task_id));
@@ -1087,7 +1161,7 @@ export async function GET(req: NextRequest) {
       discrepancy_reason: discrepancyReason,
       gst_invoice_sent_at: t.gst_invoice_sent_at ?? null,
       payment_confirmations: (() => {
-        const fromPaymentsTable = bookingPaymentsMap.get(t.booking?.id ?? "") ?? [];
+        const fromPaymentsTable = (bookingPaymentsMap.get(t.booking?.id ?? "") ?? []).filter(ownBuyer);
         if (fromPaymentsTable.length > 0) return fromPaymentsTable;
         // Fallback: synthesize from booking-level payment_mode / payment_reference
         if (t.booking?.payment_mode && t.booking.payment_status === "paid") {
@@ -1269,6 +1343,46 @@ function buildTimelineEvents(args: {
       trigger?: string;
       _actor_label?: { new: string };
     } | null;
+    // A replaced invoice: old and new numbers, and the reason when it had
+    // already reached the customer. The old upload stays listed as superseded.
+    if (a.action === "replace" && a.changes?.gst_invoice_upload) {
+      const r = a.changes as {
+        gst_invoice_upload: { old: string | null; new: string | null };
+        replaced_after_sent?: { new: boolean };
+        replace_reason?: { new: string | null };
+      };
+      const by = a.performer?.full_name ? ` — by ${a.performer.full_name}` : "";
+      const afterSent = !!r.replaced_after_sent?.new;
+      events.push({
+        kind: "gst_replaced",
+        at: a.created_at,
+        label: `GST invoice replaced: ${r.gst_invoice_upload.old ?? "?"} → ${r.gst_invoice_upload.new ?? "?"}${by}`,
+        note: afterSent
+          ? `After it was sent to the customer. Reason: ${r.replace_reason?.new || "none recorded"}`
+          : null,
+        details: {
+          old_invoice_number: r.gst_invoice_upload.old,
+          new_invoice_number: r.gst_invoice_upload.new,
+          replaced_after_sent: afterSent,
+          replace_reason: r.replace_reason?.new ?? null,
+          performed_by_name: a.performer?.full_name ?? null,
+        },
+      });
+      continue;
+    }
+    // The corrected invoice being emailed after a replace.
+    if (a.action === "email_resent" && (a.changes as { trigger?: string } | null)?.trigger === "replaced_invoice_resend") {
+      const e = a.changes as { recipient?: string; invoice_number?: string };
+      events.push({
+        kind: "gst_sent",
+        at: a.created_at,
+        label: `Corrected GST invoice ${e.invoice_number ?? ""} emailed`.replace(/\s+/g, " ").trim()
+          + (a.performer?.full_name ? ` — by ${a.performer.full_name}` : ""),
+        note: e.recipient ? `To ${e.recipient}` : null,
+        details: { recipient: e.recipient ?? null, invoice_number: e.invoice_number ?? null, replacement: true },
+      });
+      continue;
+    }
     if (!c?.handoff_state) continue;
     const fromLabel = c.handoff_state.old
       ? (HANDOFF_STATE_LABELS[c.handoff_state.old as HandoffState] ?? c.handoff_state.old)
