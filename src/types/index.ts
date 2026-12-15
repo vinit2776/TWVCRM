@@ -1575,6 +1575,11 @@ export interface Booking {
   // Number of attendees collected at booking time — used to determine how
   // many WiFi vouchers to issue (1 voucher supports 2 device logins).
   num_attendees?: number | null;
+  /** Aggregator bookings: set when someone other than the booked person turned up. */
+  checked_in_name?: string | null;
+  checked_in_phone?: string | null;
+  checked_in_email?: string | null;
+  checked_in_company?: string | null;
   loi_number?: string | null;
   purpose?: string | null;
   access_provided_by?: string | null;

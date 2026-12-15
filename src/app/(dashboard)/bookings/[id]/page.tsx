@@ -40,6 +40,7 @@ const GetPaymentChooser      = dynamic(() => import("@/components/bookings/get-p
 import { NextActionBanner, NextActionTarget, computeNextActionTarget } from "@/components/bookings/next-action-banner";
 import { OvertimeChargeBanner } from "@/components/bookings/overtime-charge-banner";
 import { TransactionSummary, type TxnAddon } from "@/components/bookings/transaction-summary";
+import { CheckInAttendeeDialog, type CheckInAttendee } from "@/components/bookings/checkin-attendee-dialog";
 import { checkInPaymentState } from "@/lib/booking-payment-rules";
 import { BookingStepTracker } from "@/components/bookings/booking-step-tracker";
 import { CheckinOverrideDialog } from "@/components/bookings/checkin-override-dialog";
@@ -200,6 +201,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [paymentMethodLocked, setPaymentMethodLocked] = useState(false);
   const [correctingPayment, setCorrectingPayment] = useState<BookingPayment | null>(null);
   const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
+  const [attendeeDialogOpen, setAttendeeDialogOpen] = useState(false);
   const [upiId, setUpiId] = useState("");
   const [upiQrCodePath, setUpiQrCodePath] = useState("");
   const [zoomedScreenshotUrl, setZoomedScreenshotUrl] = useState<string | null>(null);
@@ -422,9 +424,16 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     }
   }, [searchParams, loading, booking]);
 
-  const handleStatusAction = async (action: string, sendProforma = false, unpaid?: { reason: string; note: string }) => {
+  // Aggregator bookings ask who turned up first; everything else checks in at once.
+  const startCheckIn = () => {
+    if (booking?.booking_aggregator_id) setAttendeeDialogOpen(true);
+    else handleStatusAction("check_in");
+  };
+
+  const handleStatusAction = async (action: string, sendProforma = false, unpaid?: { reason: string; note: string }, attendee?: CheckInAttendee) => {
     const body: Record<string, unknown> = {};
     if (action === "check_in") body.status = "checked_in";
+    if (action === "check_in" && attendee) body.attendee = attendee;
     if (action === "check_out") body.status = "checked_out";
     if (action === "cancel") body.status = "cancelled";
     if (action === "no_show") body.status = "no_show";
@@ -1021,7 +1030,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   <IndianRupee className="mr-1 h-4 w-4" />Collect {formatCurrency(walkInBalanceDue)} to check in
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => handleStatusAction("check_in")} disabled={actionLoading}>
+                <Button size="sm" onClick={() => startCheckIn()} disabled={actionLoading}>
                   <LogIn className="mr-1 h-4 w-4" />Check In
                 </Button>
               )}
@@ -1240,6 +1249,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             complimentary={booking.payment_status === "waived"}
             onCollectExtras={() => setPaymentDialogOpen(true)}
             onSent={fetchBooking}
+          />
+          <CheckInAttendeeDialog
+            open={attendeeDialogOpen}
+            onOpenChange={setAttendeeDialogOpen}
+            bookedName={booking.guest_name || "the attendee"}
+            bookedPhone={booking.guest_phone || ""}
+            defaultPeople={booking.num_attendees || 1}
+            busy={actionLoading}
+            onConfirm={async (a) => { await handleStatusAction("check_in", false, undefined, a); setAttendeeDialogOpen(false); }}
           />
           <AggregatorCheckoutDialog
             open={aggregatorCheckoutOpen}
@@ -1568,7 +1586,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               )}
             </div>
             {booking.status === "confirmed" && !needsCloseOut && (
-              <Button size="sm" className="flex-shrink-0" onClick={() => handleStatusAction("check_in")} disabled={actionLoading}>
+              <Button size="sm" className="flex-shrink-0" onClick={() => startCheckIn()} disabled={actionLoading}>
                 <LogIn className="mr-1 h-4 w-4" />Check In Now
               </Button>
             )}
@@ -1750,6 +1768,38 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Company</span>
                 <span>{booking.guest_company || booking.lead?.company}</span>
+              </div>
+            )}
+            {booking.booking_aggregator_id && booking.num_attendees ? (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">People</span>
+                <span>{booking.num_attendees}</span>
+              </div>
+            ) : null}
+            {booking.booking_aggregator_id && booking.checked_in_name && (
+              <div className="mt-2 space-y-2 border-t pt-2">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Checked in as</span>
+                  <span className="font-medium">{booking.checked_in_name}</span>
+                </div>
+                {booking.checked_in_phone && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Their mobile</span>
+                    <span>{booking.checked_in_phone}</span>
+                  </div>
+                )}
+                {booking.checked_in_email && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Their email</span>
+                    <span>{booking.checked_in_email}</span>
+                  </div>
+                )}
+                {booking.checked_in_company && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Their company</span>
+                    <span>{booking.checked_in_company}</span>
+                  </div>
+                )}
               </div>
             )}
             {booking.lead_id && (

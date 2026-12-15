@@ -2,6 +2,7 @@ import { canOverrideAggregator, parseUnpaidExtras, AGGREGATOR_PRICE_MESSAGE, typ
 import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { messaging } from "@/lib/whatsapp";
@@ -17,6 +18,22 @@ import { computeVoucherSeatCap } from "@/lib/booking-vouchers";
 import { getCachedSettings } from "@/lib/app-settings-cache";
 
 export const maxDuration = 30;
+
+// Who turned up at check-in on an aggregator booking. When it is someone other
+// than the booked person, a name and a 10-digit mobile are required.
+const checkInAttendeeSchema = z.object({
+  same_person: z.boolean(),
+  name: z.string().trim().max(120).optional(),
+  phone: z.string().trim().optional(),
+  email: z.string().trim().max(200).optional().or(z.literal("")),
+  company: z.string().trim().max(160).optional(),
+  people: z.number().int().min(1).max(100).optional(),
+}).superRefine((v, ctx) => {
+  if (v.same_person) return;
+  if (!v.name || v.name.length < 2) ctx.addIssue({ code: "custom", message: "Enter the name of the person who came", path: ["name"] });
+  if (!v.phone || !/^\d{10}$/.test(v.phone)) ctx.addIssue({ code: "custom", message: "Enter their 10-digit mobile number", path: ["phone"] });
+  if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) ctx.addIssue({ code: "custom", message: "That email address looks wrong", path: ["email"] });
+});
 
 const BOOKING_SELECT = "*, space:spaces!bookings_space_id_fkey(id, name, capacity, hourly_rate, location_id, workspace_type, cosec_device_id), location:locations!bookings_location_id_fkey(id, name, code, address, city, state, wifi_voucher_mode), contract:contracts!bookings_contract_id_fkey(id, contract_number, lead_id), lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, id_proof_path), facilities:booking_facilities(*), pi_sender:users!bookings_pi_sent_by_fkey(full_name), booking_aggregator:booking_aggregators!bookings_booking_aggregator_id_fkey(id, name, billing_email, payment_due_days)";
 
@@ -791,6 +808,34 @@ export async function PATCH(
             }, { status: 402 });
           }
           provisionalCheckIn = paymentState.isProvisional;
+        }
+
+        // Aggregator bookings: record who actually turned up. The booked name
+        // is never overwritten; the real attendee goes in their own columns.
+        let attendeeAudit: Record<string, unknown> | null = null;
+        if (booking.booking_aggregator_id && body.attendee && typeof body.attendee === "object") {
+          const parsed = checkInAttendeeSchema.safeParse(body.attendee);
+          if (!parsed.success) {
+            return NextResponse.json({ error: parsed.error.issues[0]?.message || "Check the attendee details" }, { status: 400 });
+          }
+          const a = parsed.data;
+          if (a.people !== undefined) updates.num_attendees = a.people;
+          if (!a.same_person) {
+            updates.checked_in_name = a.name;
+            updates.checked_in_phone = a.phone;
+            updates.checked_in_email = a.email || null;
+            updates.checked_in_company = a.company || null;
+          }
+          attendeeAudit = { same_person: a.same_person, people: a.people ?? null };
+        }
+        if (attendeeAudit) {
+          logAudit(supabase, {
+            entityType: "booking",
+            entityId: id,
+            action: "update",
+            performedBy: dbUser.id,
+            changes: { checkin_attendee: { old: null, new: JSON.stringify(attendeeAudit) } },
+          });
         }
 
         updates.status = "checked_in";
