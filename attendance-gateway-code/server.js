@@ -19,7 +19,9 @@ const {
   countLeaveDaysInRange,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, NOTE_MAX_LENGTH } = require('./request-notes');
+const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
+const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
+const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
 const {
   MAX_STOPS_LIMIT: FIELD_TRIP_MAX_STOPS_LIMIT, DEFAULT_MAX_STOPS: FIELD_TRIP_DEFAULT_MAX_STOPS, MAX_PHOTOS: FIELD_TRIP_MAX_PHOTOS, BACKDATE_DAYS: FIELD_TRIP_BACKDATE_DAYS,
@@ -1188,10 +1190,19 @@ async function init() {
       try { await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch { /* already exists */ }
     }
     try { await db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_prev ON ${table}(previous_request_id)`); } catch { /* column missing on a very old db */ }
+    // One follow-up per rejection, enforced by the database rather than only checked
+    // before the insert, so a double-submitted "Apply again" can't fork the thread.
+    try {
+      await db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_prev_once ON ${table}(previous_request_id) WHERE previous_request_id IS NOT NULL`);
+    } catch (err) {
+      console.warn(`Could not add the one-follow-up index on ${table} (existing duplicate follow-ups?): ${err.message}`);
+    }
   }
   try { await db.exec("ALTER TABLE field_trips ADD COLUMN reason TEXT DEFAULT ''"); } catch { /* already exists */ }
   // How many Claude certificate checks a leave request has used (CERTIFICATE_CHECK_LIMIT).
   try { await db.exec('ALTER TABLE leave_requests ADD COLUMN certificate_checks INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+  // When the certificate image was deleted under the retention rule (certificate-retention.js).
+  try { await db.exec('ALTER TABLE leave_certificates ADD COLUMN purged_at TEXT'); } catch { /* already exists */ }
 
   // Multi-stop trips (field-trip.js). stops is a JSON array of { address, lat, lon, km }
   // where km is the road distance from the stop before; from/to_address keep the first
@@ -1593,8 +1604,10 @@ const CORRECTION_KINDS = ['check_in', 'check_out', 'both'];
 // between. forApproval skips the "current month, not in the future" window, which only
 // limits what an employee can file — a request filed on the 31st can be approved on the 1st.
 // Returns null if valid, else { key, vars } for an i18n 'corrections.err_*' message.
-// refiling: an "Apply again" for the same date as a rejected request that was filed in
-// time — the manager's rejection may come after the window closed, so it's waived.
+// refiling: an "Apply again" for the same date as a rejected request, within the
+// 14-day window (refilingWaiverApplies). The manager's rejection may come after the
+// month closed, so the current-month filing rule is lifted — and only that rule: the
+// day must still have happened, be after joining, and not have a future time.
 async function validateCorrection(employee, c, { excludeId = null, forApproval = false, refiling = false } = {}) {
   const err = (key, vars) => ({ key: `corrections.err_${key}`, vars });
   if (!CORRECTION_KINDS.includes(c.kind)) return err('kind');
@@ -1606,9 +1619,9 @@ async function validateCorrection(employee, c, { excludeId = null, forApproval =
   if (needOut && !isTime(c.check_out_time)) return err('out_time');
   if (c.kind === 'both' && c.check_out_time <= c.check_in_time) return err('out_before_in');
   const today = todayStr();
-  if (!forApproval && !refiling) {
+  if (!forApproval) {
     if (c.date > today) return err('future_date');
-    if (c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
+    if (!refiling && c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
     if (employee.date_joined && c.date < employee.date_joined) return err('before_joining');
     const nowHHMM = formatTimestamp(new Date()).slice(11, 16);
     if (c.date === today && ((needIn && c.check_in_time > nowHHMM) || (needOut && c.check_out_time > nowHHMM))) return err('future_time');
@@ -1695,6 +1708,14 @@ async function resolveReapply(table, rawPreviousId, employeeId) {
     : false;
   const errorKey = reapplyError(previous, employeeId, reapplied);
   return errorKey ? { errorKey } : { previous };
+}
+// Runs an INSERT that may carry previous_request_id. Returns { result }, or
+// { duplicate: true } when another submit already filed the follow-up to that rejection.
+async function insertFollowUp(run) {
+  try { return { result: await run() }; } catch (err) {
+    if (isDuplicateFollowUp(err)) return { duplicate: true };
+    throw err;
+  }
 }
 // Records the decision only while the request is still pending, so a double-click or two
 // managers deciding at once can't decide it twice. Returns true if this call decided it.
@@ -1784,7 +1805,7 @@ const MAX_CERTIFICATE_FORM_BYTES = 3.5 * 1024 * 1024; // a 2MB file, base64, url
 async function latestCertificatesByRequest(requestIds) {
   if (!requestIds.length) return new Map();
   const rows = await db.prepare(
-    `SELECT id, leave_request_id, filename, content_type, size_bytes, uploaded_at, check_status, check_summary, check_findings, checked_at
+    `SELECT id, leave_request_id, filename, content_type, size_bytes, uploaded_at, check_status, check_summary, check_findings, checked_at, purged_at
      FROM leave_certificates WHERE leave_request_id IN (${requestIds.map(() => '?').join(',')}) ORDER BY id ASC`
   ).all(...requestIds);
   return new Map(rows.map(r => [r.leave_request_id, r]));
@@ -1795,8 +1816,10 @@ function readCertificateFields(form) {
   if (!form.certificate_data) return { file: null };
   const contentType = String(form.certificate_type || '');
   if (!ALLOWED_DOCUMENT_CONTENT_TYPES.includes(contentType)) return { errorKey: 'leave.cert_err_type' };
-  let data;
-  try { data = Buffer.from(String(form.certificate_data), 'base64'); } catch { return { errorKey: 'leave.cert_err_type' }; }
+  // Buffer.from(…, 'base64') never throws (it skips bad characters), so check the text.
+  const encoded = String(form.certificate_data);
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(encoded)) return { errorKey: 'leave.cert_err_type' };
+  const data = Buffer.from(encoded, 'base64');
   if (data.length === 0 || data.length > MAX_DOCUMENT_BYTES) return { errorKey: 'leave.cert_err_size' };
   return { file: { filename: String(form.certificate_name || 'certificate').slice(0, 255), contentType, data } };
 }
@@ -1819,7 +1842,9 @@ const CERTIFICATE_CHECK_LIMIT = 3;
 async function runCertificateCheck(certificateId) {
   if (CONFIG.CERTIFICATE_CHECK !== 'on') return null;
   const cert = await db.prepare('SELECT * FROM leave_certificates WHERE id = ?').get(certificateId);
-  if (!cert) return null;
+  // A deleted image has nothing to read, and checking it would overwrite the result
+  // that was deliberately kept when the image went.
+  if (!cert || cert.purged_at) return null;
   const request = await getRequestById('leave_requests', cert.leave_request_id);
   const employee = request && await getEmployee(request.employee_id);
   if (!employee) return null;
@@ -1844,15 +1869,40 @@ async function runCertificateCheck(certificateId) {
     contentType: cert.content_type,
     dataBase64: data.toString('base64'),
   });
-  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ?')
+  // purged_at IS NULL: if the nightly deletion ran while this check was in flight, the
+  // result kept at deletion stays as it was.
+  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ? AND purged_at IS NULL')
     .run(result.status, result.summary, JSON.stringify(result.findings || []), formatTimestamp(new Date()), certificateId);
   return result;
+}
+// The check produces advice for the manager, so the employee shouldn't wait for it:
+// their form is saved and redirected first, and the check finishes in the background
+// (waitUntil keeps the Vercel function alive for it; standalone it simply runs on).
+// If it's cut short the certificate stays 'not_checked' and the manager gets Check now.
+function checkCertificateLater(certificateId) {
+  waitUntil(runCertificateCheck(certificateId).catch(err => console.error('certificate check failed:', err.message)));
+}
+// Deletes certificate images past the retention period; run from the daily cron.
+async function runCertificateRetention() {
+  const now = new Date();
+  const deleted = await purgeExpiredCertificates(db, formatTimestamp(now), certificatePurgeCutoff(now, formatTimestamp));
+  // Each deletion is permanent and concerns health data, so it goes on the record.
+  for (const row of deleted) {
+    await logActivity('certificate_deleted', row.employee_id,
+      `Medical certificate for leave request #${row.leave_request_id} deleted, ${CERTIFICATE_RETENTION_DAYS} days after the decision`,
+      { actorUsername: '', actorRole: 'system' });
+  }
+  return deleted.length;
 }
 // The manager's view of a Sick Leave request's certificate: link, check result, and a
 // Check button when the check is on.
 function certificateCellHtml(request, cert) {
   if (request.leave_type !== CERTIFICATE_LEAVE_TYPE) return '';
   if (!cert) return `<div style="margin-top:6px;font-size:0.85em;color:#9AA5B1;">No medical certificate attached</div>`;
+  if (cert.purged_at) {
+    const summary = cert.check_summary ? `<div style="margin-top:2px;">Check said: ${escapeHtml(cert.check_summary)}</div>` : '';
+    return `<div style="margin-top:6px;font-size:0.85em;color:#7C8896;">Medical certificate deleted on ${escapeHtml(cert.purged_at.slice(0, 10))}, ${CERTIFICATE_RETENTION_DAYS} days after the decision.${summary}</div>`;
+  }
   const link = `<a href="/leave/certificate?id=${cert.id}" target="_blank" rel="noopener" style="font-weight:600;">View medical certificate</a>`;
   const styles = { ok: ['#E8F5E9', '#2E7D32', 'Check: looks right'], flagged: ['#FDECEA', '#C62828', 'Check: needs a look'], error: ['#FFF4E5', '#8A5300', "Check: couldn't run"] };
   let check = '';
@@ -3437,9 +3487,11 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
   const certificateStateHtml = r => {
     if (r.leave_type !== CERTIFICATE_LEAVE_TYPE) return '';
     const cert = certs.get(r.id);
-    const state = cert
-      ? `<div style="font-size:0.85em;color:#2E7D32;margin-top:4px;">✓ ${escapeHtml(t(lang, 'leave.cert_attached'))}</div>`
-      : `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_none'))}</div>`;
+    const state = cert && cert.purged_at
+      ? `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_deleted', { days: CERTIFICATE_RETENTION_DAYS }))}</div>`
+      : cert
+        ? `<div style="font-size:0.85em;color:#2E7D32;margin-top:4px;">✓ ${escapeHtml(t(lang, 'leave.cert_attached'))}</div>`
+        : `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_none'))}</div>`;
     if (r.status !== 'pending' || isAdmin) return state;
     const label = t(lang, cert ? 'leave.cert_replace' : 'leave.cert_add');
     return `${state}<form method="POST" action="/leave/certificate" ${certificateFormData(lang, label)} style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -3504,7 +3556,8 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
         <div id="certField" style="flex-basis:100%;">
           <label style="display:block;font-size:0.8em;color:#7C8896;">${t(lang, 'leave.cert_label')}</label>
           ${certificateFieldsHtml()}
-          <div style="font-size:0.78em;color:#9AA5B1;">${t(lang, previous && certs.get(previous.id) ? 'leave.cert_hint_reapply' : 'leave.cert_hint')}</div>
+          <div style="font-size:0.78em;color:#9AA5B1;">${t(lang, previous && certs.get(previous.id) && !certs.get(previous.id).purged_at ? 'leave.cert_hint_reapply' : 'leave.cert_hint')}</div>
+          <div style="font-size:0.78em;color:#5F6B7A;margin-top:2px;">${escapeHtml(t(lang, 'leave.privacy_note', { days: CERTIFICATE_RETENTION_DAYS }))}</div>
           ${CONFIG.CERTIFICATE_CHECK === 'on' ? `<div style="font-size:0.78em;color:#5F6B7A;margin-top:2px;">${escapeHtml(t(lang, 'leave.cert_hint_ai'))}</div>` : ''}
           <noscript><div style="font-size:0.78em;color:#C62828;">${escapeHtml(t(lang, 'leave.cert_needs_js'))}</div></noscript>
         </div>
@@ -4504,6 +4557,19 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
   const byId = new Map(requests.map(r => [r.id, r]));
   const reapplied = await reappliedIds('correction_requests', employee.id);
   const describe = r => `${r.date}, ${t(lang, `corrections.kind.${r.kind}`)}`;
+  // Applying again for an earlier month only works inside the 14-day window; once it
+  // has closed, the link would lead to a refusal, so say that instead of offering it.
+  const refileClosed = r => r.status === 'rejected' && !reapplied.has(r.id)
+    && r.date.slice(0, 7) !== monthPrefix && !refilingWaiverApplies(r, r.date, todayStr());
+  // The note is only news for a while after the window shuts; on older rejections (or
+  // ones with no decision date to count from) it would repeat on every row, so they
+  // show nothing — and never the Apply again link, which would only be refused.
+  const reapplyCell = r => {
+    if (!refileClosed(r)) return reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang);
+    const closedOn = refileClosedNoteDate(r, todayStr());
+    if (!closedOn) return '';
+    return `<div style="font-size:0.82em;color:#8A5300;margin-top:4px;">${escapeHtml(t(lang, 'corrections.refile_closed', { date: closedOn }))}</div>`;
+  };
 
   const rows = (await Promise.all(requests.map(async r => {
     let statusHtml = r.status === 'pending'
@@ -4517,7 +4583,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
       <td>${t(lang, `corrections.kind.${r.kind}`)}</td>
       <td>${escapeHtml(correctionTimesText(r, lang))}</td>
       <td>${escapeHtml(r.reason || '—')}${r.status === 'pending' ? await earlierAttemptsHtml('correction_requests', r, byId, lang) : ''}</td>
-      <td>${statusHtml}${reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang)}</td>
+      <td>${statusHtml}${reapplyCell(r)}</td>
       <td>${decisionNoteHtml(r)}</td>
     </tr>`;
   }))).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">${t(lang, 'corrections.no_requests')}</td></tr>`;
@@ -6576,7 +6642,13 @@ async function handleRequest(req, res) {
       return sendJson(res, 401, { error: 'Unauthorized' });
     }
     const result = await runScheduledAutoCheckout();
-    return sendJson(res, 200, { ok: true, ran: 'auto-checkout', ...result });
+    // Same daily schedule deletes medical certificate images past the retention period.
+    let certificatesDeleted;
+    try { certificatesDeleted = await runCertificateRetention(); } catch (err) {
+      console.error('certificate retention sweep failed:', err.message);
+      certificatesDeleted = 'failed';
+    }
+    return sendJson(res, 200, { ok: true, ran: 'auto-checkout', ...result, certificatesDeleted });
   }
 
   // Daily report emails for Vercel Cron: ?kind=morning (10:00 IST) or evening (19:00 IST).
@@ -6867,24 +6939,25 @@ async function handleRequest(req, res) {
        AND date(start_date) <= date(?) AND date(end_date) >= date(?)`
     ).get(employeeId, leaveType, endDate, startDate);
     if (duplicate) return showError('You already have a pending request for these dates.');
-    const inserted = await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, leaveType, startDate, endDate, reason.value, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
-    const request = { id: inserted.lastInsertRowid, employee_id: employeeId };
+    ).run(employeeId, leaveType, startDate, endDate, reason.value, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return showError(t(lang, 'notes.err_reapply_done'));
+    const request = { id: filed.result.lastInsertRowid, employee_id: employeeId };
     if (certificate.file) {
-      await runCertificateCheck(await saveCertificate(request, certificate.file));
+      checkCertificateLater(await saveCertificate(request, certificate.file));
     } else if (previous && leaveType === CERTIFICATE_LEAVE_TYPE) {
       // Applying again keeps the certificate from the rejected attempt unless a new one
       // was chosen. It's checked again only if the dates changed.
       const old = (await latestCertificatesByRequest([previous.id])).get(previous.id);
-      if (old) {
+      if (old && !old.purged_at) {
         const sameDates = previous.start_date === startDate && previous.end_date === endDate && previous.leave_type === leaveType;
         const copied = await db.prepare(
           `INSERT INTO leave_certificates (leave_request_id, employee_id, filename, content_type, size_bytes, data, uploaded_at, check_status, check_summary, check_findings, checked_at)
            SELECT ?, employee_id, filename, content_type, size_bytes, data, uploaded_at, ${sameDates ? 'check_status, check_summary, check_findings, checked_at' : "'not_checked', '', '[]', NULL"}
            FROM leave_certificates WHERE id = ?`
         ).run(request.id, old.id);
-        if (!sameDates || old.check_status === 'not_checked' || old.check_status === 'error') await runCertificateCheck(copied.lastInsertRowid);
+        if (!sameDates || old.check_status === 'not_checked' || old.check_status === 'error') checkCertificateLater(copied.lastInsertRowid);
       }
     }
     await logActivity('leave_applied', employeeId, `${leaveType}, ${startDate} to ${endDate} · ${reason.value}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}${certificate.file ? ' · certificate attached' : ''}`);
@@ -6940,7 +7013,7 @@ async function handleRequest(req, res) {
     const certificate = readCertificateFields(form);
     if (certificate.errorKey) return showError(t(lang, certificate.errorKey));
     if (!certificate.file) return showError(t(lang, 'leave.cert_err_type'));
-    await runCertificateCheck(await saveCertificate(request, certificate.file));
+    checkCertificateLater(await saveCertificate(request, certificate.file));
     await logActivity('leave_certificate', employee.id, `Certificate for ${request.leave_type} ${request.start_date} to ${request.end_date}`);
     res.writeHead(302, { Location: '/leave' });
     return res.end();
@@ -6952,6 +7025,10 @@ async function handleRequest(req, res) {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const cert = await db.prepare('SELECT * FROM leave_certificates WHERE id = ?').get(parsed.searchParams.get('id'));
     if (!cert) { res.writeHead(404); return res.end('Not found'); }
+    if (cert.purged_at) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`This certificate was deleted on ${cert.purged_at.slice(0, 10)}, ${CERTIFICATE_RETENTION_DAYS} days after the leave was decided. The check result is still shown on the Leave page.`);
+    }
     res.writeHead(200, {
       'Content-Type': cert.content_type,
       'Content-Length': cert.size_bytes,
@@ -6964,8 +7041,12 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/leave/certificate/check' && req.method === 'POST') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const form = await readFormBody(req);
-    const cert = await db.prepare('SELECT id, leave_request_id FROM leave_certificates WHERE id = ?').get(form.id);
+    const cert = await db.prepare('SELECT id, leave_request_id, purged_at FROM leave_certificates WHERE id = ?').get(form.id);
     if (!cert) { res.writeHead(404); return res.end('Not found'); }
+    if (cert.purged_at) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`This certificate was deleted on ${cert.purged_at.slice(0, 10)}, ${CERTIFICATE_RETENTION_DAYS} days after the leave was decided, so it can't be checked. The earlier check result is still shown on the Leave page.`);
+    }
     await runCertificateCheck(cert.id);
     await logAdminAction(user.username, 'check_certificate', 'leave_request', cert.leave_request_id, `Certificate #${cert.id}`);
     res.writeHead(302, { Location: '/leave' });
@@ -7018,7 +7099,7 @@ async function handleRequest(req, res) {
     // Cuts off last-minute requests: today's permission must be filed with at least 30
     // minutes' notice before the shift starts, not scrambled in right beforehand. Applying
     // again for the same date after a rejection is exempt — the first request was on time.
-    const refiling = previous && previous.date === date;
+    const refiling = refilingWaiverApplies(previous, date, todayStr());
     if (date === todayStr() && !refiling) {
       const shift = getShiftForDate(employee, date);
       const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
@@ -7032,9 +7113,10 @@ async function handleRequest(req, res) {
     if (duplicate) {
       return rejectWithError('You already have a pending request for this date.');
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO permission_requests (employee_id, date, leave_time, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, date, leaveTime, reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employeeId, date, leaveTime, reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return rejectWithError(t(lang, 'notes.err_reapply_done'));
     await logActivity('permission_applied', employeeId, `Leave at ${leaveTime} on ${date} · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/permission?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7095,15 +7177,23 @@ async function handleRequest(req, res) {
     const reapply = await resolveReapply('correction_requests', form.previous_request_id, employee.id);
     const previous = reapply.previous || null;
     const reasonCheck = cleanNote(request.reason);
-    const error = reapply.errorKey ? { key: reapply.errorKey }
+    let error = reapply.errorKey ? { key: reapply.errorKey }
       : reasonCheck.error ? { key: reasonCheck.error === 'notes.err_too_long' ? 'notes.err_too_long' : 'corrections.err_reason', vars: { max: NOTE_MAX_LENGTH } }
-      : await validateCorrection(employee, request, { refiling: !!previous && previous.date === request.date });
+      : await validateCorrection(employee, request, { refiling: refilingWaiverApplies(previous, request.date, todayStr()) });
+    // With no decision date there's no window to name, so the plain month error stands.
+    const windowClosedOn = previous && previous.date === request.date ? refileWaiverEnds(previous) : null;
+    if (error && error.key === 'corrections.err_other_month' && windowClosedOn) {
+      error = { key: 'corrections.refile_closed', vars: { date: windowClosedOn } };
+    }
     if (error) {
       return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, error, { ...request, previous }));
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO correction_requests (employee_id, date, kind, check_in_time, check_out_time, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(employee.id, request.date, request.kind, request.check_in_time, request.check_out_time, request.reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employee.id, request.date, request.kind, request.check_in_time, request.check_out_time, request.reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) {
+      return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, { key: 'notes.err_reapply_done' }, { ...request, previous }));
+    }
     await logActivity('correction_applied', employee.id, [request.date,
       request.check_in_time && `in ${request.check_in_time}`, request.check_out_time && `out ${request.check_out_time}`,
       request.reason, previous && `applied again after #${previous.id} was rejected`].filter(Boolean).join(' · '));
@@ -7225,9 +7315,10 @@ async function handleRequest(req, res) {
       res.writeHead(302, { Location: '/overtime' });
       return res.end();
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO overtime_requests (employee_id, date, planned_hours, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, date, Number(plannedHours), reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employeeId, date, Number(plannedHours), reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return showError(t(lang, 'notes.err_reapply_done'));
     await logActivity('overtime_applied', employeeId, `${date}, ${plannedHours}h planned · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/overtime?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7399,11 +7490,16 @@ async function handleRequest(req, res) {
     // Same trip, so the same stops, rate and amount it was first submitted with, and the
     // same photos copied onto the new attempt.
     const now = formatTimestamp(new Date());
-    const inserted = await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       `INSERT INTO field_trips (employee_id, date, recorded_at, from_address, to_address, distance_km, reason, previous_request_id, stops, round_trip, rate_per_km, amount)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(previous.employee_id, previous.date, now, previous.from_address, previous.to_address, previous.distance_km, reason.value, previous.id,
-      previous.stops || null, previous.round_trip || 0, previous.rate_per_km == null ? null : previous.rate_per_km, previous.amount == null ? null : previous.amount);
+      previous.stops || null, previous.round_trip || 0, previous.rate_per_km == null ? null : previous.rate_per_km, previous.amount == null ? null : previous.amount));
+    if (filed.duplicate) {
+      const trips = await db.prepare('SELECT * FROM field_trips WHERE employee_id = ? ORDER BY id DESC LIMIT 20').all(user.employeeId);
+      return sendHtml(res, await renderFieldTrip(user.employeeId, trips, user, t(lang, 'notes.err_reapply_done')));
+    }
+    const inserted = filed.result;
     await db.prepare(
       `INSERT INTO field_trip_photos (trip_id, employee_id, filename, content_type, size_bytes, data, uploaded_at)
        SELECT ?, employee_id, filename, content_type, size_bytes, data, uploaded_at FROM field_trip_photos WHERE trip_id = ? ORDER BY id`
