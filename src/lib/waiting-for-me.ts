@@ -404,7 +404,8 @@ export async function loadWaitingForMe(
     );
 
   // 14b. Exit claims to verify — a manager or admin who didn't submit them.
-  // Before migration 00825 the columns don't exist (42703); that's nothing waiting, not a failure.
+  // Before migration 00825 the columns don't exist (Postgres 42703, PostgREST PGRST204):
+  // that's nothing waiting, not a failure.
   jobs.push(
     kind(
       "exit_claims",
@@ -417,7 +418,8 @@ export async function loadWaitingForMe(
           .is("claims_approved_at", null)
           .order("claims_submitted_at", { ascending: true })
           .limit(100);
-        return (res.error as { code?: string } | null)?.code === "42703" ? { data: [], error: null } : res;
+        const code = (res.error as { code?: string } | null)?.code;
+        return code === "42703" || code === "PGRST204" ? { data: [], error: null } : res;
       },
       (rows) =>
         rows
