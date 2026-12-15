@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { attachPurchasePos } from "@/lib/procurement/amc-asset-receipts";
 import type { AssetForAmc } from "@/lib/procurement/amc-received";
 import { computeAmcCommitted } from "@/lib/procurement/amc-budget";
-import { amcReportState } from "@/lib/procurement/amc-report-state";
+import { amcReportState, withVisitProgress } from "@/lib/procurement/amc-report-state";
 import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
 import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
 import { repairStage } from "@/lib/procurement/amc-repair-bill";
@@ -200,7 +200,27 @@ export async function GET(request: NextRequest) {
       }
     }
   }
-  const withBreakdowns = amcRows.map((r) => ({ ...r, breakdowns: openBreakdowns.get((r as { id: string }).id) ?? [] }));
+  // Visit reports already in, so a cycle needing several can say how many.
+  const reportEvents = new Map<string, Array<{ asset_id: string | null; event_type: string; event_date: string; report_file_url: string | null }>>();
+  if (poIds.length) {
+    const { data: evs } = await supabase
+      .from("amc_service_events")
+      .select("po_id, asset_id, event_type, event_date, report_file_url")
+      .in("po_id", poIds)
+      .in("event_type", ["preventive", "annual_service"])
+      .not("report_file_url", "is", null)
+      .is("voided_at", null);
+    for (const e of evs ?? []) {
+      const list = reportEvents.get(e.po_id) ?? [];
+      list.push(e);
+      reportEvents.set(e.po_id, list);
+    }
+  }
+  const withProgress = (amcRows as unknown as Array<Record<string, unknown> & { id: string; purchase_order_items?: Array<{ linked_asset_id?: string | null }> }>).map((r) => {
+    const assetIds = Array.from(new Set((r.purchase_order_items ?? []).map((i) => i.linked_asset_id).filter(Boolean) as string[]));
+    return { ...r, report_state: withVisitProgress(r.report_state as never, r as never, reportEvents.get(r.id) ?? [], assetIds) };
+  });
+  const withBreakdowns = withProgress.map((r) => ({ ...r, breakdowns: openBreakdowns.get(r.id) ?? [] }));
 
   const data = hidesAmcAmounts(dbUser.role) ? withBreakdowns.map(withoutAmounts) : withBreakdowns;
   return NextResponse.json({ data, budget: budgetSummary, terminated_count: terminatedCount });
