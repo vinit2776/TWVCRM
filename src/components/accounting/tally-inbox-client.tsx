@@ -14,7 +14,7 @@
  */
 
 import { Fragment, useEffect, useMemo, useState, useCallback, useRef, memo } from "react";
-import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, Search, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban } from "lucide-react";
+import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, Search, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban, RotateCcw } from "lucide-react";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
 import { InboxQueryButton } from "@/components/queries/inbox-query-button";
 import { formatCurrency, formatDate, bookingWindowHours } from "@/lib/utils";
@@ -62,6 +62,10 @@ import { StatementPaymentPanel, paymentModeLabel } from "@/components/billing/pa
 import { DepositGuardWarning, DepositOverrideField, looksLikeDepositAdjustment } from "@/components/billing/deposit-guard-notice";
 import { DEPOSIT_OVERRIDE_MIN_REASON_LENGTH } from "@/lib/deposit-payment-guard";
 import { CreditNoteUploadDialog } from "@/components/billing/credit-note-upload-dialog";
+import { ActionFacts, ActionTip, SizeDot } from "@/components/click-confidence/action-tip";
+import { useActionCheck } from "@/components/click-confidence/action-check";
+import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
+import { TALLY_INBOX_ACTIONS as A } from "@/lib/click-confidence/tally-inbox-actions";
 
 type FilterTab = "all" | "cancellations" | "gst_to_issue" | "payment_to_record" | "to_verify" | "discrepancy" | "closed";
 
@@ -76,7 +80,11 @@ type CompletionInfo = {
   amount: number;
   invoiceNumber: string | null;
   emailedTo: string | null;
-  action: "invoice_sent" | "marked_complete";
+  action: "invoice_sent" | "marked_complete" | "payment_recorded" | "deposit_requested" | "resent" | "reopened";
+  /** Statement already paid when the invoice went out (PI flow). */
+  paid?: boolean;
+  /** What is still owed after a payment was recorded. */
+  balanceLeft?: number;
 };
 
 const FILTER_TABS: { key: FilterTab; label: string }[] = [
@@ -330,6 +338,8 @@ export function TallyInboxClient() {
   const dismissCompletion = useCallback((id: string) => {
     setCompletions((prev) => prev.filter((x) => x.id !== id));
   }, []);
+  // Check box before amber/red clicks (click-confidence step 1).
+  const { confirm: confirmClick, dialog: checkDialog } = useActionCheck();
   // History dialog (timeline + communications) — shared across open/closed rows.
   const [historyRow, setHistoryRow] = useState<{ id: string; statement_number: string | null } | null>(null);
   // Pre-send dialog
@@ -482,6 +492,15 @@ export function TallyInboxClient() {
   // refresh of `data` must not re-open a row they closed.
   const handledOpenParam = useRef(false);
   const [openNotice, setOpenNotice] = useState<string | null>(null);
+  // "Go to the row" on a receipt. The row may be on another tab or filtered out.
+  const goToRow = useCallback((id: string) => {
+    const el = document.querySelector<HTMLElement>(`[data-statement-id="${CSS.escape(id)}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    setOpenNotice("That row isn't in the list you're looking at. Clear the search or open the All open tab to find it.");
+  }, []);
   useEffect(() => {
     if (handledOpenParam.current || !data || loading) return;
     const openId = new URLSearchParams(window.location.search).get("open");
@@ -570,6 +589,7 @@ export function TallyInboxClient() {
             invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
             emailedTo: (body as { emailed_to?: string }).emailed_to ?? row.contract?.lead?.email ?? row.proposal?.lead?.email ?? row.invoice?.lead?.email ?? null,
             action: "invoice_sent",
+            paid: row.payment_status === "paid",
           });
         }
       } else {
@@ -660,13 +680,62 @@ export function TallyInboxClient() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       setSentConfirmedId(statementId);
+      const row = data?.rows.find((r) => r.statement_id === statementId);
+      if (row) {
+        pushCompletion({
+          id: statementId,
+          kind: "statement",
+          partyName: partyDisplay(row),
+          identifierLabel: row.statement_number ?? "—",
+          amount: row.statement_total_amount,
+          invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: (body as { emailed_to?: string }).emailed_to ?? null,
+          action: "resent",
+        });
+      }
       await refreshRow(statementId);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Resend failed");
     } finally {
       setResendingId(null);
     }
-  }, [refreshRow]);
+  }, [refreshRow, data, pushCompletion]);
+
+  const handleReopen = useCallback(async (statementId: string) => {
+    setClosingId(statementId);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/billing-statements/${statementId}/inbox-reopen`, { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      const row = data?.rows.find((r) => r.statement_id === statementId);
+      if (row) {
+        pushCompletion({
+          id: statementId,
+          kind: "statement",
+          partyName: partyDisplay(row),
+          identifierLabel: row.statement_number ?? "—",
+          amount: row.statement_total_amount,
+          invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: null,
+          action: "reopened",
+        });
+      }
+      await load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Reopen failed");
+    } finally {
+      setClosingId(null);
+    }
+  }, [load, data, pushCompletion]);
+
+  /** One line naming the row, for the check box. */
+  const rowSubject = useCallback((row: InboxRow) => [
+    row.statement_number,
+    partyDisplay(row),
+    formatCurrency(row.statement_total_amount),
+    row.latest_upload?.tally_invoice_number ? `invoice ${row.latest_upload.tally_invoice_number}` : null,
+  ].filter(Boolean).join(" · "), []);
 
   const openPayDialog = useCallback((row: InboxRow) => {
     const balance = Math.max(0, row.statement_total_amount - (row.total_paid ?? 0));
@@ -737,6 +806,19 @@ export function TallyInboxClient() {
             return;
           }
         }
+        const depRow = data?.rows.find((r) => r.statement_id === payRow.id);
+        if (depRow) {
+          pushCompletion({
+            id: payRow.id,
+            kind: "statement",
+            partyName: partyDisplay(depRow),
+            identifierLabel: payRow.statement_number ?? "—",
+            amount: payDepositLeg,
+            invoiceNumber: depRow.latest_upload?.tally_invoice_number ?? null,
+            emailedTo: null,
+            action: "deposit_requested",
+          });
+        }
         setPayRow(null);
         await refreshRow(payRow.id);
       } catch (e) {
@@ -775,6 +857,21 @@ export function TallyInboxClient() {
         return;
       }
       if (!res.ok) throw new Error(json.error || "Failed");
+      const paidRow = data?.rows.find((r) => r.statement_id === payRow.id);
+      if (paidRow) {
+        const left = Math.max(0, payRow.balance_due - amt - tdsAmt);
+        pushCompletion({
+          id: payRow.id,
+          kind: "statement",
+          partyName: partyDisplay(paidRow),
+          identifierLabel: payRow.statement_number ?? "—",
+          amount: amt,
+          invoiceNumber: paidRow.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: null,
+          action: "payment_recorded",
+          balanceLeft: left < 1 ? 0 : left,
+        });
+      }
       setPayRow(null);
       await refreshRow(payRow.id);
     } catch (e) {
@@ -782,7 +879,7 @@ export function TallyInboxClient() {
     } finally {
       setPaySubmitting(false);
     }
-  }, [payRow, payAmount, payDate, payMode, payRef, payNotes, payTdsEnabled, payTdsSection, payTdsAmount, refreshRow, payOverrideConfirmed, payOverrideReason, isPayDepositMode, payDepositLeg, payRemainderLeg, payRemainderMode, payRemainderRef, payNotifyCustomer]);
+  }, [payRow, payAmount, payDate, payMode, payRef, payNotes, payTdsEnabled, payTdsSection, payTdsAmount, refreshRow, payOverrideConfirmed, payOverrideReason, isPayDepositMode, payDepositLeg, payRemainderLeg, payRemainderMode, payRemainderRef, payNotifyCustomer, data, pushCompletion]);
 
   const handleAccounted = useCallback(async (statementId: string) => {
     setClosingId(statementId);
@@ -979,8 +1076,19 @@ export function TallyInboxClient() {
       sentConfirmed={sentConfirmedId === row.statement_id}
       onToggle={() => setExpandedId(expandedId === row.statement_id ? null : row.statement_id)}
       onSend={() => handleSend(row.statement_id, row)}
-      onClose={() => handleAccounted(row.statement_id)}
-      onResend={() => handleResend(row.statement_id)}
+      onClose={() => confirmClick({
+        action: A.markAccounted,
+        confirmLabel: "Mark as accounted",
+        subject: rowSubject(row),
+        run: () => void handleAccounted(row.statement_id),
+      })}
+      onResend={() => confirmClick({
+        action: A.resendEmail,
+        confirmLabel: "Resend to customer",
+        subject: rowSubject(row),
+        run: () => void handleResend(row.statement_id),
+      })}
+      onReopen={currentUserRole === "admin" ? () => void handleReopen(row.statement_id) : undefined}
       onUploaded={() => handleUploaded(row.statement_id)}
       onCancelUpload={() => setExpandedId(null)}
       onGstinUpdated={() => void refreshRow(row.statement_id)}
@@ -1217,7 +1325,7 @@ export function TallyInboxClient() {
             </div>
           )}
           {completions.map((c) => (
-            <CompletionBanner key={c.id} completion={c} onDismiss={() => dismissCompletion(c.id)} />
+            <CompletionBanner key={c.id} completion={c} onDismiss={() => dismissCompletion(c.id)} onGoToRow={goToRow} />
           ))}
           {activeType === "contracts" && tab === "all" && groupBy === "action" ? (
             <div className="space-y-2">
@@ -1310,7 +1418,12 @@ export function TallyInboxClient() {
                   sentConfirmed={sentConfirmedBookingId === row.task_id}
                   onToggle={() => setExpandedBookingId(expandedBookingId === row.task_id ? null : row.task_id)}
                   onSend={() => handleBookingSend(row.task_id, row)}
-                  onClose={() => handleBookingClose(row.task_id)}
+                  onClose={() => confirmClick({
+                    action: A.bookingMarkComplete,
+                    confirmLabel: "Mark as done",
+                    subject: [row.booking_number, row.customer_name ?? row.customer_email, formatCurrency(row.statement_total_amount)].filter(Boolean).join(" · "),
+                    run: () => void handleBookingClose(row.task_id),
+                  })}
                   onResend={() => handleBookingResend(row.task_id)}
                   onUploaded={() => void load()}
                   onInvoiceUploaded={(info) => handleBookingUploaded(row, info)}
@@ -1541,6 +1654,9 @@ export function TallyInboxClient() {
               )}
             </div>
           )}
+          <div className="rounded-md border bg-muted/40 p-3 text-xs">
+            <ActionFacts action={A.recordPayment} showFinishes />
+          </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setPayRow(null)} disabled={paySubmitting}>Cancel</Button>
             <Button
@@ -1549,11 +1665,15 @@ export function TallyInboxClient() {
             >
               {paySubmitting
                 ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />{isPayDepositMode ? "Submitting…" : "Recording…"}</>
-                : (isPayDepositMode ? "Submit for Approval" : "Record payment")}
+                : (isPayDepositMode
+                  ? "Submit for approval"
+                  : `Record ${formatCurrency(parseFloat(payAmount || "0") || 0)} payment`)}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {checkDialog}
 
       {/* Pre-send confirmation dialog */}
       <InboxSendDialog
@@ -1563,6 +1683,7 @@ export function TallyInboxClient() {
         preview={pendingSend?.type === "statement" ? pendingSend.preview : null}
         sending={!!(sendingId || sendingBookingId)}
         onConfirm={handleSendConfirm}
+        action={pendingSend?.type === "booking" ? A.bookingSend : A.sendInvoice}
       />
 
       {/* History dialog — timeline + communications, open or closed rows */}
@@ -1599,29 +1720,55 @@ function StatCard({
   );
 }
 
-function CompletionBanner({ completion, onDismiss }: { completion: CompletionInfo; onDismiss: () => void }) {
+const COMPLETION_TITLES: Record<CompletionInfo["action"], string> = {
+  invoice_sent: "GST invoice sent",
+  marked_complete: "Marked complete",
+  payment_recorded: "Payment recorded",
+  deposit_requested: "Deposit adjustment sent for approval",
+  resent: "GST invoice emailed again",
+  reopened: "Row reopened",
+};
+
+/** What is left after each kind of click, with a button to the row when something is. */
+function completionNext(c: CompletionInfo, onGoToRow: (id: string) => void): ReceiptNext {
+  const go = { label: "Go to the row", onGo: () => onGoToRow(c.id) };
+  switch (c.action) {
+    case "invoice_sent":
+      if (c.kind === "booking") return { text: "Nothing left. The booking row is closed." };
+      return c.paid
+        ? { text: "Enter it in Tally, then press Mark as accounted on this row.", ...go }
+        : { text: "Wait for the customer to pay. Record the payment here when it arrives; the full amount closes the row.", ...go };
+    case "payment_recorded":
+      return c.balanceLeft && c.balanceLeft > 0
+        ? { text: `${formatCurrency(c.balanceLeft)} is still owed. Record it when it arrives.`, ...go }
+        : { text: "Paid in full, so the row is closed. Enter the receipt in Tally as usual." };
+    case "deposit_requested":
+      return { text: "It waits for approval. The row updates once it is approved.", ...go };
+    case "reopened":
+      return { text: "Fix what was missed, then press Mark as accounted again.", ...go };
+    case "resent":
+      return { text: "Nothing left. The row stays closed." };
+    case "marked_complete":
+    default:
+      return { text: "Nothing left on this row. It is in the Closed tab." };
+  }
+}
+
+function CompletionBanner({ completion, onDismiss, onGoToRow }: { completion: CompletionInfo; onDismiss: () => void; onGoToRow: (id: string) => void }) {
   const c = completion;
   return (
-    <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900 flex items-start gap-3">
-      <CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0 text-green-600" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {c.action === "invoice_sent" ? "GST invoice sent" : "Marked complete"}
-          {c.invoiceNumber && <> — <span className="font-mono">{c.invoiceNumber}</span></>}
-        </p>
-        <p className="text-xs text-green-800 mt-0.5">
-          {c.identifierLabel} · {c.partyName} · {formatCurrency(c.amount)}
-          {c.emailedTo && <> · emailed to <span className="font-medium">{c.emailedTo}</span></>}
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={onDismiss}
-        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-100 flex-shrink-0"
-      >
-        <Check className="h-3 w-3" /> Dismiss
-      </button>
-    </div>
+    <ActionReceipt
+      title={<>
+        {COMPLETION_TITLES[c.action]}
+        {c.invoiceNumber && <> — <span className="font-mono">{c.invoiceNumber}</span></>}
+      </>}
+      detail={<>
+        {c.identifierLabel} · {c.partyName} · {formatCurrency(c.amount)}
+        {c.emailedTo && <> · emailed to <span className="font-medium">{c.emailedTo}</span></>}
+      </>}
+      next={completionNext(c, onGoToRow)}
+      onDismiss={onDismiss}
+    />
   );
 }
 
@@ -1783,6 +1930,7 @@ const InboxRowItem = memo(function InboxRowItem({
   currentUserRole,
   onWaived,
   onCreditNoteUploaded,
+  onReopen,
 }: {
   row: InboxRow;
   expanded: boolean;
@@ -1805,6 +1953,8 @@ const InboxRowItem = memo(function InboxRowItem({
   currentUserRole: string;
   onWaived: () => void;
   onCreditNoteUploaded: () => void;
+  /** Admin only: undo Mark as accounted. */
+  onReopen?: () => void;
 }) {
   const [creditNoteOpen, setCreditNoteOpen] = useState(false);
   const [gstinEditing, setGstinEditing] = useState(false);
@@ -2288,15 +2438,16 @@ const InboxRowItem = memo(function InboxRowItem({
           {canUpload && !isClosed && !!row.invoice && !row.gst_waived_at
             && (currentUserRole === "accounts" || currentUserRole === "admin")
             && !waivePromptOpen && (
-            <button
-              type="button"
-              onClick={() => setWaivePromptOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-50"
-              title="This ad-hoc invoice actually collected a security deposit — recategorize it and close without a Tally GST invoice"
-            >
-              <Receipt className="h-3 w-3" />
-              Mark as deposit — no GST
-            </button>
+            <ActionTip action={A.recategorizeDeposit}>
+              <button
+                type="button"
+                onClick={() => setWaivePromptOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-50"
+              >
+                <Receipt className="h-3 w-3" />
+                Mark as deposit — no GST
+              </button>
+            </ActionTip>
           )}
           {waivePromptOpen && (
             <div className="col-span-2 w-full rounded border border-green-200 bg-green-50/50 p-2 space-y-2">
@@ -2341,76 +2492,103 @@ const InboxRowItem = memo(function InboxRowItem({
             </div>
           )}
           {canSend && (
-            <button
-              type="button"
-              onClick={onSend}
-              disabled={sending}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
-            >
-              {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-              {sending ? "Sending…" : "Retry send"}
-            </button>
+            <ActionTip action={A.sendInvoice}>
+              <button
+                type="button"
+                onClick={onSend}
+                disabled={sending}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
+              >
+                <SizeDot action={A.sendInvoice} />
+                {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                {sending ? "Sending…" : "Retry send"}
+              </button>
+            </ActionTip>
           )}
           {canReplace && !isClosed && (
-            <button
-              type="button"
-              onClick={onToggle}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted"
-              aria-expanded={expanded}
-              title="Wrong invoice or period? Upload the corrected Tally invoice"
-            >
-              {expanded ? <><ChevronUp className="h-3 w-3" /> Close</> : <><Upload className="h-3 w-3" /> Replace invoice</>}
-            </button>
+            <ActionTip action={A.replaceInvoice}>
+              <button
+                type="button"
+                onClick={onToggle}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted"
+                aria-expanded={expanded}
+              >
+                {expanded ? <><ChevronUp className="h-3 w-3" /> Close</> : <><SizeDot action={A.replaceInvoice} /><Upload className="h-3 w-3" /> Replace invoice</>}
+              </button>
+            </ActionTip>
           )}
           {canUploadCreditNote && (
-            <button
-              type="button"
-              onClick={() => setCreditNoteOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700"
-              title="Upload the credit note issued in Tally to cancel this GST invoice"
-            >
-              <Upload className="h-3 w-3" />
-              Upload credit note
-            </button>
+            <ActionTip action={A.uploadCreditNote}>
+              <button
+                type="button"
+                onClick={() => setCreditNoteOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700"
+              >
+                <Upload className="h-3 w-3" />
+                Upload credit note
+              </button>
+            </ActionTip>
           )}
           {cancelling && !canUploadCreditNote && (
             <span className="text-xs text-red-800">Awaiting credit note from Accounts</span>
           )}
           {canRecordPayment && (
-            <button
-              type="button"
-              onClick={onRecordPayment}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90"
-              title="Record bank transfer / UPI payment received from customer"
-            >
-              <IndianRupee className="h-3 w-3" />
-              Record payment
-            </button>
+            <ActionTip action={A.recordPayment}>
+              <button
+                type="button"
+                onClick={onRecordPayment}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90"
+              >
+                <SizeDot action={A.recordPayment} />
+                <IndianRupee className="h-3 w-3" />
+                Record payment
+              </button>
+            </ActionTip>
           )}
           {canMarkAccounted && (
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={closing}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-              title="Payment already collected via PI — mark GST invoice as accounted"
-            >
-              {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {closing ? "Saving…" : "Mark as accounted"}
-            </button>
+            <ActionTip action={A.markAccounted}>
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.markAccounted} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                {closing ? "Saving…" : "Mark as accounted"}
+              </button>
+            </ActionTip>
           )}
           {isClosed && row.latest_upload && (
             <div className="flex flex-col items-end gap-0.5">
-              <button
-                type="button"
-                onClick={onResend}
-                disabled={resending}
-                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-                title="Resend the GST invoice email to the customer"
-              >
-                {resending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                {resending ? "Sending…" : "Resend email"}
-              </button>
+              <div className="flex items-center gap-1">
+                {onReopen && (
+                  <ActionTip action={A.reopenAccounted}>
+                    <button
+                      type="button"
+                      onClick={onReopen}
+                      disabled={closing}
+                      className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+                    >
+                      <SizeDot action={A.reopenAccounted} />
+                      {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                      {closing ? "Reopening…" : "Reopen"}
+                    </button>
+                  </ActionTip>
+                )}
+                <ActionTip action={A.resendEmail}>
+                  <button
+                    type="button"
+                    onClick={onResend}
+                    disabled={resending}
+                    className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+                  >
+                    <SizeDot action={A.resendEmail} />
+                    {resending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                    {resending ? "Sending…" : "Resend email"}
+                  </button>
+                </ActionTip>
+              </div>
               {sentConfirmed ? (
                 <span className="text-[10px] text-green-700 flex items-center gap-0.5">
                   <Check className="h-3 w-3" /> Sent successfully
@@ -3189,27 +3367,32 @@ function BookingInboxRowItem({
             </button>
           )}
           {canSend && (
-            <button
-              type="button"
-              onClick={onSend}
-              disabled={sending}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
-            >
-              {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-              {sending ? "Sending…" : "Save & send"}
-            </button>
+            <ActionTip action={A.bookingSend}>
+              <button
+                type="button"
+                onClick={onSend}
+                disabled={sending}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
+              >
+                <SizeDot action={A.bookingSend} />
+                {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                {sending ? "Sending…" : "Save & send"}
+              </button>
+            </ActionTip>
           )}
           {canMarkDone && (
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={closing}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-              title="Mark as done without sending email"
-            >
-              {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {closing ? "Closing…" : "Mark as done"}
-            </button>
+            <ActionTip action={A.bookingMarkComplete}>
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.bookingMarkComplete} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                {closing ? "Closing…" : "Mark as done"}
+              </button>
+            </ActionTip>
           )}
           {isClosed && hasUpload && (
             <div className="flex flex-col items-end gap-0.5">
@@ -3235,15 +3418,16 @@ function BookingInboxRowItem({
             </div>
           )}
           {currentUserRole === "admin" && !row.is_voided && !voidPromptOpen && (
-            <button
-              type="button"
-              onClick={() => setVoidPromptOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
-              title="Exclude this booking's Tally task from the open worklist (test/bad data) — does not touch the booking or payment"
-            >
-              <X className="h-3 w-3" />
-              Void
-            </button>
+            <ActionTip action={A.bookingVoid}>
+              <button
+                type="button"
+                onClick={() => setVoidPromptOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
+              >
+                <X className="h-3 w-3" />
+                Void
+              </button>
+            </ActionTip>
           )}
           {voidPromptOpen && (
             <div className="flex items-center gap-1.5 w-full">
