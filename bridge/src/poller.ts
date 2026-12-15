@@ -59,38 +59,11 @@ export class Poller {
     healthState.tallyCompanyName  = company.name;
     healthState.tallyCompanyGstin = company.gstin;
 
-    // ── Company guard (D10.1) — now enforced by the CRM ───────────────────────
-    // We send the open company name to /pending. The CRM compares it to the
-    // company locked on the Tally Sync Control page and refuses to serve jobs
-    // on mismatch. This keeps the lock controllable from the admin UI.
-    const { jobs, tally_company_gstin, reason, message } =
-      await this.crm.getPending(company.name);
-    healthState.pendingCount = jobs.length;
-
-    if (reason === "company_mismatch") {
-      log.error(message ?? "Sync blocked: wrong company open in Tally");
-      healthState.lastError = message ?? "Wrong company open in Tally";
-      return;
-    }
-    if (reason === "tally_sync_paused") {
-      log.debug("Sync paused from the control page — not processing");
-      healthState.lastError = null;
-      return;
-    }
-    // Healthy poll — clear any prior mismatch/error
+    // Read-only since 1.4.3: the bridge no longer asks the CRM for jobs or
+    // posts anything to Tally. This loop only reports whether Tally is
+    // reachable and which company is open (for the heartbeat).
+    healthState.pendingCount = 0;
     healthState.lastError = null;
-
-    if (jobs.length > 0) {
-      log.info(`Processing ${jobs.length} pending job(s)`);
-      for (const job of jobs) {
-        await this.processJob(job, tally_company_gstin);
-      }
-    }
-
-    // IRN read-back: for B2B invoices created earlier and awaiting their IRN,
-    // check whether accounts has now generated it; if so, ack it (which
-    // completes the invoice and triggers customer delivery).
-    await this.checkAwaitingIrn();
   }
 
   /** Poll Tally for IRNs on invoices that are awaiting them (B2B). */
