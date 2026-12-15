@@ -50,6 +50,7 @@ interface Device {
   is_enabled: boolean; device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
   supports_card?: boolean;
+  has_exit_reader?: boolean;
   supports_pin?: boolean;
   last_ping_at: string | null; last_ping_success: boolean | null;
   last_polled_at: string | null; last_seq_number: number;
@@ -62,7 +63,7 @@ interface AccessUser {
   entity_id: string; enrollment_status: string;
   nfc_card_number: string | null; access_pin: string | null;
   valid_until: string | null; provisioned_at: string | null;
-  biometric_enrolled_at: string | null; card_enrolled_at: string | null;
+  biometric_enrolled_at: string | null; card_enrolled_at: string | null; exit_fingerprint_at?: string | null;
   blocked_at: string | null; deleted_at: string | null;
   entity_name?: string;
   contract_number?: string;  // for contracts: their own; for members: parent contract
@@ -593,6 +594,17 @@ export default function CosecDeviceDetailPage() {
     } finally { setActionLoading(a => ({ ...a, [`reprov_${user.id}`]: false })); }
   }
 
+  async function handleExitFingerprint(user: AccessUser) {
+    const clearing = !!user.exit_fingerprint_at;
+    if (!clearing && !window.confirm(`Has ${user.entity_name} been enrolled on the exit unit and tested with a scan there? The CRM cannot check the exit unit, so this records your word.`)) return;
+    setActionLoading(a => ({ ...a, [`exit_${user.id}`]: true }));
+    try {
+      const res = await fetch("/api/cosec/exit-fingerprint", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id, done: !clearing }) });
+      const result = await res.json();
+      if (result.ok) { toast.success(clearing ? "Exit mark cleared" : "Recorded as confirmed at the exit unit"); await load(); } else toast.error(result.error || "Failed");
+    } finally { setActionLoading(a => ({ ...a, [`exit_${user.id}`]: false })); }
+  }
+
   async function handleAssignCard(user: AccessUser) {
     setCardAssigning(user.id);
     toast.info("Tap the NFC card on the device reader now...", { duration: 22000, id: `card-${user.id}` });
@@ -881,6 +893,9 @@ export default function CosecDeviceDetailPage() {
                               : canAssignCard && <span className="flex items-center gap-1 text-amber-600"><CreditCard size={11} />No card assigned</span>
                             }
                             {user.biometric_enrolled_at && <span className="flex items-center gap-1"><Fingerprint size={10} />Enrolled {formatDate(user.biometric_enrolled_at)}</span>}
+                            {device?.has_exit_reader && device.supports_biometric !== false && (user.exit_fingerprint_at
+                              ? <span className="flex items-center gap-1 text-green-700"><Fingerprint size={10} />Exit unit confirmed {formatDate(user.exit_fingerprint_at)}</span>
+                              : <span className="flex items-center gap-1 text-amber-700"><Fingerprint size={10} />Not confirmed at the exit unit</span>)}
                             {user.card_enrolled_at && <span>Card issued {formatDate(user.card_enrolled_at)}</span>}
                             {user.valid_until && <span>Valid until {formatDate(user.valid_until)}</span>}
                             {user.provisioned_at && !user.biometric_enrolled_at && <span>Sent to the door {formatDate(user.provisioned_at)}</span>}
@@ -895,6 +910,14 @@ export default function CosecDeviceDetailPage() {
                               {isAssigningCard
                                 ? <><Loader2 size={12} className="animate-spin mr-1" />Waiting…</>
                                 : <><CreditCard size={12} className="mr-1" />Assign Card</>}
+                            </Button>
+                          )}
+                          {/* Exit unit: the slave reader keeps its own prints, so staff record it */}
+                          {device?.has_exit_reader && device.supports_biometric !== false && !isBlocked && (
+                            <Button size="sm" variant="outline" className="text-xs h-7"
+                              onClick={() => handleExitFingerprint(user)} disabled={actionLoading[`exit_${user.id}`]}>
+                              {actionLoading[`exit_${user.id}`] ? <Loader2 size={12} className="animate-spin mr-1" /> : <Fingerprint size={12} className="mr-1" />}
+                              {user.exit_fingerprint_at ? "Clear exit mark" : "Confirm at exit unit"}
                             </Button>
                           )}
                           {/* Re-provision */}

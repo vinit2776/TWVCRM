@@ -91,6 +91,9 @@ interface WizardEntry {
   provisioned_at: string | null;
   biometric_enrolled_at: string | null;
   card_enrolled_at: string | null;
+  /** When staff confirmed the fingerprint works at the door's slave exit unit. */
+  exit_fingerprint_at?: string | null;
+  has_exit_reader?: boolean;
   device_id: string;
   device_label: string;
   device_category: "entry_point" | "business_centre";
@@ -124,6 +127,9 @@ interface PersonGroup {
   // cards are issued here / the door has a keypad (default true)
   supports_card: boolean;
   supports_pin: boolean;
+  // the door has a slave exit unit that holds its own fingerprints
+  has_exit_reader: boolean;
+  exit_fingerprint_at: string | null;
 }
 
 // ── Wizard helpers ─────────────────────────────────────────────────────────────
@@ -179,6 +185,8 @@ function buildWizardGroup(entityId: string, entryList: WizardEntry[]): PersonGro
     supports_biometric: supportsBio,
     supports_card: primary.supports_card ?? true,
     supports_pin: primary.supports_pin ?? true,
+    has_exit_reader: primary.has_exit_reader ?? false,
+    exit_fingerprint_at: primary.exit_fingerprint_at ?? null,
   };
 }
 
@@ -389,7 +397,9 @@ function StepPanel({
 function isMemberComplete(group: PersonGroup): boolean {
   const fingerDone = !!group.biometric_enrolled_at || ["biometric_enrolled", "fully_enrolled"].includes(group.bestStatus);
   const main = group.supports_biometric ? fingerDone : !!group.nfc_card_number;
-  return main && !!group.first_access_at;
+  // A door with its own exit unit is not finished until the print works there too.
+  const exitOk = !(group.supports_biometric && group.has_exit_reader) || !!group.exit_fingerprint_at;
+  return main && exitOk && !!group.first_access_at;
 }
 
 /** One credential line: what it is, whether it is in place and when, and an action to add it. */
@@ -422,6 +432,37 @@ function CredentialRow({
   );
 }
 
+/** The exit unit is a slave reader: the CRM cannot enrol on it or see what it holds, so staff do it on the unit and record it here. */
+function ExitFingerprintPanel({ group, onDone }: { group: PersonGroup; onDone: () => void }) {
+  const [saving, setSaving] = useState(false);
+  async function confirm() {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/cosec/exit-fingerprint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access_user_id: group.primaryEntry.id, done: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error ?? "Could not save"); return; }
+      toast.success(`${group.entity_name ?? "Person"}'s exit fingerprint recorded`);
+      onDone();
+    } finally { setSaving(false); }
+  }
+  return (
+    <div className="mt-3 space-y-2 text-xs text-muted-foreground">
+      <ol className="list-decimal pl-4 space-y-1">
+        <li>With <strong>{group.entity_name ?? "the person"}</strong> at the exit unit, enroll their fingerprint on the unit&apos;s own menu (their user ID is on the door record).</li>
+        <li>Ask them to scan at the exit unit once. The door should open and show as an exit in the log.</li>
+        <li>Then tap the button below. The CRM cannot check this unit itself, so it records who confirmed it and when.</li>
+      </ol>
+      <Button size="sm" className="h-7 text-xs" disabled={saving} onClick={confirm}>
+        {saving ? "Saving…" : "Confirmed at exit unit"}
+      </Button>
+    </div>
+  );
+}
+
 function MemberLifecycle({
   group,
   onRefresh,
@@ -430,7 +471,7 @@ function MemberLifecycle({
   onRefresh: () => void;
 }) {
   // Each credential is added on its own, in any order. Nothing waits on the other.
-  const [open, setOpen] = useState<"finger" | "card" | null>(null);
+  const [open, setOpen] = useState<"finger" | "exit" | "card" | null>(null);
   const done = () => { setOpen(null); onRefresh(); };
 
   const fingerDone = !!group.biometric_enrolled_at || ["biometric_enrolled", "fully_enrolled"].includes(group.bestStatus);
@@ -449,6 +490,16 @@ function MemberLifecycle({
           actionLabel="Enroll fingerprint" open={open === "finger"} onToggle={() => setOpen(open === "finger" ? null : "finger")}
         >
           <StepPanel step={2} group={group} onRefresh={done} />
+        </CredentialRow>
+      )}
+
+      {group.supports_biometric && group.has_exit_reader && (
+        <CredentialRow
+          icon={<Fingerprint size={15} />} label="Fingerprint at the exit unit" done={!!group.exit_fingerprint_at}
+          detail={group.exit_fingerprint_at ? `Confirmed ${formatDate(group.exit_fingerprint_at)}` : "Not confirmed. The exit unit keeps its own fingerprints"}
+          actionLabel="Confirm at exit unit" open={open === "exit"} onToggle={() => setOpen(open === "exit" ? null : "exit")}
+        >
+          <ExitFingerprintPanel group={group} onDone={done} />
         </CredentialRow>
       )}
 
