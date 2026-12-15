@@ -59,10 +59,20 @@ export async function GET(
   // already readable by this user.
   const { data: piStatement } = await createAdminClient()
     .from("billing_statements")
-    .select("id, total_amount")
+    .select("id, total_amount, created_at, proforma_sent_at")
     .eq("proposal_id", id)
     .eq("created_via", "proposal_pi")
     .neq("status", "voided")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  // The contract made from it, for the "what's left" bar. Number and status only.
+  const { data: linkedContract } = await createAdminClient()
+    .from("contracts")
+    .select("id, contract_number, status, created_at")
+    .eq("proposal_id", id)
+    .neq("status", "rejected")
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -72,6 +82,8 @@ export async function GET(
       ...data,
       pi_statement_id: piStatement?.id ?? null,
       pi_statement_total: piStatement ? Number(piStatement.total_amount) : null,
+      pi_sent_at: piStatement ? (piStatement.proforma_sent_at ?? piStatement.created_at) : null,
+      linked_contract: linkedContract ?? null,
       first_payment: await loadFirstPaymentPosition(createAdminClient(), id, Number(data.total_amount || 0)),
     },
   });

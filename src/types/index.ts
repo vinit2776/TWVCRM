@@ -461,6 +461,10 @@ export interface Proposal {
   /** Live first-month proforma (statement id and amount); set by GET /api/proposals/[id] only. */
   pi_statement_id?: string | null;
   pi_statement_total?: number | null;
+  /** When the first-month proforma went out; set by GET /api/proposals/[id] only. */
+  pi_sent_at?: string | null;
+  /** The latest contract made from this proposal; set by GET /api/proposals/[id] only. */
+  linked_contract?: { id: string; contract_number: string | null; status: string; created_at: string } | null;
   /** First-month payment: what is due, what has arrived, what is left. */
   first_payment?: { expected: number; received: number; balance: number };
   deposit_payment_received_at?: string;
