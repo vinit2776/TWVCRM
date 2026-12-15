@@ -41,6 +41,12 @@ function describe(a: Review["timeline"][number]): string {
     case "exit_charge_added": return `Added charge ${String(c.charge?.new ?? "")}`;
     case "exit_charge_updated": return `Edited a charge (${Object.keys(c).join(", ")})`;
     case "exit_charge_removed": return `Removed charge ${String(c.charge?.old ?? "")}`;
+    case "exit_sales_cleared": return `Gave sales clearance${c.note?.new ? `: ${String(c.note.new)}` : ""}`;
+    case "exit_claims_submitted": return `Submitted the floor inspection: ${String(c.claims?.new ?? 0)} claim(s), ${MONEY(c.total?.new)} before GST`;
+    case "exit_claims_returned": return `Sent the claims back: ${String(c.reason?.new ?? "")}`;
+    case "exit_claims_approved": return `Approved claims: ${MONEY(c.approved?.new)} of ${MONEY(c.asked?.new)} asked, before GST`;
+    case "exit_customer_informed": return `Recorded the customer was told on ${String(c.informed_on?.new ?? "")} (${String(c.how?.new ?? "")})`;
+    case "exit_damage_invoice_raised": return `Raised GST invoice ${String(c.invoice_number?.new ?? "")} for ${MONEY(c.total?.new)}`;
     case "exit_cleared": return `Sent for approval: refund ${MONEY(c.refund?.new)}, retained ${MONEY(c.retained?.new)}, owed ${MONEY(c.owed?.new)}`;
     case "exit_returned": return `Returned for changes: ${String(c.reason?.new ?? "")}`;
     case "exit_approved": return "Approved";

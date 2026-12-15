@@ -8,6 +8,7 @@ import {
   computeSettlement, CUSTOMER_LIVE_CONTRACT_STATUSES, DEPOSIT_HOLDING_STATUSES, isEarlyExit, istDateOf, releasableDeposit, shouldOpenExitOnEnd, type Settlement,
 } from "@/lib/contract-exit";
 import { contractDepositRequirement } from "@/lib/deposit-requirement";
+import { EXIT_DAMAGE_GST_PERCENT, refundBlockers } from "@/lib/exit-guide";
 import { renewalChainContractIds } from "@/lib/renewal-chain";
 
 /**
@@ -34,6 +35,39 @@ export interface ExitRow {
   started_by_name?: string | null;
   completed_by_name?: string | null;
   inspection_done_by_name?: string | null;
+  // The six-step process (00825). Undefined before that migration runs.
+  sales_cleared_at?: string | null;
+  sales_cleared_by?: string | null;
+  sales_clearance_note?: string | null;
+  claims_submitted_at?: string | null;
+  claims_submitted_by?: string | null;
+  claims_returned_at?: string | null;
+  claims_returned_by?: string | null;
+  claims_return_reason?: string | null;
+  claims_approved_at?: string | null;
+  claims_approved_by?: string | null;
+  customer_informed_on?: string | null;
+  customer_informed_how?: string | null;
+  customer_response?: string | null;
+  customer_informed_by?: string | null;
+  damage_invoice_id?: string | null;
+}
+
+/** Where the exit stands in the six steps, worked out once for every screen. */
+export interface ExitProcess {
+  salesCleared: boolean;
+  claimsSubmitted: boolean;
+  claimsReturned: boolean;
+  claimsApproved: boolean;
+  /** Listed claims before GST (approved amounts once approved). */
+  claimsTotal: number;
+  /** Approved claims before GST; 0 until approved. */
+  approvedClaimsTotal: number;
+  customerInformed: boolean;
+  damageInvoiceRaised: boolean;
+  damageInvoiceNumber: string | null;
+  /** Display names of who signed each step off. */
+  names: Record<string, string | null>;
 }
 
 export interface ExitChargeRow {
@@ -47,6 +81,9 @@ export interface ExitChargeRow {
   added_at: string;
   updated_at: string | null;
   edited_after_add: boolean;
+  /** What the manager approved (0 = waived). Null until approved. */
+  approved_amount?: number | null;
+  approval_note?: string | null;
 }
 
 export interface UnpaidInvoice {
@@ -77,6 +114,7 @@ export interface ExitView {
   /** Ex-GST total of billable (not held) unbilled usage. */
   unbilledUsage: number;
   settlement: Settlement;
+  process: ExitProcess;
 }
 
 /** The live (in_notice or completed) exit for a contract, if any. */
@@ -155,7 +193,12 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
 
   const charges = ((chargesRes.data ?? []) as Array<Record<string, unknown> & { added_user?: { full_name: string | null } | null }>).map((c) => {
     const { added_user, ...rest } = c;
-    return { ...(rest as unknown as ExitChargeRow), amount: Number(c.amount), added_by_name: added_user?.full_name ?? null };
+    return {
+      ...(rest as unknown as ExitChargeRow),
+      amount: Number(c.amount),
+      approved_amount: c.approved_amount == null ? null : Number(c.approved_amount),
+      added_by_name: added_user?.full_name ?? null,
+    };
   });
 
   type StatementRow = { id: string; contract_id: string | null; invoice_id?: string | null; statement_number: string | null; gst_invoice_number: string | null; total_amount: number; due_date: string | null };
@@ -211,9 +254,16 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
   const depositAvailable = releasableDeposit(depositPool, reservedForOthers);
   const unbilledUsage = Math.round(unbilled.filter((u) => !u.held).reduce((n, u) => n + u.amount, 0) * 100) / 100;
 
+  const process = await loadExitProcess(admin, exit, charges);
+  // Once invoiced, the claims are an unpaid invoice like any other, so they
+  // aren't counted twice. Before that, show what they'll cost with GST.
+  const claimsWithGst = process.damageInvoiceRaised
+    ? 0
+    : Math.round(process.claimsTotal * (1 + EXIT_DAMAGE_GST_PERCENT / 100) * 100) / 100;
+
   const settlement = computeSettlement({
     depositAvailable,
-    charges: charges.reduce((n, c) => n + c.amount, 0),
+    charges: claimsWithGst,
     unpaidInvoices: unpaidInvoices.reduce((n, i) => n + i.balance_due, 0),
     unbilledUsage,
   });
@@ -221,7 +271,43 @@ export async function loadExitView(admin: SupabaseClient, contractId: string): P
   return {
     exit, charges, unpaidInvoices, depositAvailable, depositPool, reservedForOthers, reservedContracts,
     depositCollected: Number(bal?.deposit_collected ?? 0),
-    unbilledUsage, settlement,
+    unbilledUsage, settlement, process,
+  };
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Each step's sign-off, plus the names of who gave it (looked up apart, so a missing column can't break the exit). */
+async function loadExitProcess(admin: SupabaseClient, exit: ExitRow, charges: ExitChargeRow[]): Promise<ExitProcess> {
+  const claimsApproved = !!exit.claims_approved_at;
+  const claimsTotal = round2(charges.reduce((n, c) => n + (claimsApproved ? Number(c.approved_amount ?? c.amount) : c.amount), 0));
+  const userIds = [exit.sales_cleared_by, exit.claims_submitted_by, exit.claims_returned_by, exit.claims_approved_by, exit.customer_informed_by]
+    .filter((v): v is string => !!v);
+  const [usersRes, invoiceRes] = await Promise.all([
+    userIds.length > 0 ? admin.from("users").select("id, full_name").in("id", userIds) : Promise.resolve({ data: [] }),
+    exit.damage_invoice_id
+      ? admin.from("proforma_invoices").select("invoice_number").eq("id", exit.damage_invoice_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const nameOf = new Map(((usersRes.data ?? []) as Array<{ id: string; full_name: string | null }>).map((u) => [u.id, u.full_name]));
+  const name = (id: string | null | undefined) => (id ? nameOf.get(id) ?? null : null);
+  return {
+    salesCleared: !!exit.sales_cleared_at,
+    claimsSubmitted: !!exit.claims_submitted_at,
+    claimsReturned: !!exit.claims_returned_at && !exit.claims_submitted_at,
+    claimsApproved,
+    claimsTotal,
+    approvedClaimsTotal: claimsApproved ? claimsTotal : 0,
+    customerInformed: !!exit.customer_informed_on,
+    damageInvoiceRaised: !!exit.damage_invoice_id,
+    damageInvoiceNumber: ((invoiceRes.data as { invoice_number?: string } | null)?.invoice_number) ?? null,
+    names: {
+      sales: name(exit.sales_cleared_by),
+      submitted: name(exit.claims_submitted_by),
+      returned: name(exit.claims_returned_by),
+      approved: name(exit.claims_approved_by),
+      informed: name(exit.customer_informed_by),
+    },
   };
 }
 
@@ -387,4 +473,22 @@ export async function completeExitOnTerminate(
     contractId: p.contractId,
   });
   return true;
+}
+
+/** Why this exit's refund can't be sent yet, from its loaded view. */
+export function refundBlockersFor(view: ExitView, hasLiveSettlement: boolean): string[] {
+  const p = view.process;
+  return refundBlockers({
+    exitStatus: view.exit.status,
+    salesCleared: p.salesCleared,
+    claimsSubmitted: p.claimsSubmitted,
+    claimsReturned: p.claimsReturned,
+    claimsApproved: p.claimsApproved,
+    approvedClaimsTotal: p.approvedClaimsTotal,
+    customerInformed: p.customerInformed,
+    damageInvoiceRaised: p.damageInvoiceRaised,
+    unpaidInvoices: view.settlement.unpaidInvoices,
+    unbilledUsage: view.settlement.unbilledUsage,
+    hasLiveSettlement,
+  });
 }
