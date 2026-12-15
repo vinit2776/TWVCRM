@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { exitGuide, refundBlockers, type ExitGuideFacts } from "@/lib/exit-guide";
+import { daysWaiting, exitGuide, refundBlockers, stepOpenedAt, stepOwnerRoles, type ExitGuideFacts } from "@/lib/exit-guide";
 import { splitRelease } from "@/lib/exit-settlement";
 import { buildDepositBreakdown } from "@/lib/deposit-breakdown";
 
@@ -100,5 +100,22 @@ describe("deposit breakdown", () => {
       ["Refunded or retained at exit", -1000],
       ["Already applied to other dues", -5000],
     ]);
+  });
+});
+
+describe("who an open step waits on", () => {
+  it("names the main owner first, so each role's count is its own work", () => {
+    expect(stepOwnerRoles("inspect", null)[0]).toBe("floor_manager");
+    expect(stepOwnerRoles("verify", null)[0]).toBe("manager");
+    expect(stepOwnerRoles("accounts", null)[0]).toBe("accounts");
+    expect(stepOwnerRoles("refund", null)[0]).toBe("sales_rep");
+    expect(stepOwnerRoles("refund", "pending_approval")).toEqual(["admin"]);
+    expect(stepOwnerRoles("refund", "approved")[0]).toBe("accounts");
+  });
+  it("counts days from when the step became someone's turn", () => {
+    const t = { started_at: "2027-01-01T00:00:00Z", completed_at: "2027-01-15T00:00:00Z", claims_returned_at: "2027-01-18T00:00:00Z", claims_submitted_at: null, claims_approved_at: null };
+    expect(stepOpenedAt("sales", t)).toBe("2027-01-01T00:00:00Z");
+    expect(stepOpenedAt("inspect", t)).toBe("2027-01-18T00:00:00Z");
+    expect(daysWaiting("2027-01-18T00:00:00Z", new Date("2027-01-25T12:00:00Z"))).toBe(7);
   });
 });

@@ -17,6 +17,7 @@ import { useExit } from "@/components/contracts/exit/use-exit";
 import { ChargeDialog } from "@/components/contracts/exit/charge-dialog";
 import { SettlementCard } from "@/components/contracts/exit/settlement-card";
 import { ExitGuide } from "@/components/contracts/exit/exit-guide";
+import { EXITS_CHANGED_EVENT } from "@/hooks/use-sidebar-badges";
 import { AccountsCard, ClaimsVerifyCard, SalesClearanceCard } from "@/components/contracts/exit/step-cards";
 import {
   EXIT_CHARGE_ROLES, EXIT_CHARGE_TYPE_LABELS, EXIT_COMPLETE_ROLES, EXIT_START_ROLES, canCompleteOn, daysBetween, type ExitChargeType,
@@ -65,7 +66,7 @@ export default function ExitPage({ params }: { params: Promise<{ id: string }> }
     setBusy(true);
     const res = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     setBusy(false);
-    if (res.ok) { if (okMsg) toast.success(okMsg); refresh(); return true; }
+    if (res.ok) { if (okMsg) toast.success(okMsg); refresh(); window.dispatchEvent(new Event(EXITS_CHANGED_EVENT)); return true; }
     const err = await res.json().catch(() => null);
     toast.error(err?.error || "That didn't work");
     return false;

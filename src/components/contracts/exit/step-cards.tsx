@@ -18,6 +18,7 @@ import {
 } from "@/lib/contract-exit";
 import { EXIT_DAMAGE_GST_PERCENT } from "@/lib/exit-guide";
 import type { ExitView } from "@/lib/contract-exit-server";
+import { EXITS_CHANGED_EVENT } from "@/hooks/use-sidebar-badges";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 interface CardProps {
@@ -40,7 +41,7 @@ function useStep(contractId: string, onChanged: () => void) {
     setBusy(true);
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     setBusy(false);
-    if (res.ok) { toast.success(okMsg); onChanged(); return true; }
+    if (res.ok) { toast.success(okMsg); onChanged(); window.dispatchEvent(new Event(EXITS_CHANGED_EVENT)); return true; }
     const err = await res.json().catch(() => null);
     toast.error(err?.error || "That didn't work");
     return false;

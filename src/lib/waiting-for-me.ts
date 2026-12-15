@@ -403,6 +403,31 @@ export async function loadWaitingForMe(
       ),
     );
 
+  // 14b. Exit claims to verify — a manager or admin who didn't submit them.
+  // Before migration 00825 the columns don't exist (42703); that's nothing waiting, not a failure.
+  jobs.push(
+    kind(
+      "exit_claims",
+      async () => {
+        const res = await admin
+          .from("contract_exits")
+          .select("id, contract_id, claims_submitted_at, claims_submitted_by, contracts(contract_number)")
+          .eq("status", "completed")
+          .not("claims_submitted_at", "is", null)
+          .is("claims_approved_at", null)
+          .order("claims_submitted_at", { ascending: true })
+          .limit(100);
+        return (res.error as { code?: string } | null)?.code === "42703" ? { data: [], error: null } : res;
+      },
+      (rows) =>
+        rows
+          .filter((r) => r.claims_submitted_by !== user.id)
+          .map((r) =>
+            mk("exit_claims", "Exit claims", r.id, `Verify exit claims · ${str(one(r.contracts)?.contract_number as string, "contract")}`, "Check each damage claim and its amount", `/contracts/${r.contract_id}/exit#exit-verify`, r.claims_submitted_at),
+          ),
+    ),
+  );
+
   // 15. Deposit adjustments — never your own request.
   jobs.push(
     kind(

@@ -198,3 +198,49 @@ export function daysWaiting(since: string | null | undefined, now: Date = new Da
   if (!since) return null;
   return Math.max(0, Math.floor((now.getTime() - new Date(since).getTime()) / 86_400_000));
 }
+
+/** The roles whose turn a current step is. The refund step depends on where the settlement is. */
+export function stepOwnerRoles(key: ExitStepKey, settlementStatus: string | null): string[] {
+  switch (key) {
+    case "complete": return ["sales_rep", "manager", "admin"];
+    case "sales": return ["sales_rep", "manager", "admin"];
+    case "inspect": return ["floor_manager", "manager", "admin"];
+    case "verify": return ["manager", "admin"];
+    case "accounts": return ["accounts", "admin"];
+    case "refund":
+      return settlementStatus === "pending_approval" ? ["admin"]
+        : settlementStatus === "approved" ? ["accounts", "admin"]
+          : ["sales_rep", "manager", "admin"];
+  }
+}
+
+/** Who a current step is waiting on, in words. */
+export function stepWaitingOn(key: ExitStepKey, settlementStatus: string | null): string {
+  if (key !== "refund") return EXIT_STEP_WHO[key];
+  return settlementStatus === "pending_approval" ? "Admin (not the sender)"
+    : settlementStatus === "approved" ? "Accounts, to pay"
+      : "Sales, to send";
+}
+
+export interface ExitStepTimes {
+  started_at: string;
+  completed_at: string | null;
+  claims_returned_at?: string | null;
+  claims_submitted_at?: string | null;
+  claims_approved_at?: string | null;
+  settlement_changed_at?: string | null;
+}
+
+/** When a step became someone's turn, for "waiting N days". */
+export function stepOpenedAt(key: ExitStepKey, t: ExitStepTimes): string {
+  const latest = (...v: Array<string | null | undefined>) =>
+    v.filter((x): x is string => !!x).sort().at(-1) ?? t.started_at;
+  switch (key) {
+    case "complete":
+    case "sales": return t.started_at;
+    case "inspect": return latest(t.completed_at, t.claims_returned_at);
+    case "verify": return latest(t.claims_submitted_at);
+    case "accounts": return latest(t.claims_approved_at);
+    case "refund": return latest(t.claims_approved_at, t.settlement_changed_at);
+  }
+}
