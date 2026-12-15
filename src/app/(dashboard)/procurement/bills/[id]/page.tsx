@@ -771,7 +771,8 @@ export default function VendorBillDetailPage() {
       </div>
 
       {/* What's left on this bill. Once paid, wait for the chain so "confirmation sent" is known. */}
-      {(chain || bill.payment_status !== "paid") && <NextStepBar next={nextStep} />}
+      {/* Withdrawn bills already have their own grey box below. */}
+      {(chain || bill.payment_status !== "paid") && bill.approval_status !== "withdrawn" && <NextStepBar next={nextStep} />}
 
       <ChainLockBanner chain={cycle} ref={{ billId: id }} isAdmin={currentUserRole === "admin"} onChanged={() => { fetchAll(); reloadChain(); }} />
 
@@ -858,7 +859,7 @@ export default function VendorBillDetailPage() {
         <div className="rounded-md border border-yellow-200 bg-yellow-50 px-4 py-3 flex items-center gap-3">
           <Clock className="h-5 w-5 text-yellow-600 flex-shrink-0" />
           <p className="text-sm text-yellow-800">
-            This invoice is awaiting approval from a manager or admin before payment can be recorded.
+            This invoice is awaiting approval from an admin before payment can be recorded.
           </p>
         </div>
       )}
