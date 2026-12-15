@@ -114,7 +114,9 @@ export function exitGuide(f: ExitGuideFacts): ExitStep[] {
   const refundHelp = !sent
     ? f.settlement?.status === "returned"
       ? "The admin returned it. Change what they asked for and send it again."
-      : `${formatCurrency(f.releasable)} qualifies for refund. Sales enters the bank details and sends it for approval.`
+      : f.releasable > 0
+        ? `${formatCurrency(f.releasable)} qualifies for refund. Sales enters the bank details and sends it for approval.`
+        : "Nothing is left to refund: the deposit went on dues, or is held for the customer's other contracts. Sales still sends it for approval to close the exit."
     : !approved
       ? "Waiting for an admin other than the sender to approve. No money moves until then."
       : [...pending, ...advice].join(" ") || "Nothing else to do.";
