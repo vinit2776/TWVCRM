@@ -89,6 +89,14 @@ describe("contractNextStep", () => {
     expect(n.stepsLeft).toBe(1);
   });
 
+  it("accepted without a signed copy: Signed stays unticked, and it asks for the copy", () => {
+    const n = contractNextStep({ ...base, status: "accepted", displayStatus: "accepted", signed: false, acceptedAt: "2026-12-14T10:00:00Z" }, NOW);
+    expect(n.steps[1].status).toBe("pending");
+    expect(n.steps[3].status).toBe("current");
+    expect(n.youCan).toMatch(/Upload the signed copy/);
+    expect(n.stepsLeft).toBe(2);
+  });
+
   it("accepted, nothing blocks: Sales activates", () => {
     const n = contractNextStep({ ...base, status: "accepted", displayStatus: "accepted", signed: true, acceptedAt: "2026-12-14T10:00:00Z" }, NOW);
     expect(n.actor).toBe("sales");

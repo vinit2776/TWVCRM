@@ -863,6 +863,32 @@ export default function ProposalDetailPage({
     );
   }
 
+  const proposalNext = proposalNextStep({
+    status: proposal.status,
+    customer: proposal.lead?.company || [proposal.lead?.first_name, proposal.lead?.last_name].filter(Boolean).join(" ") || "The customer",
+    createdAt: proposal.created_at,
+    sentAt: proposal.sent_at ?? null,
+    viewedAt: proposal.viewed_at ?? null,
+    acceptedAt: proposal.accepted_at ?? null,
+    rejectionReason: proposal.rejection_reason ?? null,
+    supersededBy: proposal.superseded_by ?? null,
+    depositStatus: proposal.deposit_payment_status ?? null,
+    depositToCollect:
+      Number(proposal.security_deposit_amount || 0)
+      - Number(proposal.deposit_credit_amount || 0)
+      + Number(proposal.deposit_exception_amount || 0),
+    depositRequestedAt: proposal.deposit_email_sent_at ?? (depositPartsActive ? proposal.sent_at ?? null : null),
+    depositPaidAt: proposal.deposit_payment_received_at ?? null,
+    firstInvoiceStatus: proposal.payment_status ?? null,
+    firstInvoiceSentAt: proposal.pi_sent_at ?? null,
+    firstInvoicePaidAt: proposal.payment_received_at ?? null,
+    firstInvoiceReceived: proposal.first_payment?.received ?? null,
+    firstInvoiceBalance: proposal.first_payment?.balance ?? null,
+    contract: proposal.linked_contract
+      ? { id: proposal.linked_contract.id, number: proposal.linked_contract.contract_number, createdAt: proposal.linked_contract.created_at }
+      : null,
+  });
+
   return (
     <div className="space-y-6">
       <PageBreadcrumb
@@ -1093,17 +1119,28 @@ export default function ProposalDetailPage({
             <Download className="mr-2 h-4 w-4" />
             Download PDF
           </Button>
-          {/* Create Contract — visible only when deposit is paid (or no deposit required) */}
+          {/* A contract already made from this proposal: lead with it, so nobody makes a second by mistake. */}
+          {proposal.linked_contract && (
+            <Button size="sm" variant="outline" className="border-primary text-primary hover:bg-primary/5" asChild>
+              <Link href={`/contracts/${proposal.linked_contract.id}`}>
+                <ScrollText className="mr-2 h-4 w-4" />
+                Open {proposal.linked_contract.contract_number}
+              </Link>
+            </Button>
+          )}
+          {/* Create Contract — visible only when deposit is paid (or no deposit required).
+              A proposal can carry more than one contract, so it stays, worded as a second one. */}
           {canManageContracts(currentUser?.role) && proposal.status === "accepted" &&
             (proposal.deposit_payment_status === "paid" || Number(proposal.security_deposit_months || 0) === 0) && (
             <Button
               size="sm"
-              variant="outline"
-              className="border-primary text-primary hover:bg-primary/5"
+              variant={proposal.linked_contract ? "ghost" : "outline"}
+              className={proposal.linked_contract ? "text-muted-foreground" : "border-primary text-primary hover:bg-primary/5"}
               onClick={() => setCreateContractOpen(true)}
+              title={proposal.linked_contract ? `${proposal.linked_contract.contract_number} was already made from this proposal. Use this only for a separate, second contract.` : undefined}
             >
               <ScrollText className="mr-2 h-4 w-4" />
-              Create Contract
+              {proposal.linked_contract ? "Create another contract" : "Create Contract"}
             </Button>
           )}
         </div>
@@ -1112,36 +1149,12 @@ export default function ProposalDetailPage({
       {/* A superseded proposal already says so in its own card below. */}
       {proposal.status !== "superseded" && (
         <NextStepBar
-          next={proposalNextStep({
-            status: proposal.status,
-            customer: proposal.lead?.company || [proposal.lead?.first_name, proposal.lead?.last_name].filter(Boolean).join(" ") || "The customer",
-            createdAt: proposal.created_at,
-            sentAt: proposal.sent_at ?? null,
-            viewedAt: proposal.viewed_at ?? null,
-            acceptedAt: proposal.accepted_at ?? null,
-            rejectionReason: proposal.rejection_reason ?? null,
-            supersededBy: proposal.superseded_by ?? null,
-            depositStatus: proposal.deposit_payment_status ?? null,
-            depositToCollect:
-              Number(proposal.security_deposit_amount || 0)
-              - Number(proposal.deposit_credit_amount || 0)
-              + Number(proposal.deposit_exception_amount || 0),
-            depositRequestedAt: proposal.deposit_email_sent_at ?? (depositPartsActive ? proposal.sent_at ?? null : null),
-            depositPaidAt: proposal.deposit_payment_received_at ?? null,
-            firstInvoiceStatus: proposal.payment_status ?? null,
-            firstInvoiceSentAt: proposal.pi_sent_at ?? null,
-            firstInvoicePaidAt: proposal.payment_received_at ?? null,
-            firstInvoiceReceived: proposal.first_payment?.received ?? null,
-            firstInvoiceBalance: proposal.first_payment?.balance ?? null,
-            contract: proposal.linked_contract
-              ? { id: proposal.linked_contract.id, number: proposal.linked_contract.contract_number, createdAt: proposal.linked_contract.created_at }
-              : null,
-          })}
+          next={proposalNext}
         />
       )}
 
       {proposal.lead_id && (
-        <JourneyPanel leadId={proposal.lead_id} proposalId={proposal.id} />
+        <JourneyPanel leadId={proposal.lead_id} proposalId={proposal.id} closed={proposal.status === "superseded" || !!proposalNext.stopped} />
       )}
 
       {/* Version notices. A sent proposal's terms are locked; changes go through a revision. */}

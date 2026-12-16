@@ -1241,6 +1241,35 @@ export default function ContractDetailPage({
     activationBlockers.push({ actor: "customer", text: `the KYC documents are in (${kycStatus.approved + kycStatus.deferred} of ${kycStatus.total})` });
   }
 
+  const contractNext = contractNextStep({
+    id: contract.id,
+    status: contract.status,
+    displayStatus: contractDisplayStatus(contract),
+    customer: contract.lead?.company || [contract.lead?.first_name, contract.lead?.last_name].filter(Boolean).join(" ") || "The customer",
+    createdAt: contract.created_at,
+    sentAt: contract.sent_at ?? null,
+    acceptedAt: contract.accepted_at ?? null,
+    activatedAt: contract.activated_at ?? null,
+    startDate: contract.start_date ?? null,
+    endDate: contract.end_date ?? null,
+    terminatedAt: contract.terminated_at ?? null,
+    terminationReason: contract.termination_reason ?? null,
+    rejectedAt: contract.rejected_at ?? null,
+    signed: contract.leegality_status === "COMPLETED" || !!contract.signed_document || !!contract.signed_at,
+    signedAt: contract.signed_at ?? null,
+    leegalityStatus: contract.leegality_status ?? null,
+    leegalityStarted: !!contract.leegality_document_id,
+    sendBlockedReason: clauseGate.blocked ? clauseGate.reason ?? "a special clause is waiting for approval." : null,
+    activationBlockers,
+    proposal: contract.proposal_id ? { id: contract.proposal_id, number: contract.proposal?.proposal_number ?? null } : null,
+    renewalDeclined: !!contract.renewal_declined,
+    renewalDeclinedAt: contract.renewal_declined_at ?? null,
+    renewalChild: contract.renewal_child
+      ? { id: contract.renewal_child.id, number: contract.renewal_child.contract_number, status: contract.renewal_child.status, createdAt: contract.renewal_child.created_at }
+      : null,
+    exitOpen: !!exitView,
+  });
+
   return (
     <div className="space-y-6">
       {/* Deposit still pending: shown to everyone who opens the contract until the last part is paid */}
@@ -1657,34 +1686,7 @@ export default function ContractDetailPage({
 
 
       <NextStepBar
-        next={contractNextStep({
-          id: contract.id,
-          status: contract.status,
-          displayStatus: contractDisplayStatus(contract),
-          customer: contract.lead?.company || [contract.lead?.first_name, contract.lead?.last_name].filter(Boolean).join(" ") || "The customer",
-          createdAt: contract.created_at,
-          sentAt: contract.sent_at ?? null,
-          acceptedAt: contract.accepted_at ?? null,
-          activatedAt: contract.activated_at ?? null,
-          startDate: contract.start_date ?? null,
-          endDate: contract.end_date ?? null,
-          terminatedAt: contract.terminated_at ?? null,
-          terminationReason: contract.termination_reason ?? null,
-          rejectedAt: contract.rejected_at ?? null,
-          signed: contract.leegality_status === "COMPLETED" || !!contract.signed_document || !!contract.signed_at,
-          signedAt: contract.signed_at ?? null,
-          leegalityStatus: contract.leegality_status ?? null,
-          leegalityStarted: !!contract.leegality_document_id,
-          sendBlockedReason: clauseGate.blocked ? clauseGate.reason ?? "a special clause is waiting for approval." : null,
-          activationBlockers,
-          proposal: contract.proposal_id ? { id: contract.proposal_id, number: contract.proposal?.proposal_number ?? null } : null,
-          renewalDeclined: !!contract.renewal_declined,
-          renewalDeclinedAt: contract.renewal_declined_at ?? null,
-          renewalChild: contract.renewal_child
-            ? { id: contract.renewal_child.id, number: contract.renewal_child.contract_number, status: contract.renewal_child.status, createdAt: contract.renewal_child.created_at }
-            : null,
-          exitOpen: !!exitView,
-        })}
+        next={contractNext}
       />
 
       {/* Contract Chain Strip — shows history when contract is part of a renewal chain */}
@@ -1693,7 +1695,7 @@ export default function ContractDetailPage({
       )}
 
       {contract.lead_id && (
-        <JourneyPanel leadId={contract.lead_id} contractId={contract.id} />
+        <JourneyPanel leadId={contract.lead_id} contractId={contract.id} closed={!!contractNext.stopped} />
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
