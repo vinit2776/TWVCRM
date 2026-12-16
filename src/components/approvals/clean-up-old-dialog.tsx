@@ -49,7 +49,9 @@ export function CleanUpOldDialog({
   const [doneCount, setDoneCount] = useState(0);
 
   const chosen = closable.filter((i) => !unticked.has(i.id));
-  const total = chosen.reduce((s, i) => s + (i.amount ?? 0), 0);
+  // Whole rupees: a headline total, and paise from AMC splits read as noise here.
+  const total = Math.round(chosen.reduce((s, i) => s + (i.amount ?? 0), 0));
+  const noReasonKinds = [...new Set(chosen.filter((i) => i.decision!.reject!.reasonKeys.length === 0).map((i) => i.label))];
   const reasonOk = reason.trim().length >= CLEAN_UP_MIN_REASON;
 
   function reset() {
@@ -199,6 +201,9 @@ export function CleanUpOldDialog({
               </p>
               <p className="mt-0.5 text-[13px]">{kindSummary(chosen)}.</p>
               <p className="mt-1.5 text-[13px]">Reason: &ldquo;{reason.trim()}&rdquo;</p>
+              {noReasonKinds.length > 0 && (
+                <p className="mt-1 text-xs">The reason isn&apos;t saved on {noReasonKinds.join(", ")}: their reject takes no reason.</p>
+              )}
               <p className="mt-1.5 text-xs">Each requester sees this as a normal rejection. It can&apos;t be undone from here.</p>
             </div>
             {busy && (
