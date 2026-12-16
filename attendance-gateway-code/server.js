@@ -16,7 +16,7 @@ const {
   LAUNCH_DATE,
   pad, todayStr, parseTimeToMinutes, timeOfDayMinutes, isSunday, isSaturday, saturdayOccurrenceInMonth,
   effectivePunches, autoCheckoutDue, dayEndTimestamp, mostCommonShift, DEFAULT_SHIFT, SATURDAY_HALF_SHIFT, BRANCH_SHIFT_RULES_FROM, CORRECTION_MONTHLY_LIMIT, FULL_DAY_CORRECTION_MONTHLY_LIMIT, correctionOverLimit,
-  countLeaveDaysInRange,
+  countLeaveDaysInRange, leaveUsage,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
 const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
@@ -2782,7 +2782,7 @@ const STATUS_STYLE = {
 // "Pending (14:00)") and is used verbatim — only the bare status word (the fallback when
 // label is omitted) gets translated, since that's the one guaranteed to be one of the
 // fixed STATUS_STYLE keys rather than freeform text.
-// Shared by the Dashboard's and Leave page's balance-card rows — leave_type/caption
+// The Dashboard's balance-card row — leave_type/caption
 // come back from getLeaveBalanceDisplay() as canonical English, translated only here
 // at render time so the DB/logic side never has to know about language.
 function leaveBalanceCardsHtml(balances, lang) {
@@ -2795,6 +2795,33 @@ function leaveBalanceCardsHtml(balances, lang) {
       <div style="font-size:1.6em;font-weight:700;">${b.balance}</div>
       <div style="color:#7C8896;font-size:0.85em;">${escapeHtml(label)}</div>
       ${caption ? `<div style="color:#9AA5B1;font-size:0.7em;margin-top:2px;">${escapeHtml(caption)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+// The Leave page's fuller cards: what is left, plus what has been used, what is waiting
+// for a manager and the year so far. The Dashboard keeps the small cards above.
+async function leaveUsageCardsHtml(balances, requests, lang) {
+  const today = todayStr();
+  const year = today.slice(0, 4);
+  const pending = requests.filter(r => r.status === 'pending');
+  const from = pending.reduce((min, r) => (r.start_date < min ? r.start_date : min), `${year}-01-01`);
+  const to = pending.reduce((max, r) => (r.end_date > max ? r.end_date : max), `${year}-12-31`);
+  const holidays = await db.prepare('SELECT date FROM holidays WHERE date BETWEEN ? AND ?').all(from, to);
+  const holidayDates = new Set(holidays.map(h => h.date));
+  const days = n => t(lang, n === 1 ? 'leave.day_one' : 'leave.day_many', { n });
+  const row = (key, n, color) => `
+        <div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;${color ? `color:${color};` : ''}">
+          <dt style="${color ? '' : 'color:#5F6B78;'}">${escapeHtml(t(lang, key))}</dt><dd style="margin:0;font-weight:600;white-space:nowrap;">${escapeHtml(days(n))}</dd>
+        </div>`;
+  return balances.map(b => {
+    const usage = leaveUsage(requests, b.leave_type, today, holidayDates);
+    const monthly = MONTHLY_PAID_LEAVE_TYPES.includes(b.leave_type);
+    return `
+    <div style="background:#F5F6F8;border-radius:10px;padding:14px 16px;">
+      <div style="font-weight:700;font-size:0.92em;">${escapeHtml(t(lang, `leave_type.${b.leave_type}`))}</div>
+      <div style="line-height:1.3;"><span style="font-size:1.7em;font-weight:700;">${b.balance}</span> <span style="font-size:0.85em;color:#5F6B78;">${escapeHtml(t(lang, monthly ? 'leave.card_paid_left' : 'leave.card_left'))}</span></div>
+      <dl style="margin:8px 0 0;font-size:0.86em;">${row('leave.card_used_month', usage.usedThisMonth)}${b.unpaidDays > 0 ? row('leave.card_unpaid', b.unpaidDays, '#C62828') : ''}${row('leave.card_awaiting', usage.pendingDays)}${row('leave.card_taken_year', usage.takenThisYear)}
+      </dl>
     </div>`;
   }).join('');
 }
@@ -3622,6 +3649,39 @@ async function renderDashboard(employee, dayStatus, punches, user, overtimeMinut
   return pageShell(t(lang, 'dashboard.title'), employee.id, 'dashboard', body, user, { forceOnboardingTour });
 }
 
+// The "Hours worked" box above a tapped day's punches. The figure is computeDayStatus's own
+// hoursWorked, so it always agrees with the reports; a day without a plain total says why.
+function dayHoursHtml(employee, status, dayPunches, lang) {
+  const duration = minutes => {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    if (!h) return t(lang, 'calendar.duration_m', { m });
+    return m ? t(lang, 'calendar.duration_hm', { h, m }) : t(lang, 'calendar.duration_h', { h });
+  };
+  let worked = duration(Math.round((status.hoursWorked || 0) * 60));
+  let note = '';
+  if (status.deviation === 'absent') {
+    note = t(lang, 'calendar.hours_marked_absent');
+  } else if (status.status === 'Active') {
+    worked = '—';
+    note = t(lang, 'calendar.hours_active');
+  } else if (!status.checkOut) {
+    worked = '—';
+    note = t(lang, 'calendar.hours_punch_missing');
+  } else if (status.checkOutAuto) {
+    // Same cut-off computeDayStatus uses: shift end, or the auto punch-out if earlier.
+    const shiftEnd = getShiftForDate(employee, status.date, dayPunches).end;
+    const autoAt = status.checkOut.slice(11, 16);
+    note = t(lang, 'calendar.hours_auto', { time: autoAt < shiftEnd ? autoAt : shiftEnd });
+  }
+  const figure = (label, value) => `<div><div style="color:#5F6B78;font-size:0.86em;">${escapeHtml(label)}</div><div style="font-size:1.4em;font-weight:700;">${escapeHtml(value)}</div></div>`;
+  return `
+        <div class="cal-hours" style="display:flex;gap:10px 28px;flex-wrap:wrap;background:#F5F6F8;border-radius:10px;padding:12px 16px;margin-bottom:12px;">
+          ${figure(t(lang, 'calendar.hours_worked'), worked)}
+          ${status.breakMinutes > 0 ? figure(t(lang, 'calendar.hours_break'), duration(status.breakMinutes)) : ''}
+          ${note ? `<div style="flex-basis:100%;font-size:0.88em;color:#4C5A68;">${escapeHtml(note)}</div>` : ''}
+        </div>`;
+}
+
 async function renderCalendar(employee, year, month, user) {
   const lang = langOf(user);
   const monthStr = String(month).padStart(2, '0');
@@ -3664,7 +3724,8 @@ async function renderCalendar(employee, year, month, user) {
     const isToday = dateStr === todayStr();
     // Same punches computeDayStatus counts: first is the check-in, last the check-out
     // (only once they pair up).
-    const punches = effectivePunches(monthPunches.filter(p => p.timestamp.startsWith(dateStr)));
+    const dayPunches = monthPunches.filter(p => p.timestamp.startsWith(dateStr));
+    const punches = effectivePunches(dayPunches);
     const breaks = monthBreaks.filter(b => b.start_ts.startsWith(dateStr));
     const checkIn = punches[0];
     const styleKey = calendarStyleKey(status.status, checkIn);
@@ -3703,7 +3764,7 @@ async function renderCalendar(employee, year, month, user) {
     const dateLabel = new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
     details.push(`
       <div class="cal-detail" data-day="${dateStr}" hidden>
-        <div style="font-weight:700;margin-bottom:8px;">${escapeHtml(dateLabel)} · ${escapeHtml(t(lang, `status.${styleKey}`))}</div>
+        <div style="font-weight:700;margin-bottom:8px;">${escapeHtml(dateLabel)} · ${escapeHtml(t(lang, `status.${styleKey}`))}</div>${dayHoursHtml(employee, status, dayPunches, lang)}
         <table>
           <tr><th>${t(lang, 'calendar.col_event')}</th><th>${t(lang, 'calendar.col_time')}</th><th>${t(lang, 'calendar.col_source')}</th><th>${t(lang, 'calendar.col_details')}</th></tr>
           ${events.map(e => `<tr>${e.cells.map(c => `<td>${c && c.html ? c.html : escapeHtml(c || '—')}</td>`).join('')}</tr>`).join('')}
@@ -3764,7 +3825,7 @@ async function renderCalendar(employee, year, month, user) {
 async function renderLeave(employee, balances, requests, user, error, prefill = {}) {
   const isAdmin = isManagementRole(user);
   const lang = langOf(user);
-  const balanceCards = leaveBalanceCardsHtml(balances, lang);
+  const balanceCards = await leaveUsageCardsHtml(balances, requests, lang);
   const previous = prefill.previous || null;
   const selectedType = prefill.leave_type || (previous && previous.leave_type) || '';
 
@@ -3824,7 +3885,7 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
     <div class="card">
       <div style="font-weight:700;margin-bottom:12px;">${t(lang, 'leave.balance')}</div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;">${balanceCards}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;">${balanceCards}</div>
     </div>
     ${isAdmin ? `<div class="card" style="color:#7C8896;font-size:0.9em;">Employees apply for their own leave — admin can only review and approve/reject below.</div>` : `
     <div class="card" id="apply">
