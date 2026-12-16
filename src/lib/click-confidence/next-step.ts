@@ -17,6 +17,8 @@ export type Actor =
   | "admin"
   | "office_admin"
   | "procurement"
+  | "requester"
+  | "sales"
   | "nobody";
 
 export const ACTOR_LABELS: Record<Actor, string> = {
@@ -28,6 +30,8 @@ export const ACTOR_LABELS: Record<Actor, string> = {
   admin: "An admin",
   office_admin: "The office admin",
   procurement: "Procurement",
+  requester: "The requester",
+  sales: "Sales",
   nobody: "Nobody",
 };
 
@@ -40,6 +44,8 @@ export interface NextStep {
   finished: boolean;
   /** Stopped (rejected, withdrawn): a grey line with `waitingOn` as its text. */
   stopped?: boolean;
+  /** Nothing for us to do here (running contract, spend tracked elsewhere): a blue line with `waitingOn` as its text, and `action` as a link. */
+  info?: boolean;
   actor: Actor;
   /** "Now waiting on" line. */
   waitingOn: string;

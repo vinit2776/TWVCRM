@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type EnrollmentEventKind = "sent_to_door" | "fingerprint_started" | "fingerprint_enrolled" | "card_issued" | "re_sent";
+export type EnrollmentEventKind = "sent_to_door" | "fingerprint_started" | "fingerprint_enrolled" | "card_issued" | "re_sent" | "exit_fingerprint_enrolled";
 
 /**
  * Note what happened to a person on a door, for the History shown on their record.

@@ -7,6 +7,7 @@ import { pinState, type PinState } from "@/lib/pin-age";
 import { normalizePhoneFields, normalizeStoredPhone } from "@/lib/phone";
 import { phoneMatchClauses } from "@/lib/phone-search";
 import { createLeadSchema } from "@/lib/validations";
+import { findLeadByPhone, duplicatePhoneMessage } from "@/lib/lead-duplicate";
 import { logAudit } from "@/lib/audit";
 import { messaging } from "@/lib/whatsapp";
 
@@ -473,6 +474,19 @@ export async function POST(request: NextRequest) {
       { error: "Validation failed", details: result.error.issues },
       { status: 400 }
     );
+  }
+
+  // One number, one lead: hard block, no override.
+  try {
+    const match = await findLeadByPhone(supabase, [result.data.mobile, result.data.phone]);
+    if (match) {
+      return NextResponse.json(
+        { error: duplicatePhoneMessage(match), code: "duplicate_phone", match },
+        { status: 409 }
+      );
+    }
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
 
   // Get the user's internal ID

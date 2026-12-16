@@ -4,6 +4,10 @@ import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { cycleSpan, serviceDateProblem } from "@/lib/procurement/service-report-period";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
+import { unlockProgress, visitReportsInCycle, visitsRequiredPerCycle } from "@/lib/procurement/amc-visit-reports";
+
+// Who may unlock a cycle's invoice before all its visit reports are in.
+const UNLOCK_OVERRIDE_ROLES = ["admin", "manager"];
 
 const createSchema = z.object({
   po_id: z.string().uuid(),
@@ -12,6 +16,8 @@ const createSchema = z.object({
   service_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Service date is required"),
   report_file_url: z.string().url().nullish(),
   notes: z.string().nullish(),
+  // Only for a cycle whose visit reports are not all in: why the invoice may be unlocked anyway.
+  override_reason: z.string().trim().min(5, "Say why in a few words").max(500).nullish(),
 });
 
 export async function GET(request: NextRequest) {
@@ -53,7 +59,7 @@ export async function POST(request: NextRequest) {
   // Validate PO exists and is a service PO
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle, amc_terminated_at")
+    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle, amc_terminated_at, amc_visits_covered, cycle_count, opening_cycles")
     .eq("id", parsed.data.po_id)
     .single();
 
@@ -74,6 +80,37 @@ export async function POST(request: NextRequest) {
   if (dateProblem) return NextResponse.json({ error: dateProblem }, { status: 422 });
   // period_from / period_to are the billing cycle the report belongs to; without cycle dates they fall back to the visit day.
   const span = cycleSpan(po, parsed.data.cycle_number) ?? { from: parsed.data.service_date, to: parsed.data.service_date };
+
+  // A cycle with several visits unlocks when each has its report. Anyone else uploading here is
+  // sent to the visit form; an admin or manager may unlock early, with a reason on record.
+  let overrideReason: string | null = null;
+  const required = visitsRequiredPerCycle(po.amc_visits_covered, (po.cycle_count ?? 0) + (po.opening_cycles ?? 0));
+  if (required > 1) {
+    const [{ data: events }, { data: lines }] = await Promise.all([
+      supabase.from("amc_service_events").select("asset_id, event_type, event_date, report_file_url, voided_at").eq("po_id", parsed.data.po_id),
+      supabase.from("purchase_order_items").select("linked_asset_id").eq("po_id", parsed.data.po_id).not("linked_asset_id", "is", null),
+    ]);
+    const assetIds = Array.from(new Set((lines ?? []).map((l) => l.linked_asset_id as string)));
+    const progress = unlockProgress(required, visitReportsInCycle(events ?? [], span, assetIds));
+    if (!progress.met) {
+      if (!parsed.data.override_reason) {
+        return NextResponse.json(
+          {
+            code: "visit_reports_missing",
+            required: progress.required,
+            have: progress.have,
+            can_override: UNLOCK_OVERRIDE_ROLES.includes(dbUser.role),
+            error: `This cycle needs ${progress.required} visit reports and ${progress.have} ${progress.have === 1 ? "is" : "are"} in. Upload each visit's report to unlock the invoice.`,
+          },
+          { status: 422 }
+        );
+      }
+      if (!UNLOCK_OVERRIDE_ROLES.includes(dbUser.role)) {
+        return NextResponse.json({ error: "Only an admin or manager can unlock the invoice before every visit report is in" }, { status: 403 });
+      }
+      overrideReason = parsed.data.override_reason;
+    }
+  }
 
   // Check for duplicate cycle number
   const { count: dupCount } = await supabase
@@ -96,6 +133,8 @@ export async function POST(request: NextRequest) {
       period_to: span.to,
       report_file_url: parsed.data.report_file_url ?? null,
       notes: parsed.data.notes ?? null,
+      // Only sent when used, so the route keeps working before the column exists.
+      ...(overrideReason && { unlock_override_reason: overrideReason }),
       recorded_by: dbUser.id,
     })
     .select("id, cycle_number")
@@ -110,6 +149,7 @@ export async function POST(request: NextRequest) {
     performedBy: dbUser.id,
     changes: {
       service_report_added: { old: null, new: `Cycle ${report.cycle_number}` },
+      ...(overrideReason && { unlock_override_reason: { old: null, new: overrideReason } }),
     },
   });
 

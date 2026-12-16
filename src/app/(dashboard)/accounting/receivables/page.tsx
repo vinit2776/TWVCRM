@@ -599,7 +599,7 @@ export default function AccountsReceivablePage() {
     if (filter === "overdue")    r = r.filter((x) => x.days_overdue !== null && x.days_overdue >= 0);
     if (filter === "overdue_30") r = r.filter((x) => x.days_overdue !== null && x.days_overdue >= 30);
     if (filter === "reported")   r = r.filter((x) => reportsForOtherRow(x).length > 0);
-    // fetchOtherReceivables() already excludes paid/cancelled rows, and
+    // fetchOtherReceivables() already excludes draft/paid/cancelled rows, and
     // there's no partial-payment concept for these entity kinds yet — so
     // neither "Partially paid" nor "Paid" has anything to show here.
     if (filter === "partial" || filter === "paid") r = [];

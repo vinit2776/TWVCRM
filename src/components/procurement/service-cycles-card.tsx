@@ -183,12 +183,12 @@ export function ServiceCyclesCard({
         return { title: "This contract was terminated", body: "No further reports or invoices can be added.", action: null };
       case "log_report":
         return {
-          title: `Next step: record the service report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
-          body: "Upload the vendor's service report first. The invoice for this cycle unlocks after it.",
+          title: `Next step: upload the visit report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
+          body: "One upload records the visit and its report. The invoice for this cycle unlocks once every visit due in it has a report.",
           action: (
             <ButtonTip action="report">
               <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
-                <ClipboardList className="h-4 w-4 mr-1" /> Record service report
+                <ClipboardList className="h-4 w-4 mr-1" /> Upload visit report
               </Button>
             </ButtonTip>
           ),

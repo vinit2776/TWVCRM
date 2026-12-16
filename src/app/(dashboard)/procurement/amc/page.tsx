@@ -1,7 +1,7 @@
 "use client";
 
 import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useCurrentUser } from "@/providers/current-user-provider";
@@ -26,6 +26,8 @@ import { BreakdownRows } from "@/components/procurement/breakdown-list";
 import { AmcReportActions, BreakdownChips, ReportStateChip, type ReportRow } from "@/components/procurement/amc-report-actions";
 import { canRecordServiceReport, hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { VendorUploadsReview } from "@/components/procurement/vendor-uploads-review";
+import { TODO_LABEL, TODO_ORDER, todoGroup, type TodoGroup } from "@/lib/procurement/amc-todo";
 
 interface ServiceEvent {
   id: string;
@@ -191,6 +193,8 @@ export default function AmcRegisterPage() {
   const [budget, setBudget] = useState<AmcBudget | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<AmcStatus | "all">("all");
+  // Opens on what needs doing; "All contracts" is the full list with its status filters.
+  const [view, setView] = useState<"todo" | "all">("todo");
   const [search, setSearch] = useState("");
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState<string>(""); // "" = all companies
@@ -259,6 +263,17 @@ export default function AmcRegisterPage() {
     );
   });
 
+  // To do: one group per contract, most urgent first.
+  const groupOf = new Map<string, TodoGroup>();
+  for (const r of filtered) {
+    const g = todoGroup(r, user?.role);
+    if (g) groupOf.set(r.id, g);
+  }
+  const todoRows = TODO_ORDER.flatMap((g) => filtered.filter((r) => groupOf.get(r.id) === g));
+  const todoCount = (g: TodoGroup) => todoRows.filter((r) => groupOf.get(r.id) === g).length;
+  const shown = view === "todo" ? todoRows : filtered;
+  const firstOfGroup = new Set(TODO_ORDER.map((g) => todoRows.find((r) => groupOf.get(r.id) === g)?.id).filter(Boolean) as string[]);
+
   // Counts per status for the tab chips
   const counts: Record<string, number> = {};
   for (const r of rows) {
@@ -282,6 +297,22 @@ export default function AmcRegisterPage() {
             Refresh
           </Button>
         </div>
+      </div>
+
+      {/* Views */}
+      <div className="flex items-center gap-1 border-b">
+        {([["todo", `To do (${todoRows.length})`], ["all", "All contracts"]] as const).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setView(key)}
+            className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${view === key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          >
+            {label}
+          </button>
+        ))}
+        <Link href="/procurement/amc/help" className="ml-auto px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:underline">
+          How it works
+        </Link>
       </div>
 
       {/* ── AMC Annual Budget Banner ─────────────────────────────────────── */}
@@ -362,7 +393,7 @@ export default function AmcRegisterPage() {
       )}
 
       {/* Status filter chips */}
-      <div className="flex items-center gap-2 flex-wrap">
+      {view === "all" && <div className="flex items-center gap-2 flex-wrap">
         {(["all", "active", "expiring", "exhausted", "expired", "inactive", "terminated"] as const).map((s) => {
           const isAll = s === "all";
           const active = statusFilter === s;
@@ -383,7 +414,7 @@ export default function AmcRegisterPage() {
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {/* Search + company filter */}
       <div className="flex items-center gap-2 flex-wrap">
@@ -409,11 +440,22 @@ export default function AmcRegisterPage() {
         </Select>
       </div>
 
+      {/* Files vendors sent by QR, waiting for a check */}
+      {view === "todo" && canRecord && <VendorUploadsReview onChanged={fetchAmc} />}
+
       {/* List */}
       {loading && rows.length === 0 ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
+      ) : view === "todo" && shown.length === 0 && filtered.length > 0 ? (
+        <Card>
+          <CardContent className="py-16 text-center text-muted-foreground">
+            <CheckCircle2 className="h-8 w-8 mx-auto mb-3 opacity-30" />
+            <p className="font-medium">Nothing needs doing</p>
+            <p className="text-sm mt-1">Every contract is up to date. Switch to All contracts to see them.</p>
+          </CardContent>
+        </Card>
       ) : filtered.length === 0 ? (
         <Card>
           <CardContent className="py-16 text-center text-muted-foreground">
@@ -435,15 +477,20 @@ export default function AmcRegisterPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {filtered.map((row) => {
+          {shown.map((row) => {
             const days = daysRemaining(row.amc_end_date);
             const itemName = row.purchase_order_items[0]?.item_name ?? "—";
             const missingContact = !row.amc_contact_name && !row.amc_helpline_number;
             const missingDates = !row.amc_start_date;
 
             return (
+              <Fragment key={row.id}>
+              {view === "todo" && firstOfGroup.has(row.id) && (
+                <h2 className="pt-2 text-sm font-semibold text-muted-foreground">
+                  {TODO_LABEL[groupOf.get(row.id)!]} ({todoCount(groupOf.get(row.id)!)})
+                </h2>
+              )}
               <div
-                key={row.id}
                 className={`border rounded-lg bg-card ${listOnly ? "" : "hover:bg-accent/30 cursor-pointer transition-colors"}`}
                 onClick={() => {
                   if (listOnly) return;
@@ -748,6 +795,7 @@ export default function AmcRegisterPage() {
                   </div>
                 )}
               </div>
+              </Fragment>
             );
           })}
         </div>

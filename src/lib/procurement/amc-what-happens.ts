@@ -25,13 +25,13 @@ export const AMC_ACTIONS: Record<ActionKey, ActionInfo> = {
   report: {
     key: "report",
     button: "Upload service report",
-    starts: "Records the vendor's report for one billing cycle.",
-    goesTo: "The contract's cycle list. That cycle's invoice can now be uploaded.",
-    changes: "The cycle is marked serviced.",
+    starts: "Records the visit and the vendor's report in one step.",
+    goesTo: "The contract's visit list and its cycle list.",
+    changes: "The contract's visit count goes up by one. When every visit due in the cycle has its report, that cycle's invoice can be uploaded. A cycle with one visit unlocks at once.",
     untouched: "No payment is made. Breakdowns are not affected.",
     message: "No message is sent. The next person finds it on the contract.",
-    undo: "Use Fix this report on the cycle to change the file, date or notes until its invoice is approved.",
-    receipt: "Service report saved. The cycle invoice can now be uploaded.",
+    undo: "Use Fix this report on the cycle to change the file, date or notes until its invoice is approved. An admin can void a visit logged by mistake.",
+    receipt: "Visit and report saved.",
   },
   visit: {
     key: "visit",

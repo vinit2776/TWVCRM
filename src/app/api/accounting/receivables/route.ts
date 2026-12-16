@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ADHOC_UNCHASEABLE_STATUSES } from "@/lib/receivable-fetch";
 import { createClient } from "@/lib/supabase/server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { loadPartReceivableState } from "@/lib/deposit-instalment-server";
@@ -461,7 +462,9 @@ export async function fetchOtherReceivables(
         aggregator:aggregators!cases_aggregator_id_fkey(name, billing_method, primary_email, primary_phone, gst_number)
       )
     `)
-    .not("status", "in", "(paid,cancelled)");
+    // Same rule as the reminder run: a draft was never sent, so the customer
+    // owes nothing on it yet and it is not a receivable.
+    .not("status", "in", `(${ADHOC_UNCHASEABLE_STATUSES.join(",")})`);
 
   // Sending an invoice mirrors it into billing_statements specifically so it
   // flows through the same AR ladder and Tally handoff every other invoice
@@ -469,8 +472,9 @@ export async function fetchOtherReceivables(
   // proforma_invoices row, is the tracked receivable from that point on. Skip
   // any invoice that already has one, or it shows up twice on this page: once
   // here and once in the Detail view via its statement, under two different
-  // ids with two different action sets. Only a still-draft invoice (never
-  // sent, no mirror yet) belongs in this card.
+  // ids with two different action sets. What is left here is an invoice
+  // marked sent (or overdue) that has no mirror yet, such as one sent before
+  // mirrors existed.
   const invoiceIds = (invoices || []).map((inv) => inv.id);
   const invoicesWithStatement = new Set<string>();
   if (invoiceIds.length > 0) {
@@ -504,7 +508,11 @@ export async function fetchOtherReceivables(
       followup_enabled: inv.followup_enabled !== false,
       reminder_count: inv.reminder_count || 0,
       last_reminder_sent_at: inv.last_reminder_sent_at,
-      href: `/invoices/${inv.id}`,
+      // There is no page for a single ad-hoc invoice. It is managed from the
+      // lead's Proposals tab, or the case page when raised on a case.
+      href: lead?.id
+        ? `/leads/${lead.id}?tab=proposals`
+        : caseRow?.id ? `/cases/${caseRow.id}` : null,
     }));
   }
 

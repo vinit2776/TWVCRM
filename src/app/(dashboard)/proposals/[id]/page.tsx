@@ -84,6 +84,8 @@ const CreateContractDialog = dynamic(
 import { toast } from "sonner";
 import type { Proposal, Lead } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { proposalNextStep } from "@/lib/click-confidence/proposal-next-step";
 import { canRecordPayments } from "@/lib/constants";
 import { composeProposalTerms, hasCommitmentTerms } from "@/lib/proposal-terms";
 import { RECORD_COMMITMENT_TERMS_ROLES } from "@/lib/contract-commitment";
@@ -1106,6 +1108,37 @@ export default function ProposalDetailPage({
           )}
         </div>
       </div>
+
+      {/* A superseded proposal already says so in its own card below. */}
+      {proposal.status !== "superseded" && (
+        <NextStepBar
+          next={proposalNextStep({
+            status: proposal.status,
+            customer: proposal.lead?.company || [proposal.lead?.first_name, proposal.lead?.last_name].filter(Boolean).join(" ") || "The customer",
+            createdAt: proposal.created_at,
+            sentAt: proposal.sent_at ?? null,
+            viewedAt: proposal.viewed_at ?? null,
+            acceptedAt: proposal.accepted_at ?? null,
+            rejectionReason: proposal.rejection_reason ?? null,
+            supersededBy: proposal.superseded_by ?? null,
+            depositStatus: proposal.deposit_payment_status ?? null,
+            depositToCollect:
+              Number(proposal.security_deposit_amount || 0)
+              - Number(proposal.deposit_credit_amount || 0)
+              + Number(proposal.deposit_exception_amount || 0),
+            depositRequestedAt: proposal.deposit_email_sent_at ?? (depositPartsActive ? proposal.sent_at ?? null : null),
+            depositPaidAt: proposal.deposit_payment_received_at ?? null,
+            firstInvoiceStatus: proposal.payment_status ?? null,
+            firstInvoiceSentAt: proposal.pi_sent_at ?? null,
+            firstInvoicePaidAt: proposal.payment_received_at ?? null,
+            firstInvoiceReceived: proposal.first_payment?.received ?? null,
+            firstInvoiceBalance: proposal.first_payment?.balance ?? null,
+            contract: proposal.linked_contract
+              ? { id: proposal.linked_contract.id, number: proposal.linked_contract.contract_number, createdAt: proposal.linked_contract.created_at }
+              : null,
+          })}
+        />
+      )}
 
       {proposal.lead_id && (
         <JourneyPanel leadId={proposal.lead_id} proposalId={proposal.id} />

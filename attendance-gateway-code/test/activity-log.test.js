@@ -237,3 +237,8 @@ test('a device PIN is never shown or exported, including from older entries', ()
   assert.equal(detailsShown(old), '');
   assert.ok(!activityCsvRow(old, { employeeName: () => 'Rahul Sharma' }).some(c => String(c).includes(PIN)));
 });
+
+test('a retention deletion reads as the system acting on the employee', () => {
+  assert.equal(say({ category: 'request', action: 'certificate_deleted', employee_id: 'EMP-005', actor_username: '', actor_role: 'system' }),
+    "System deleted Prema R's medical certificate after the retention period");
+});

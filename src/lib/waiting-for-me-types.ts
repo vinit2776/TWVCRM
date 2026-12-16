@@ -20,6 +20,11 @@ export interface DecisionRequest {
  */
 export interface WaitingDecision {
   approve: DecisionRequest;
+  /**
+   * Approving needs one more choice first. "payment_batch": vendor bills must
+   * be given a pay batch (immediate, 15th or 25th), sent as batch_type.
+   */
+  pick?: "payment_batch";
   reject?: {
     request: DecisionRequest;
     /** Button text, e.g. "Reject" or "Send back". */
@@ -50,6 +55,78 @@ export interface WaitingItem {
   decision?: WaitingDecision;
   /** A shorter deadline for kinds where someone is blocked waiting (default: one day). */
   late_after_ms?: number;
+  /** Why it was asked, in the requester's words. Null when they gave none. */
+  purpose?: string | null;
+  /** Who asked. */
+  requested_by?: string | null;
+  /** Money involved, in rupees, when there is one. */
+  amount?: number | null;
+  /** A date it must be decided or paid by (YYYY-MM-DD), when there is one. */
+  due_date?: string | null;
+  /** A customer, client or landlord is held up until this is decided. */
+  someone_waiting?: boolean;
+  /** Short labelled facts shown on the card, e.g. Vendor, Location, PO. */
+  facts?: { label: string; value: string }[];
+  /** What exactly is asked for, first few lines. */
+  lines?: { name: string; qty?: string; amount?: number | null }[];
+  /** How many lines there are in all (lines may be cut short). */
+  line_count?: number;
+  /** Something the approver should know before deciding, e.g. "Bill is 12% over the PO". */
+  warning?: string | null;
+  /**
+   * Set by kinds whose facts alone are enough to decide (rent for a month,
+   * a landlord's electricity bill). Otherwise a purpose or item lines are needed.
+   */
+  self_explaining?: boolean;
+}
+
+export type ApprovalPriority = "urgent" | "week" | "routine" | "old";
+
+export const PRIORITY_LABELS: Record<ApprovalPriority, string> = {
+  urgent: "Urgent",
+  week: "This week",
+  routine: "Routine",
+  old: "Over 60 days old",
+};
+
+export const PRIORITY_HINTS: Record<ApprovalPriority, string> = {
+  urgent: "someone outside is waiting, a due date has passed, or the amount is large",
+  week: "asked in the last 7 days",
+  routine: "asked 7 to 60 days ago",
+  old: "probably handled another way or no longer needed",
+};
+
+/** Amounts at or above this are always urgent. */
+export const LARGE_AMOUNT = 50_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Owner-agreed order: a customer or landlord who is waiting keeps an item
+ * urgent however old it is. Anything else past 60 days is folded away as old,
+ * because most of those were settled offline. Then a passed due date or a large
+ * amount makes it urgent, and the rest is split by age.
+ */
+export function priorityOf(
+  item: Pick<WaitingItem, "created_at" | "someone_waiting" | "amount" | "due_date">,
+  now = Date.now(),
+): ApprovalPriority {
+  const age = now - new Date(item.created_at).getTime();
+  if (item.someone_waiting) return "urgent";
+  if (age > 60 * DAY_MS) return "old";
+  if (item.due_date) {
+    const due = new Date(`${item.due_date}T23:59:59+05:30`).getTime();
+    if (Number.isFinite(due) && due < now) return "urgent";
+  }
+  if ((item.amount ?? 0) >= LARGE_AMOUNT) return "urgent";
+  if (age <= 7 * DAY_MS) return "week";
+  return "routine";
+}
+
+/** True when the item carries enough on screen to decide without opening it. */
+export function canDecideFromList(item: Pick<WaitingItem, "decision" | "purpose" | "lines" | "self_explaining">): boolean {
+  if (!item.decision) return false;
+  if (item.self_explaining) return true;
+  return Boolean(item.purpose?.trim()) || (item.lines?.length ?? 0) > 0;
 }
 
 export interface WaitingForMe {

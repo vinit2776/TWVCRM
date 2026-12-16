@@ -461,6 +461,10 @@ export interface Proposal {
   /** Live first-month proforma (statement id and amount); set by GET /api/proposals/[id] only. */
   pi_statement_id?: string | null;
   pi_statement_total?: number | null;
+  /** When the first-month proforma went out; set by GET /api/proposals/[id] only. */
+  pi_sent_at?: string | null;
+  /** The latest contract made from this proposal; set by GET /api/proposals/[id] only. */
+  linked_contract?: { id: string; contract_number: string | null; status: string; created_at: string } | null;
   /** First-month payment: what is due, what has arrived, what is left. */
   first_payment?: { expected: number; received: number; balance: number };
   deposit_payment_received_at?: string;
@@ -804,6 +808,8 @@ export interface Contract {
   // Renewal chain
   parent_contract_id?: string | null;
   parent_contract?: { id: string; contract_number: string } | null;
+  /** The renewal made from this contract (GET /api/contracts/[id], renewing or renewed only). */
+  renewal_child?: { id: string; contract_number: string; status: string; created_at: string } | null;
   is_renewal?: boolean;
   renewal_sequence?: number;
   // Escalation waiver
@@ -1575,6 +1581,11 @@ export interface Booking {
   // Number of attendees collected at booking time — used to determine how
   // many WiFi vouchers to issue (1 voucher supports 2 device logins).
   num_attendees?: number | null;
+  /** Aggregator bookings: set when someone other than the booked person turned up. */
+  checked_in_name?: string | null;
+  checked_in_phone?: string | null;
+  checked_in_email?: string | null;
+  checked_in_company?: string | null;
   loi_number?: string | null;
   purpose?: string | null;
   access_provided_by?: string | null;

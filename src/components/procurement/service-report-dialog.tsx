@@ -11,6 +11,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { FileAttachment, FileDropzone, uploadFile } from "@/components/procurement/file-picker";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import { cycleSpan, outsideCycleWarning } from "@/lib/procurement/service-report-period";
+import { cycleOfDate, unlockLine, unlockProgress, visitsRequiredPerCycle } from "@/lib/procurement/amc-visit-reports";
+import { useCurrentUser } from "@/providers/current-user-provider";
 import { formatDate } from "@/lib/utils";
 import { WhatHappens, showReceipt } from "@/components/procurement/what-happens";
 
@@ -26,7 +28,11 @@ interface Props {
     billing_cycle?: string | null;
     cycle_count?: number | null;
     opening_cycles?: number | null;
+    amc_visits_covered?: number | null;
   };
+  /** Assets this contract covers. A contract covering several needs the visit's asset named. */
+  assets?: Array<{ id: string; name: string; asset_code: string }>;
+  defaultAssetId?: string | null;
   reports: Array<{ id: string; cycle_number: number; service_date?: string | null; period_to?: string | null; report_file_url?: string | null; notes?: string | null }>;
   /** Set to fix a saved report instead of recording a new one. */
   editReportId?: string | null;
@@ -37,9 +43,18 @@ interface Props {
   onSaved: () => void | Promise<void>;
 }
 
-/** Files the vendor's report for one billing cycle, which unlocks that cycle's invoice. */
-export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, editReportId, invoicePending, onSaved }: Props) {
+/**
+ * One upload that records the visit and its report. The cycle's invoice unlocks once every
+ * visit due in the cycle has its report. Also fixes a saved cycle report, and lets an admin or
+ * manager unlock a cycle early with a reason.
+ */
+export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, editReportId, invoicePending, assets, defaultAssetId, onSaved }: Props) {
   const editing = reports.find((r) => r.id === editReportId) ?? null;
+  const { user } = useCurrentUser();
+  const canOverride = user?.role === "admin" || user?.role === "manager";
+  const [override, setOverride] = useState(false);
+  const [reason, setReason] = useState("");
+  const [assetId, setAssetId] = useState("");
   const [cycleNumber, setCycleNumber] = useState("");
   const [serviceDate, setServiceDate] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -56,13 +71,25 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, ed
     setServiceDate(editing?.service_date ?? "");
     setFile(null);
     setNotes(editing?.notes ?? "");
-  }, [open, nextCycle, editing]);
+    setOverride(false);
+    setReason("");
+    setAssetId(defaultAssetId ?? "");
+  }, [open, nextCycle, editing, defaultAssetId]);
+
+  const unit = po.billing_cycle ? CYCLE_UNIT_LABEL[po.billing_cycle as keyof typeof CYCLE_UNIT_LABEL] : "cycle";
+  const total = (po.cycle_count ?? 0) + opening;
+  const required = visitsRequiredPerCycle(po.amc_visits_covered, total);
+  const isMultiAsset = (assets?.length ?? 0) > 1;
+  // A new upload is a visit report unless an admin is unlocking a cycle early.
+  const visitMode = !editing && !override;
 
   const submit = async () => {
     const cycle = parseInt(cycleNumber);
-    if (!cycleNumber || isNaN(cycle) || cycle < 1) { toast.error("Cycle number is required"); return; }
+    if (!visitMode && (!cycleNumber || isNaN(cycle) || cycle < 1)) { toast.error("Cycle number is required"); return; }
     if (!serviceDate) { toast.error("Enter the date the service visit happened"); return; }
     if (!file && !editing) { toast.error("Please upload the service report file"); return; }
+    if (visitMode && isMultiAsset && !assetId) { toast.error("Select which asset this visit was for"); return; }
+    if (override && reason.trim().length < 5) { toast.error("Say why the invoice may be unlocked early"); return; }
 
     setSaving(true);
     try {
@@ -76,19 +103,33 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, ed
         }
       }
       if (!fileUrl) { toast.error("Please upload the service report file"); return; }
-      const res = await fetch(editing ? `/api/procurement/service-reports/${editing.id}` : "/api/procurement/service-reports", {
-        method: editing ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editing
-          ? { service_date: serviceDate, report_file_url: fileUrl, notes: notes.trim() || null }
-          : { po_id: po.id, cycle_number: cycle, service_date: serviceDate, report_file_url: fileUrl, notes: notes.trim() || null }),
-      });
+      const url = editing ? `/api/procurement/service-reports/${editing.id}`
+        : visitMode ? `/api/procurement/amc/${po.id}/visit-report`
+        : "/api/procurement/service-reports";
+      const body = editing
+        ? { service_date: serviceDate, report_file_url: fileUrl, notes: notes.trim() || null }
+        : visitMode
+          ? { event_date: serviceDate, report_file_url: fileUrl, asset_id: assetId || null, notes: notes.trim() || null }
+          : { po_id: po.id, cycle_number: cycle, service_date: serviceDate, report_file_url: fileUrl, notes: notes.trim() || null, override_reason: reason.trim() };
+      const res = await fetch(url, { method: editing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         toast.error(typeof json.error === "string" ? json.error : "Failed to record service report");
         return;
       }
-      showReceipt(editing ? `Service report for cycle ${cycle} updated.` : `Service report for cycle ${cycle} saved. The cycle invoice can now be uploaded.`, po.id);
+      if (editing) {
+        showReceipt(`Service report for cycle ${cycle} updated.`, po.id);
+      } else if (visitMode) {
+        const d = json.data as { cycle: number; required: number; have: number; unlocked: boolean };
+        showReceipt(
+          d.unlocked
+            ? `Visit and report saved. The invoice for ${unit} ${d.cycle} can now be uploaded.`
+            : `Visit and report saved. ${unlockLine(unlockProgress(d.required, d.have), unit)}`,
+          po.id
+        );
+      } else {
+        showReceipt(`Service report for cycle ${cycle} saved with your reason. The cycle invoice can now be uploaded.`, po.id);
+      }
       onOpenChange(false);
       await onSaved();
     } finally {
@@ -96,30 +137,41 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, ed
     }
   };
 
-  const unit = po.billing_cycle ? CYCLE_UNIT_LABEL[po.billing_cycle as keyof typeof CYCLE_UNIT_LABEL] : "cycle";
-  const total = (po.cycle_count ?? 0) + opening;
   const done = opening + reports.length;
   const sorted = [...reports].sort((x, y) => x.cycle_number - y.cycle_number);
-  const span = cycleSpan(po, parseInt(cycleNumber) || 0);
+  const visitCycle = visitMode && serviceDate ? cycleOfDate(po, serviceDate) : null;
+  const span = visitMode ? visitCycle : cycleSpan(po, parseInt(cycleNumber) || 0);
   const warn = serviceDate ? outsideCycleWarning(serviceDate, span) : null;
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!saving) onOpenChange(o); }}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{editing ? "Fix service report" : "Record Service Report"} — {po.po_number}</DialogTitle>
+          <DialogTitle>{editing ? "Fix service report" : override ? "Unlock invoice early" : "Upload visit report"} — {po.po_number}</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-2">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <Label>Cycle # <span className="text-red-500">*</span></Label>
-              <Input type="number" min="1" placeholder="e.g. 1" disabled={!!editing} value={cycleNumber} onChange={(e) => setCycleNumber(e.target.value)} />
-            </div>
-            <div className="space-y-1.5 col-span-2">
-              <Label>Service date <span className="text-red-500">*</span></Label>
+          <div className={visitMode ? "space-y-1.5" : "grid grid-cols-3 gap-3"}>
+            {!visitMode && (
+              <div className="space-y-1.5">
+                <Label>Cycle # <span className="text-red-500">*</span></Label>
+                <Input type="number" min="1" placeholder="e.g. 1" disabled={!!editing} value={cycleNumber} onChange={(e) => setCycleNumber(e.target.value)} />
+              </div>
+            )}
+            <div className={visitMode ? "space-y-1.5" : "space-y-1.5 col-span-2"}>
+              <Label>{visitMode ? "Visit date" : "Service date"} <span className="text-red-500">*</span></Label>
               <Input type="date" max={new Date().toISOString().slice(0, 10)} value={serviceDate} onChange={(e) => setServiceDate(e.target.value)} />
             </div>
           </div>
+
+          {visitMode && isMultiAsset && (
+            <div className="space-y-1.5">
+              <Label>Asset serviced <span className="text-red-500">*</span></Label>
+              <select value={assetId} onChange={(e) => setAssetId(e.target.value)} className="w-full h-9 px-2 rounded-md border bg-background text-sm">
+                <option value="">— Select the asset —</option>
+                {assets!.map((a) => <option key={a.id} value={a.id}>{a.asset_code} — {a.name}</option>)}
+              </select>
+            </div>
+          )}
 
           <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm space-y-2">
             <p>
@@ -154,8 +206,11 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, ed
           </div>
 
           <div className="space-y-1 -mt-2 text-xs">
-            {span && <p className="text-muted-foreground">Cycle {cycleNumber} runs {formatDate(span.from)} – {formatDate(span.to)}. The visit date is the day the technician came.</p>}
-            {warn && <p className="text-amber-800">{warn}</p>}
+            {visitMode && span && <p className="text-muted-foreground">This visit is in {unit} {visitCycle?.n}, {formatDate(span.from)} – {formatDate(span.to)}.</p>}
+            {visitMode && serviceDate && !visitCycle && <p className="text-amber-800">That date is outside this contract&apos;s dates.</p>}
+            {visitMode && required > 1 && <p className="text-muted-foreground">Each {unit} needs {required} visit reports before its invoice unlocks.</p>}
+            {!visitMode && span && <p className="text-muted-foreground">Cycle {cycleNumber} runs {formatDate(span.from)} – {formatDate(span.to)}. The visit date is the day the technician came.</p>}
+            {!visitMode && warn && <p className="text-amber-800">{warn}</p>}
           </div>
 
           <div className="space-y-1.5">
@@ -176,13 +231,25 @@ export function ServiceReportDialog({ open, onOpenChange, po, reports, bills, ed
           {editing && invoicePending && (
             <p className="text-sm rounded-md border border-amber-300 bg-amber-50 px-3 py-2">The invoice for this cycle is waiting for approval. If you replace the file, the approvers are told to check it again.</p>
           )}
+          {override && (
+            <div className="space-y-1.5">
+              <Label>Why unlock now? <span className="text-red-500">*</span></Label>
+              <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} placeholder="For example: the other visit report was lost; the vendor confirmed by email." />
+              <p className="text-xs text-muted-foreground">The reason is kept on the cycle report and in the audit log.</p>
+            </div>
+          )}
+          {!editing && required > 1 && canOverride && (
+            <button type="button" className="text-xs text-primary hover:underline" onClick={() => setOverride((o) => !o)}>
+              {override ? "Back to the visit report" : `Unlock this ${unit}'s invoice without all ${required} visit reports`}
+            </button>
+          )}
           <WhatHappens action={editing ? "fixReport" : "report"} />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button className="bg-teal-600 hover:bg-teal-700" disabled={saving} onClick={submit}>
             {saving && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
-            {editing ? "Save changes" : "Record Report"}
+            {editing ? "Save changes" : override ? "Unlock invoice" : "Save visit report"}
           </Button>
         </DialogFooter>
       </DialogContent>

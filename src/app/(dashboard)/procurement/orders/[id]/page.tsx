@@ -2070,6 +2070,8 @@ export default function PurchaseOrderDetailPage() {
         invoicePending={fixReport?.invoicePending}
         reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
         bills={po.vendor_bills ?? []}
+        assets={poAssets}
+        defaultAssetId={poAssets.length > 1 ? null : po.linked_asset_id ?? null}
         onSaved={fetchPo}
       />
 

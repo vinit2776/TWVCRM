@@ -19,7 +19,9 @@ const {
   countLeaveDaysInRange,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, NOTE_MAX_LENGTH } = require('./request-notes');
+const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
+const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
+const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
 const { fileLinkAttrs, fileViewerHtml, PDFJS_PATH, PDFJS_FILES } = require('./file-viewer');
 const {
@@ -43,6 +45,7 @@ const {
 const {
   formatEmployeeId, parseEmployeeNumber, nextEmployeeNumber, renameEmployeeStatements,
 } = require('./employee-ids');
+const LOGIN_CODES = require('./login-codes');
 
 // Two roles have full run of the app — 'admin' and 'manager' are equivalent almost
 // everywhere, including settings and password resets. The main distinction is
@@ -503,7 +506,9 @@ function warnAboutUnsetSettings() {
   if (_warnedAboutSettings) return;
   _warnedAboutSettings = true;
   if (!process.env.PUNCH_API_KEY && CONFIG.PUNCH_API_KEY === EPHEMERAL_PUNCH_API_KEY) {
-    console.warn(`PUNCH_API_KEY is not configured. Generated a temporary key for this process only:\n  ${CONFIG.PUNCH_API_KEY}\nIt changes on every restart, so no device can authenticate. Set it at /admin/settings.`);
+    // The temporary key itself is never printed: logs are kept and read by more people
+    // than should hold a key, and nobody needs this one, which dies with the process.
+    console.warn('PUNCH_API_KEY is not configured, so a temporary key is in use. It changes on every restart, so no device can authenticate. Set it at /admin/settings.');
   }
   if (!CONFIG.ZK_DEVICE_SN) {
     console.warn('ZK_DEVICE_SN is not configured: the /iclock ADMS endpoints are disabled and reject every push. Set the device serial at /admin/settings once the K40 Pro is installed.');
@@ -797,6 +802,39 @@ const SCHEMA_SQL = `
     attempted_at TEXT NOT NULL,
     success INTEGER NOT NULL DEFAULT 0
   );
+  -- 6-digit codes that log someone in. kind is 'email' (sent to their confirmed address,
+  -- and only usable in the browser that asked: request_hash) or 'manager' (read out by a
+  -- manager). user_id is 0 when nothing was sent, because the ID is unknown or has no
+  -- confirmed email: the row is still kept so that limits and wrong tries answer exactly as
+  -- they would for a real one. id_key is a hash of the ID typed, never the text: people put
+  -- passwords in that box by mistake. Times here and in email_codes are epoch ms.
+  CREATE TABLE IF NOT EXISTS login_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    id_key TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_login_codes_id_key ON login_codes(id_key, created_at);
+  CREATE INDEX IF NOT EXISTS idx_login_codes_ip ON login_codes(ip, created_at);
+  -- 6-digit codes that prove someone can read the email they gave.
+  CREATE TABLE IF NOT EXISTS email_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id, created_at);
   CREATE TABLE IF NOT EXISTS admin_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_username TEXT NOT NULL,
@@ -1020,9 +1058,160 @@ async function recordLoginAttempt(username, ip, success) {
   await db.prepare('INSERT INTO login_attempts (username, ip, attempted_at, success) VALUES (?, ?, ?, ?)')
     .run(username, ip, formatTimestamp(new Date()), success ? 1 : 0);
 }
+
+// --- Logging in with a code (rules and emails in login-codes.js) ---
+// No email service configured means no codes can be sent, so nobody is asked for an email
+// and everyone logs in with a code from their manager.
+function accountEmailOn() {
+  return !!CONFIG.RESEND_API_KEY;
+}
+// Returns whether it went out. A failure is recorded for the admin, never thrown.
+async function sendAccountEmail(to, email, employeeId) {
+  if (!to) return false;
+  try {
+    if (!accountEmailOn()) throw new Error('RESEND_API_KEY is not set');
+    await sendEmail({ apiKey: CONFIG.RESEND_API_KEY, from: CONFIG.REPORT_EMAIL_FROM, to: [to], ...email });
+    return true;
+  } catch (err) {
+    // The provider's message can quote the address back, so only its status is logged.
+    console.error('[login-codes] email failed:', (String(err && err.message).match(/^Resend \d+/) || ['could not send'])[0]);
+    await logActivity('account_email_failed', employeeId, '', { actorUsername: '', actorRole: 'system' });
+    return false;
+  }
+}
+async function accountByUsername(username) {
+  return (await db.prepare('SELECT * FROM users WHERE upper(username) = upper(?)').get(username)) || null;
+}
+// Only logins with no employee profile (the main admin) have a password. Everyone else has
+// nowhere to type one, so a hash left over from before codes opens nothing.
+function usesPassword(account) {
+  return !!account && !account.employee_id;
+}
+// Lets an email finish after the response has gone. Uses Vercel's request context, the
+// way its @vercel/functions package does (not added: it brings two dozen dependencies).
+// Where there is none, as when run locally, the email is waited for instead.
+async function sendAfterResponse(sending) {
+  const context = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  if (context && typeof context.waitUntil === 'function') return context.waitUntil(sending);
+  await sending;
+}
+// Emails a login code if this ID has a confirmed address. Returns an i18n error key when
+// too many were asked for, else null, and never says whether one was sent.
+const loginIdKey = (username) => LOGIN_CODES.hashRequestToken(username.trim().toUpperCase());
+async function requestLoginCode(username, ip, requestToken) {
+  const now = Date.now();
+  const idKey = loginIdKey(username);
+  await db.prepare('DELETE FROM login_codes WHERE created_at < ?').run(now - 2 * LOGIN_CODES.MANAGER_CODE_TTL_MS);
+  const recent = await db.prepare("SELECT ip, created_at FROM login_codes WHERE kind = 'email' AND id_key = ? AND created_at > ?").all(idKey, now - 24 * LOGIN_CODES.HOUR_MS);
+  const network = await db.prepare("SELECT COUNT(*) AS c FROM login_codes WHERE kind = 'email' AND ip = ? AND created_at > ?").get(ip, now - LOGIN_CODES.HOUR_MS);
+  if (!LOGIN_CODES.canRequestLoginCode(recent, ip, network.c, now)) {
+    logSecurityEvent('login_code_rate_limited', { ip });
+    return 'auth.error_login_limit';
+  }
+  const account = await accountByUsername(username);
+  const employee = account && account.employee_id ? await getEmployee(account.employee_id) : null;
+  const to = (employee && employee.confirmed_email) || '';
+  const code = LOGIN_CODES.generateCode();
+  await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, request_hash, ip, created_at, expires_at) VALUES ('email', ?, ?, ?, ?, ?, ?, ?)")
+    .run(to ? account.id : 0, idKey, hashPassword(code), LOGIN_CODES.hashRequestToken(requestToken), ip, now, now + LOGIN_CODES.CODE_TTL_MS);
+  // Not waited for on Vercel: a slow email service would make the response for an ID with
+  // an email slower than the 1.5s floor, and give away which IDs have one.
+  if (to) await sendAfterResponse(sendAccountEmail(to, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id));
+  return null;
+}
+// Returns { account } or { error: i18n key }. Accepts any live code emailed to this browser
+// (an earlier one may arrive last) and any live one from a manager.
+async function checkLoginCode(username, typed, requestToken) {
+  const now = Date.now();
+  const found = await accountByUsername(username);
+  const account = found && found.employee_id ? found : null;
+  const requestHash = requestToken ? LOGIN_CODES.hashRequestToken(requestToken) : '-';
+  const mine = "((kind = 'email' AND request_hash = ? AND id_key = ?) OR (kind = 'manager' AND user_id = ?)) AND used_at IS NULL AND expires_at > ?";
+  const args = [requestHash, loginIdKey(username), account ? account.id : -1, now];
+  // Counted before comparing, in one statement, so parallel guesses can't share a try.
+  const tried = await db.prepare(`UPDATE login_codes SET tries = tries + 1 WHERE ${mine} AND tries < ? RETURNING id, user_id, code_hash`).all(...args, LOGIN_CODES.CODE_MAX_TRIES);
+  const code = LOGIN_CODES.cleanCode(typed);
+  const match = tried.filter(row => verifyPassword(code, row.code_hash)).find(row => account && row.user_id === account.id);
+  if (match) {
+    const claim = await db.prepare('UPDATE login_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').run(now, match.id);
+    if (claim.changes) {
+      await voidLoginCodes(account.id);
+      return { account };
+    }
+  }
+  if (tried.length) await logLoginEvent('login_failed', account ? account.username : username, account);
+  const left = await db.prepare(`SELECT COUNT(*) AS c, SUM(tries < ?) AS usable FROM login_codes WHERE ${mine} AND kind = 'email'`).get(LOGIN_CODES.CODE_MAX_TRIES, ...args);
+  return { error: left.c && !left.usable ? 'auth.error_tries' : 'auth.error_code' };
+}
+async function voidLoginCodes(userId) {
+  await db.prepare('UPDATE login_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(Date.now(), userId);
+}
+// A one-time code for a manager to read out. Replaces any code still live.
+async function issueManagerCode(account) {
+  const now = Date.now();
+  const code = LOGIN_CODES.generateCode();
+  await voidLoginCodes(account.id);
+  await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, created_at, expires_at) VALUES ('manager', ?, ?, ?, ?, ?)")
+    .run(account.id, loginIdKey(account.username), hashPassword(code), now, now + LOGIN_CODES.MANAGER_CODE_TTL_MS);
+  return code;
+}
+async function latestEmailCode(userId) {
+  return await db.prepare('SELECT * FROM email_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1').get(userId);
+}
+// Sends a code to `email` and puts that address on the employee's profile, unconfirmed.
+// Returns an i18n error key, or null when the code is on its way.
+async function sendEmailCode(user, employee, email) {
+  const now = Date.now();
+  const sent = await db.prepare('SELECT COUNT(*) AS c FROM email_codes WHERE user_id = ? AND created_at > ?').get(user.userId, now - LOGIN_CODES.HOUR_MS);
+  if (sent.c >= LOGIN_CODES.EMAIL_CODES_PER_HOUR) return 'auth.error_send_limit';
+  const code = LOGIN_CODES.generateCode();
+  await db.batch([
+    { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
+    { sql: 'INSERT INTO email_codes (user_id, email, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)', args: [user.userId, email, hashPassword(code), now, now + LOGIN_CODES.CODE_TTL_MS] },
+    { sql: 'UPDATE employees SET email = ? WHERE id = ?', args: [email, employee.id] },
+  ]);
+  if (email !== employee.email) await logActivity('email_entered', employee.id);
+  return (await sendAccountEmail(email, LOGIN_CODES.confirmEmailEmail(langOf(user), { code }), employee.id)) ? null : 'auth.error_send';
+}
+// Returns an i18n error key, or null once the address is confirmed.
+async function confirmEmailCode(user, employee, typed) {
+  const row = await latestEmailCode(user.userId);
+  if (!row || row.expires_at <= Date.now()) return 'auth.error_code';
+  // Counted before it is compared, in one statement, so parallel guesses can't share a try.
+  const claim = await db.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ? AND used_at IS NULL AND tries < ?').run(row.id, LOGIN_CODES.CODE_MAX_TRIES);
+  if (!claim.changes) return 'auth.error_tries';
+  if (!verifyPassword(LOGIN_CODES.cleanCode(typed), row.code_hash)) {
+    return row.tries + 1 >= LOGIN_CODES.CODE_MAX_TRIES ? 'auth.error_tries' : 'auth.error_code';
+  }
+  const now = Date.now();
+  await db.batch([
+    { sql: 'UPDATE email_codes SET used_at = ? WHERE id = ?', args: [now, row.id] },
+    { sql: 'UPDATE employees SET email = ?, confirmed_email = ? WHERE id = ?', args: [row.email, row.email, employee.id] },
+    // Login codes already sent went to the previous address.
+    { sql: 'UPDATE login_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
+  ]);
+  await logActivity('email_confirmed', employee.id);
+  if (employee.confirmed_email && employee.confirmed_email !== row.email) {
+    const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
+    await sendAccountEmail(employee.confirmed_email, LOGIN_CODES.emailChangedEmail(langOf(account), { username: account.username }), employee.id);
+  }
+  return null;
+}
+// Pages before sign-in have no account to read a language from, so it lives in a cookie.
+// Returns null when neither the link nor the cookie says.
+function chosenLang(req, parsed) {
+  const picked = parsed.searchParams.get('lang') || parseCookies(req).lang;
+  return picked === 'ta' || picked === 'en' ? picked : null;
+}
+const langCookieHeader = (lang) => `lang=${lang}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000`;
+function rememberLang(res, parsed) {
+  const picked = parsed.searchParams.get('lang');
+  if (picked === 'ta' || picked === 'en') res.setHeader('Set-Cookie', langCookieHeader(picked));
+}
+
 async function requiresPasswordChange(userId) {
-  const row = await db.prepare('SELECT must_change_password FROM users WHERE id = ?').get(userId);
-  return !!(row && row.must_change_password);
+  const row = await db.prepare('SELECT must_change_password, employee_id FROM users WHERE id = ?').get(userId);
+  return usesPassword(row) && !!row.must_change_password;
 }
 
 // Demo seed: five placeholder employees (EMP-001..5 / "password123") plus an
@@ -1057,6 +1246,8 @@ async function init() {
   // Before → after for an edit, as JSON (see activity-log.js). '' on older entries.
   try { await db.exec("ALTER TABLE activity_log ADD COLUMN changes TEXT NOT NULL DEFAULT ''"); } catch { /* already exists */ }
   try { await db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+  // Whether this login has already been shown the "Confirm your email" screen.
+  try { await db.exec('ALTER TABLE sessions ADD COLUMN email_setup_shown INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
   // The biometric device's own enrolled user ID (small integer, e.g. "1"), distinct
   // from this app's EMP-00N id, so ADMS pushes can be matched to an employee.
   try { await db.exec('ALTER TABLE employees ADD COLUMN device_pin TEXT'); } catch { /* already exists */ }
@@ -1149,6 +1340,9 @@ async function init() {
   try { await db.exec('ALTER TABLE employees ADD COLUMN mobile TEXT'); } catch { /* already exists */ }
   // Optional, unlike mobile — left NULL for anyone who doesn't have one on file.
   try { await db.exec('ALTER TABLE employees ADD COLUMN email TEXT'); } catch { /* already exists */ }
+  // The address its owner has confirmed with a code, and the only one a password reset
+  // link is sent to. Differs from `email` while a new address is waiting to be confirmed.
+  try { await db.exec('ALTER TABLE employees ADD COLUMN confirmed_email TEXT'); } catch { /* already exists */ }
   // Employee-chosen UI language (English/Tamil) — admin accounts never set this away
   // from the default, since the toggle only renders for role 'employee'.
   try { await db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en'"); } catch { /* already exists */ }
@@ -1189,10 +1383,19 @@ async function init() {
       try { await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch { /* already exists */ }
     }
     try { await db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_prev ON ${table}(previous_request_id)`); } catch { /* column missing on a very old db */ }
+    // One follow-up per rejection, enforced by the database rather than only checked
+    // before the insert, so a double-submitted "Apply again" can't fork the thread.
+    try {
+      await db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_prev_once ON ${table}(previous_request_id) WHERE previous_request_id IS NOT NULL`);
+    } catch (err) {
+      console.warn(`Could not add the one-follow-up index on ${table} (existing duplicate follow-ups?): ${err.message}`);
+    }
   }
   try { await db.exec("ALTER TABLE field_trips ADD COLUMN reason TEXT DEFAULT ''"); } catch { /* already exists */ }
   // How many Claude certificate checks a leave request has used (CERTIFICATE_CHECK_LIMIT).
   try { await db.exec('ALTER TABLE leave_requests ADD COLUMN certificate_checks INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+  // When the certificate image was deleted under the retention rule (certificate-retention.js).
+  try { await db.exec('ALTER TABLE leave_certificates ADD COLUMN purged_at TEXT'); } catch { /* already exists */ }
 
   // Multi-stop trips (field-trip.js). stops is a JSON array of { address, lat, lon, km }
   // where km is the road distance from the stop before; from/to_address keep the first
@@ -1594,8 +1797,10 @@ const CORRECTION_KINDS = ['check_in', 'check_out', 'both'];
 // between. forApproval skips the "current month, not in the future" window, which only
 // limits what an employee can file — a request filed on the 31st can be approved on the 1st.
 // Returns null if valid, else { key, vars } for an i18n 'corrections.err_*' message.
-// refiling: an "Apply again" for the same date as a rejected request that was filed in
-// time — the manager's rejection may come after the window closed, so it's waived.
+// refiling: an "Apply again" for the same date as a rejected request, within the
+// 14-day window (refilingWaiverApplies). The manager's rejection may come after the
+// month closed, so the current-month filing rule is lifted — and only that rule: the
+// day must still have happened, be after joining, and not have a future time.
 async function validateCorrection(employee, c, { excludeId = null, forApproval = false, refiling = false } = {}) {
   const err = (key, vars) => ({ key: `corrections.err_${key}`, vars });
   if (!CORRECTION_KINDS.includes(c.kind)) return err('kind');
@@ -1607,9 +1812,9 @@ async function validateCorrection(employee, c, { excludeId = null, forApproval =
   if (needOut && !isTime(c.check_out_time)) return err('out_time');
   if (c.kind === 'both' && c.check_out_time <= c.check_in_time) return err('out_before_in');
   const today = todayStr();
-  if (!forApproval && !refiling) {
+  if (!forApproval) {
     if (c.date > today) return err('future_date');
-    if (c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
+    if (!refiling && c.date.slice(0, 7) !== today.slice(0, 7)) return err('other_month');
     if (employee.date_joined && c.date < employee.date_joined) return err('before_joining');
     const nowHHMM = formatTimestamp(new Date()).slice(11, 16);
     if (c.date === today && ((needIn && c.check_in_time > nowHHMM) || (needOut && c.check_out_time > nowHHMM))) return err('future_time');
@@ -1696,6 +1901,14 @@ async function resolveReapply(table, rawPreviousId, employeeId) {
     : false;
   const errorKey = reapplyError(previous, employeeId, reapplied);
   return errorKey ? { errorKey } : { previous };
+}
+// Runs an INSERT that may carry previous_request_id. Returns { result }, or
+// { duplicate: true } when another submit already filed the follow-up to that rejection.
+async function insertFollowUp(run) {
+  try { return { result: await run() }; } catch (err) {
+    if (isDuplicateFollowUp(err)) return { duplicate: true };
+    throw err;
+  }
 }
 // Records the decision only while the request is still pending, so a double-click or two
 // managers deciding at once can't decide it twice. Returns true if this call decided it.
@@ -1799,7 +2012,7 @@ const MAX_CERTIFICATE_FORM_BYTES = 3.5 * 1024 * 1024; // a 2MB file, base64, url
 async function latestCertificatesByRequest(requestIds) {
   if (!requestIds.length) return new Map();
   const rows = await db.prepare(
-    `SELECT id, leave_request_id, filename, content_type, size_bytes, uploaded_at, check_status, check_summary, check_findings, checked_at
+    `SELECT id, leave_request_id, filename, content_type, size_bytes, uploaded_at, check_status, check_summary, check_findings, checked_at, purged_at
      FROM leave_certificates WHERE leave_request_id IN (${requestIds.map(() => '?').join(',')}) ORDER BY id ASC`
   ).all(...requestIds);
   return new Map(rows.map(r => [r.leave_request_id, r]));
@@ -1810,8 +2023,10 @@ function readCertificateFields(form) {
   if (!form.certificate_data) return { file: null };
   const contentType = String(form.certificate_type || '');
   if (!ALLOWED_DOCUMENT_CONTENT_TYPES.includes(contentType)) return { errorKey: 'leave.cert_err_type' };
-  let data;
-  try { data = Buffer.from(String(form.certificate_data), 'base64'); } catch { return { errorKey: 'leave.cert_err_type' }; }
+  // Buffer.from(…, 'base64') never throws (it skips bad characters), so check the text.
+  const encoded = String(form.certificate_data);
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(encoded)) return { errorKey: 'leave.cert_err_type' };
+  const data = Buffer.from(encoded, 'base64');
   if (data.length === 0 || data.length > MAX_DOCUMENT_BYTES) return { errorKey: 'leave.cert_err_size' };
   return { file: { filename: String(form.certificate_name || 'certificate').slice(0, 255), contentType, data } };
 }
@@ -1834,7 +2049,9 @@ const CERTIFICATE_CHECK_LIMIT = 3;
 async function runCertificateCheck(certificateId) {
   if (CONFIG.CERTIFICATE_CHECK !== 'on') return null;
   const cert = await db.prepare('SELECT * FROM leave_certificates WHERE id = ?').get(certificateId);
-  if (!cert) return null;
+  // A deleted image has nothing to read, and checking it would overwrite the result
+  // that was deliberately kept when the image went.
+  if (!cert || cert.purged_at) return null;
   const request = await getRequestById('leave_requests', cert.leave_request_id);
   const employee = request && await getEmployee(request.employee_id);
   if (!employee) return null;
@@ -1859,15 +2076,40 @@ async function runCertificateCheck(certificateId) {
     contentType: cert.content_type,
     dataBase64: data.toString('base64'),
   });
-  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ?')
+  // purged_at IS NULL: if the nightly deletion ran while this check was in flight, the
+  // result kept at deletion stays as it was.
+  await db.prepare('UPDATE leave_certificates SET check_status = ?, check_summary = ?, check_findings = ?, checked_at = ? WHERE id = ? AND purged_at IS NULL')
     .run(result.status, result.summary, JSON.stringify(result.findings || []), formatTimestamp(new Date()), certificateId);
   return result;
+}
+// The check produces advice for the manager, so the employee shouldn't wait for it:
+// their form is saved and redirected first, and the check finishes in the background
+// (waitUntil keeps the Vercel function alive for it; standalone it simply runs on).
+// If it's cut short the certificate stays 'not_checked' and the manager gets Check now.
+function checkCertificateLater(certificateId) {
+  waitUntil(runCertificateCheck(certificateId).catch(err => console.error('certificate check failed:', err.message)));
+}
+// Deletes certificate images past the retention period; run from the daily cron.
+async function runCertificateRetention() {
+  const now = new Date();
+  const deleted = await purgeExpiredCertificates(db, formatTimestamp(now), certificatePurgeCutoff(now, formatTimestamp));
+  // Each deletion is permanent and concerns health data, so it goes on the record.
+  for (const row of deleted) {
+    await logActivity('certificate_deleted', row.employee_id,
+      `Medical certificate for leave request #${row.leave_request_id} deleted, ${CERTIFICATE_RETENTION_DAYS} days after the decision`,
+      { actorUsername: '', actorRole: 'system' });
+  }
+  return deleted.length;
 }
 // The manager's view of a Sick Leave request's certificate: link, check result, and a
 // Check button when the check is on.
 function certificateCellHtml(request, cert, employeeName) {
   if (request.leave_type !== CERTIFICATE_LEAVE_TYPE) return '';
   if (!cert) return `<div style="margin-top:6px;font-size:0.85em;color:#9AA5B1;">No medical certificate attached</div>`;
+  if (cert.purged_at) {
+    const summary = cert.check_summary ? `<div style="margin-top:2px;">Check said: ${escapeHtml(cert.check_summary)}</div>` : '';
+    return `<div style="margin-top:6px;font-size:0.85em;color:#7C8896;">Medical certificate deleted on ${escapeHtml(cert.purged_at.slice(0, 10))}, ${CERTIFICATE_RETENTION_DAYS} days after the decision.${summary}</div>`;
+  }
   const link = `<a ${fileLinkAttrs(`/leave/certificate?id=${cert.id}`, 'Medical certificate', `${employeeName} · ${cert.filename}`)} style="font-weight:600;">View medical certificate</a>`;
   const styles = { ok: ['#E8F5E9', '#2E7D32', 'Check: looks right'], flagged: ['#FDECEA', '#C62828', 'Check: needs a look'], error: ['#FFF4E5', '#8A5300', "Check: couldn't run"] };
   let check = '';
@@ -2694,6 +2936,12 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       <button type="submit" name="lang" value="en" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'en' ? '#1565C0' : '#D0D5DA'};background:${lang === 'en' ? '#E3F2FD' : '#fff'};color:${lang === 'en' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">EN</button>
       <button type="submit" name="lang" value="ta" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'ta' ? '#1565C0' : '#D0D5DA'};background:${lang === 'ta' ? '#E3F2FD' : '#fff'};color:${lang === 'ta' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">தமிழ்</button>
     </form>` : '';
+  const acctLink = (href, label) => `<a href="${href}" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${label}</a>`;
+  const accountLinks = user ? (!user.employeeId ? acctLink('/change-password', t(lang, 'nav.change_password')) : user.confirmedEmail && accountEmailOn() ? acctLink('/email-setup', t(lang, 'nav.change_email')) : '') : '';
+  // The phone menu has no account section, so the same links appear there as menu items.
+  const railLink = (href, icon, label) => `<a href="${href}" class="phone-only"><span class="ico">${icon}</span> <span class="lbl">${label}</span></a>`;
+  const accountRailLinks = user ? (!user.employeeId ? railLink('/change-password', '🔑', t(lang, 'auth.password')) : user.confirmedEmail && accountEmailOn() ? railLink('/email-setup', '✉️', t(lang, 'auth.email')) : '') : '';
+  const emailBanner = user && activeNav === 'dashboard' ? await emailBannerHtml(user) : '';
   const rightSide = isAdmin
     ? `${showSwitcher ? await employeeSwitcher(employeeId, '/' + activeNav) : ''}<a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">Logout (${escapeHtml(user.username)})</a>`
     : `<span style="color:#4C5A68;font-size:0.9em;">${escapeHtml((user && user.username) || '')}</span><a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'nav.logout')}</a>`;
@@ -2721,6 +2969,7 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         text-decoration: none; color: #4C5A68; font-weight: 600; font-size: 0.9em;
         padding: 9px 10px; border-radius: 8px;
       }
+      @media (min-width: 641px) { nav .links a.phone-only { display: none; } }
       nav .links a.active { color: #1565C0; background: #E3F2FD; }
       nav .acct {
         border-top: 1px solid #EEF1F3; padding-top: 14px; margin-top: 10px;
@@ -2848,13 +3097,14 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         ${isAdmin
           ? `<a href="/notifications" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">Notifications${unreadCount ? ` (${unreadCount})` : ''}</span></a>`
           : `<a id="navNotifications" href="/notifications?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">${t(lang, 'nav.notifications')}${unreadCount ? ` (${unreadCount})` : ''}</span></a>`}
+        ${accountRailLinks}
       </div>
-      <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${rightSide}</div>
+      <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${accountLinks}${rightSide}</div>
     </nav>
     <div class="main">
       <div class="wrap">
         <div class="topbar-mobile">${langToggle}${rightSide}</div>
-        ${bodyHtml}
+        ${emailBanner}${bodyHtml}
       </div>
     </div>
     ${bodyHtml.includes('class="decide-form"') ? DECISION_TABLE_SCRIPT : ''}
@@ -2990,57 +3240,153 @@ function renderOnboardingOverlay(kind, lang, user, employeeId, showLanguagePicke
     </div>`;
 }
 
-function renderLogin(error) {
-  return `<html lang="en"><head><title>Login</title>
+// The small centred page used before sign-in and by the code, email and password screens.
+// `langLinks` is { en, ta } hrefs for pages before sign-in; `returnPath` is for signed-in
+// employees, whose choice is saved on their account instead.
+function authPage({ title, lang, langLinks = null, returnPath = null, error = null, success = null, body }) {
+  const pill = (l) => `padding:4px 10px;border-radius:6px;border:1px solid ${lang === l ? '#1565C0' : '#D0D5DA'};background:${lang === l ? '#E3F2FD' : '#fff'};color:${lang === l ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.8em;text-decoration:none;cursor:pointer;`;
+  const names = { en: 'English', ta: 'தமிழ்' };
+  const toggle = langLinks
+    ? ['en', 'ta'].map(l => `<a href="${escapeHtml(langLinks[l])}" lang="${l}" style="${pill(l)}">${names[l]}</a>`).join('')
+    : returnPath
+      ? `<form method="POST" action="/settings/language?return=${encodeURIComponent(returnPath)}" style="display:flex;gap:6px;">${['en', 'ta'].map(l => `<button type="submit" name="lang" value="${l}" lang="${l}" class="plain" style="${pill(l)}">${names[l]}</button>`).join('')}</form>`
+      : '';
+  return `<html lang="${lang}"><head><title>${escapeHtml(title)}</title>
     ${PWA_HEAD_TAGS}
     <style>
       body { font-family: -apple-system, "Segoe UI", sans-serif; background: #F5F6F8; color: #1B2430; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; box-sizing: border-box; }
-      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 32px; width: 320px; max-width: 100%; box-sizing: border-box; }
+      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 28px; width: 340px; max-width: 100%; box-sizing: border-box; }
+      form { margin: 0; }
+      .box h2 { margin: 0 0 10px; overflow-wrap: anywhere; }
+      .box p { color: #5F6B78; font-size: 0.9em; line-height: 1.5; margin: 0 0 10px; overflow-wrap: anywhere; }
+      .box p.error { color: #C62828; } .box p.success { color: #1B5E20; background: #E8F5E9; padding: 9px 11px; border-radius: 8px; }
       input { width: 100%; padding: 9px; border-radius: 6px; border: 1px solid #D0D5DA; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
-      label { font-size: 0.85em; color: #7C8896; }
-      button { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font-weight: 600; font-size: 1em; }
+      label { display: block; margin-top: 10px; font-size: 0.85em; color: #5F6B78; }
+      button:not(.plain) { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+      .link, button.link.plain { display: block; width: 100%; text-align: center; margin: 14px 0 0; padding: 4px 0; border: none; background: none; color: #1565C0; font: inherit; font-size: 0.92em; text-decoration: none; cursor: pointer; }
     </style></head>
     <body><div class="box">
-      <h2 style="margin-top:0;">Attendance Gateway</h2>
-      ${error ? `<p style="color:#C62828;font-size:0.9em;">${escapeHtml(error)}</p>` : ''}
-      <form method="POST" action="/login">
-        <label>Username</label>
-        <input type="text" name="username" required autofocus>
-        <label style="display:block;margin-top:10px;">Password</label>
-        <input type="password" name="password" required>
-        <button type="submit">Log in</button>
-      </form>
+      ${toggle ? `<div style="display:flex;gap:6px;justify-content:flex-end;margin-bottom:12px;">${toggle}</div>` : ''}
+      <h2>${escapeHtml(title)}</h2>
+      ${success ? `<p class="success" role="status">${escapeHtml(success)}</p>` : ''}
+      ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
+      ${body}
     </div>
     ${ANDROID_INSTALL_SHEET_HTML}
     </body></html>`;
 }
+function authField(name, label, type, attrs = '') {
+  return `<label for="${name}">${escapeHtml(label)}</label><input id="${name}" type="${type}" name="${name}" required ${attrs}>`;
+}
+const langLinksFor = (pathname, extra = '') => ({ en: `${pathname}?lang=en${extra}`, ta: `${pathname}?lang=ta${extra}` });
+function codeField(lang) {
+  return authField('code', t(lang, 'auth.code'), 'text', 'inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus style="letter-spacing:6px;font-size:20px;"');
+}
 
-function renderChangePassword(error, username) {
-  return `<html lang="en"><head><title>Change Password</title>
-    ${PWA_HEAD_TAGS}
-    <style>
-      body { font-family: -apple-system, "Segoe UI", sans-serif; background: #F5F6F8; color: #1B2430; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; box-sizing: border-box; }
-      .box { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 32px; width: 340px; max-width: 100%; box-sizing: border-box; }
-      input { width: 100%; padding: 9px; border-radius: 6px; border: 1px solid #D0D5DA; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
-      label { font-size: 0.85em; color: #7C8896; }
-      button { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font-weight: 600; font-size: 1em; }
-    </style></head>
-    <body><div class="box">
-      <h2 style="margin-top:0;">Set a new password</h2>
-      <p style="color:#7C8896;font-size:0.9em;margin-top:0;">Your account (${escapeHtml(username)}) still has its default password. Set a new one to continue.</p>
-      ${error ? `<p style="color:#C62828;font-size:0.9em;">${escapeHtml(error)}</p>` : ''}
-      <form method="POST" action="/change-password">
-        <label>Current password</label>
-        <input type="password" name="current_password" required autofocus>
-        <label style="display:block;margin-top:10px;">New password</label>
-        <input type="password" name="new_password" required minlength="8">
-        <label style="display:block;margin-top:10px;">Confirm new password</label>
-        <input type="password" name="confirm_password" required minlength="8">
-        <button type="submit">Set password</button>
+function renderLogin(error, { lang = 'en', username = '' } = {}) {
+  return authPage({
+    title: 'Attendance Gateway', lang, langLinks: langLinksFor('/login'), error,
+    body: `<form method="POST" action="/login">
+        ${authField('username', t(lang, 'auth.employee_id'), 'text', `value="${escapeHtml(username)}" placeholder="EMP-015" autocomplete="username" autocapitalize="characters" maxlength="60" autofocus`)}
+        <button type="submit">${t(lang, 'auth.send_login')}</button>
+      </form>`,
+  });
+}
+// Reads the same whether or not a code was sent. Also where a manager's code is typed.
+function renderLoginCode(lang, username, error) {
+  return authPage({
+    title: t(lang, 'auth.code_heading'), lang, langLinks: langLinksFor('/login/code'), error,
+    body: `<p>${escapeHtml(t(lang, 'auth.login_sent', { id: username }))}</p>
+      <form method="POST" action="/login/code">
+        <input type="hidden" name="username" value="${escapeHtml(username)}">
+        ${codeField(lang)}
+        <button type="submit">${t(lang, 'auth.login')}</button>
       </form>
-    </div>
-    ${ANDROID_INSTALL_SHEET_HTML}
-    </body></html>`;
+      <p style="margin-top:14px;">${t(lang, 'auth.login_help')}</p>
+      <form method="POST" action="/login"><input type="hidden" name="username" value="${escapeHtml(username)}"><button type="submit" class="link plain">${t(lang, 'auth.new_code')}</button></form>
+      <a class="link" href="/login">${t(lang, 'auth.other_id')}</a>`,
+  });
+}
+// Only for logins with no employee profile (see usesPassword).
+function renderPasswordLogin(lang, username, error) {
+  return authPage({
+    title: 'Attendance Gateway', lang, error,
+    body: `<p>${escapeHtml(username)}</p>
+      <form method="POST" action="/login">
+        <input type="text" name="username" value="${escapeHtml(username)}" autocomplete="username" readonly hidden>
+        ${authField('password', t(lang, 'auth.password'), 'password', 'autocomplete="current-password" autofocus')}
+        <button type="submit">${t(lang, 'auth.login')}</button>
+      </form>
+      <a class="link" href="/login">${t(lang, 'auth.cancel')}</a>`,
+  });
+}
+
+// `forced`: signed in with a handover password, which they typed moments ago, so it isn't
+// asked for again and there is no way past this page.
+function renderChangePassword(error, user, forced) {
+  const lang = langOf(user);
+  return authPage({
+    title: t(lang, forced ? 'auth.force_heading' : 'nav.change_password'), lang, error,
+    body: `${forced ? `<p>${t(lang, 'auth.force_intro')}</p>` : ''}
+      <form method="POST" action="/change-password">
+        <input type="text" name="username" value="${escapeHtml(user.username)}" autocomplete="username" readonly hidden>
+        ${forced ? '' : authField('current_password', t(lang, 'auth.current_password'), 'password', 'autocomplete="current-password" autofocus')}
+        ${authField('new_password', t(lang, 'auth.new_password'), 'password', 'minlength="8" autocomplete="new-password"')}
+        ${authField('confirm_password', t(lang, 'auth.confirm_password'), 'password', 'minlength="8" autocomplete="new-password"')}
+        <button type="submit">${t(lang, 'auth.save_password')}</button>
+      </form>
+      <a class="link" href="${forced ? '/logout' : '/dashboard'}">${t(lang, forced ? 'nav.logout' : 'auth.cancel')}</a>`,
+  });
+}
+
+// The email login codes go to: an address already on file only needs a tap, otherwise they type one.
+function renderEmailSetup(user, employee, { error = null, other = false, typed = '' } = {}) {
+  const lang = langOf(user);
+  const state = LOGIN_CODES.emailState(employee);
+  const onFile = (state === 'unconfirmed' || state === 'changing') && !other;
+  const confirmedBefore = state === 'confirmed' || state === 'changing';
+  const send = (inner) => `<form method="POST" action="/email-setup/send">${inner}<button type="submit">${t(lang, 'auth.send_code')}</button></form>`;
+  return authPage({
+    title: t(lang, confirmedBefore ? 'auth.email_heading' : 'auth.setup_heading'), lang, returnPath: isManagementRole(user) ? null : '/email-setup', error,
+    body: `${onFile
+      ? `<p>${t(lang, 'auth.setup_confirm')}</p><p style="color:#1B2430;font-weight:600;font-size:1.05em;">${escapeHtml(employee.email)}</p>
+        ${send(`<input type="hidden" name="email" value="${escapeHtml(employee.email)}">`)}
+        <a class="link" href="/email-setup?other=1">${t(lang, 'auth.setup_other')}</a>`
+      : `<p>${t(lang, 'auth.setup_add')}</p>
+        ${send(authField('email', t(lang, 'auth.email'), 'email', `value="${escapeHtml(typed || (confirmedBefore && !other ? employee.email : ''))}" autocomplete="email" maxlength="200" placeholder="name@gmail.com"`))}`}
+      <a class="link" href="/dashboard">${t(lang, confirmedBefore ? 'auth.cancel' : 'auth.not_now')}</a>`,
+  });
+}
+function renderEmailCode(user, email, error) {
+  const lang = langOf(user);
+  return authPage({
+    title: t(lang, 'auth.code_heading'), lang, returnPath: isManagementRole(user) ? null : '/email-setup/code', error,
+    body: `<p>${escapeHtml(t(lang, 'auth.code_intro', { email }))}</p>
+      <form method="POST" action="/email-setup/confirm">
+        ${codeField(lang)}
+        <button type="submit">${t(lang, 'auth.confirm_email')}</button>
+      </form>
+      <form method="POST" action="/email-setup/send"><input type="hidden" name="email" value="${escapeHtml(email)}"><button type="submit" class="link plain">${t(lang, 'auth.new_code')}</button></form>
+      <a class="link" href="/email-setup?other=1">${t(lang, 'auth.setup_other')}</a>
+      <a class="link" href="/dashboard">${t(lang, 'auth.not_now')}</a>`,
+  });
+}
+// Top of the dashboard: what just happened, then the reminder that stays until this
+// person has a confirmed email.
+const DASHBOARD_NOTICES = new Set(['password_changed', 'email_confirmed']);
+async function emailBannerHtml(user) {
+  const lang = langOf(user);
+  const ctx = requestContext.getStore();
+  const notice = ctx && ctx.req ? new URL(ctx.req.url, 'http://localhost').searchParams.get('notice') : '';
+  const done = DASHBOARD_NOTICES.has(notice)
+    ? `<div class="card" role="status" style="background:#E8F5E9;border-color:#A5D6A7;color:#1B5E20;">${t(lang, `auth.${notice}`)}</div>` : '';
+  const employee = user.employeeId && accountEmailOn() ? await getEmployee(user.employeeId) : null;
+  const state = employee ? LOGIN_CODES.emailState(employee) : 'confirmed';
+  if (state === 'confirmed') return done;
+  return `${done}<div class="card" style="background:#FFF8E1;border-color:#FFE082;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+      <span style="flex:1;min-width:180px;overflow-wrap:anywhere;">${t(lang, 'auth.banner')}</span>
+      <a href="/email-setup" style="color:#1565C0;font-weight:700;text-decoration:none;">${t(lang, 'auth.confirm_email')}</a>
+    </div>`;
 }
 
 // The Punch In/Out button, shared by the employee dashboard and the "My attendance
@@ -3468,9 +3814,11 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
   const certificateStateHtml = r => {
     if (r.leave_type !== CERTIFICATE_LEAVE_TYPE) return '';
     const cert = certs.get(r.id);
-    const state = cert
-      ? `<div style="font-size:0.85em;color:#2E7D32;margin-top:4px;">✓ ${escapeHtml(t(lang, 'leave.cert_attached'))}</div>`
-      : `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_none'))}</div>`;
+    const state = cert && cert.purged_at
+      ? `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_deleted', { days: CERTIFICATE_RETENTION_DAYS }))}</div>`
+      : cert
+        ? `<div style="font-size:0.85em;color:#2E7D32;margin-top:4px;">✓ ${escapeHtml(t(lang, 'leave.cert_attached'))}</div>`
+        : `<div style="font-size:0.85em;color:#7C8896;margin-top:4px;">${escapeHtml(t(lang, 'leave.cert_none'))}</div>`;
     if (r.status !== 'pending' || isAdmin) return state;
     const label = t(lang, cert ? 'leave.cert_replace' : 'leave.cert_add');
     return `${state}<form method="POST" action="/leave/certificate" ${certificateFormData(lang, label)} style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -3535,7 +3883,8 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
         <div id="certField" style="flex-basis:100%;">
           <label style="display:block;font-size:0.8em;color:#7C8896;">${t(lang, 'leave.cert_label')}</label>
           ${certificateFieldsHtml()}
-          <div style="font-size:0.78em;color:#9AA5B1;">${t(lang, previous && certs.get(previous.id) ? 'leave.cert_hint_reapply' : 'leave.cert_hint')}</div>
+          <div style="font-size:0.78em;color:#9AA5B1;">${t(lang, previous && certs.get(previous.id) && !certs.get(previous.id).purged_at ? 'leave.cert_hint_reapply' : 'leave.cert_hint')}</div>
+          <div style="font-size:0.78em;color:#5F6B7A;margin-top:2px;">${escapeHtml(t(lang, 'leave.privacy_note', { days: CERTIFICATE_RETENTION_DAYS }))}</div>
           ${CONFIG.CERTIFICATE_CHECK === 'on' ? `<div style="font-size:0.78em;color:#5F6B7A;margin-top:2px;">${escapeHtml(t(lang, 'leave.cert_hint_ai'))}</div>` : ''}
           <noscript><div style="font-size:0.78em;color:#C62828;">${escapeHtml(t(lang, 'leave.cert_needs_js'))}</div></noscript>
         </div>
@@ -4535,6 +4884,19 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
   const byId = new Map(requests.map(r => [r.id, r]));
   const reapplied = await reappliedIds('correction_requests', employee.id);
   const describe = r => `${r.date}, ${t(lang, `corrections.kind.${r.kind}`)}`;
+  // Applying again for an earlier month only works inside the 14-day window; once it
+  // has closed, the link would lead to a refusal, so say that instead of offering it.
+  const refileClosed = r => r.status === 'rejected' && !reapplied.has(r.id)
+    && r.date.slice(0, 7) !== monthPrefix && !refilingWaiverApplies(r, r.date, todayStr());
+  // The note is only news for a while after the window shuts; on older rejections (or
+  // ones with no decision date to count from) it would repeat on every row, so they
+  // show nothing — and never the Apply again link, which would only be refused.
+  const reapplyCell = r => {
+    if (!refileClosed(r)) return reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang);
+    const closedOn = refileClosedNoteDate(r, todayStr());
+    if (!closedOn) return '';
+    return `<div style="font-size:0.82em;color:#8A5300;margin-top:4px;">${escapeHtml(t(lang, 'corrections.refile_closed', { date: closedOn }))}</div>`;
+  };
 
   const rows = (await Promise.all(requests.map(async r => {
     let statusHtml = r.status === 'pending'
@@ -4548,7 +4910,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
       <td>${t(lang, `corrections.kind.${r.kind}`)}</td>
       <td>${escapeHtml(correctionTimesText(r, lang))}</td>
       <td>${escapeHtml(r.reason || '—')}${r.status === 'pending' ? await earlierAttemptsHtml('correction_requests', r, byId, lang) : ''}</td>
-      <td>${statusHtml}${reapplyLinkHtml(`/corrections?reapply=${r.id}`, r, reapplied, lang)}</td>
+      <td>${statusHtml}${reapplyCell(r)}</td>
       <td>${decisionNoteHtml(r)}</td>
     </tr>`;
   }))).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">${t(lang, 'corrections.no_requests')}</td></tr>`;
@@ -5000,35 +5362,39 @@ function employeeIdField(number) {
 async function renderEmployeeRegistration(user, error, justCreated, renamed) {
   const existingEmployees = await allEmployees();
   const accountRoles = await accountRolesByEmployeeId();
+  const signInTags = (e) => {
+    const tag = (text, bg, color) => `<span style="display:inline-block;background:${bg};color:${color};border-radius:6px;padding:1px 7px;font-size:0.76em;font-weight:600;margin:3px 4px 0 0;">${text}</span>`;
+    const state = LOGIN_CODES.emailState(e);
+    return state === 'confirmed' ? tag('Email confirmed', '#E8F5E9', '#1B5E20')
+      : tag(state === 'none' ? 'No email' : state === 'changing' ? 'New email not confirmed' : 'Email not confirmed', '#FFF3E0', '#8A4B00');
+  };
   const reportsToOptions = existingEmployees
     .map(e => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`)
     .join('');
   const nextId = await nextEmployeeId();
   const employeeRows = existingEmployees.map(e => `
     <tr>
-      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span></td>
+      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span><div>${signInTags(e)}</div></td>
       <td>${escapeHtml(e.designation || '—')}</td>
       <td>${escapeHtml(employeeBranchLabel(e.branch) || '—')}</td>
       <td>${accountRoles[e.id] === 'manager' ? '<strong style="color:#1565C0;">Manager</strong>' : 'Employee'}</td>
       <td>${escapeHtml(e.shift_start)}&ndash;${escapeHtml(e.shift_end)}<div style="font-size:0.78em;color:#7C8896;">${Number(e.shift_custom) ? 'custom' : employeeBranches(e.branch).all || employeeBranches(e.branch).names.length > 1 ? 'follows branch punched in at' : 'from branch'}</div></td>
       <td style="white-space:nowrap;">
         <a href="/admin/employee/edit?employee_id=${encodeURIComponent(e.id)}" style="color:#1565C0;text-decoration:none;font-weight:600;margin-right:12px;">Edit</a>
-        ${actionButton('/admin/employee/reset-password', { employee_id: e.id }, 'Reset password', '#B26A00')}
+        ${actionButton('/admin/employee/login-code', { employee_id: e.id }, 'Give login code', '#B26A00')}
       </td>
     </tr>`).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">No employees yet</td></tr>`;
 
-  // Shown once, right after a successful registration — password123 is not a
-  // per-employee secret (it is the fixed default for every new account, forced to
-  // change at first login), so there is nothing sensitive about surfacing it again
-  // here; this just saves the admin from remembering the convention to relay it.
+  // Shown once, in the response to the POST that made it: the code is
+  // stored only as a hash and is never put in a URL, so it can't be brought up again.
   const credentialsCard = justCreated ? `
     <div class="card" style="border-color:#2E7D32;">
-      <div style="font-weight:700;margin-bottom:6px;">Sign-in details for ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})</div>
-      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. They will be asked to set their own password the next time they log in.</div>
+      <div style="font-weight:700;margin-bottom:6px;">Login details for ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})</div>
+      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. The login code is shown only once, works once, and lasts 24 hours. They enter their ID, then this code, and confirm their email so later codes go straight to them.${justCreated.signedOut ? ' They have been logged out on their other devices and will be asked to confirm their email again.' : ''}</div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <code id="newEmpCreds" style="flex:1;min-width:220px;display:block;background:#F5F6F8;padding:10px;border-radius:6px;white-space:pre-line;">URL: ${escapeHtml(justCreated.loginUrl || '')}
-Username: ${escapeHtml(justCreated.id)}
-Password: password123</code>
+Employee ID: ${escapeHtml(justCreated.id)}
+Login code: ${escapeHtml(justCreated.code)}</code>
         <button type="button" id="copyNewEmpCreds" onclick="copyNewEmployeeCredentials()" style="padding:8px 14px;border-radius:6px;border:1px solid #D0D5DA;background:#fff;color:#1565C0;font-weight:600;cursor:pointer;white-space:nowrap;">Copy login details</button>
       </div>
     </div>
@@ -5077,7 +5443,7 @@ ${employeeIdField(parseEmployeeNumber(nextId))}
           <input type="tel" name="mobile" required placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional)</span></label>
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for login codes)</span></label>
           <input type="email" name="email" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
@@ -5118,8 +5484,9 @@ ${shiftFieldHtml()}
       <table><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Account</th><th>Shift</th><th></th></tr>${employeeRows}</table>
     </div>
     <div class="card" style="color:#7C8896;font-size:0.9em;">
-      A login is created automatically (username = employee ID, default password <code>password123</code>),
-      with a forced password change on first sign-in. The biometric device PIN is set
+      A login is created automatically (the employee ID), with a one-time login code shown to you once. There are no
+      passwords: after the employee confirms their email in the app, each login sends a code there. Use &ldquo;Give login
+      code&rdquo; for anyone with no confirmed email, or whose code doesn&rsquo;t arrive. It also logs them out everywhere else, so use it for a lost phone too. The biometric device PIN is set
       separately from <a href="/admin/device-pins" style="color:#1565C0;">Device PINs</a>. Company holidays
       are managed from the <a href="/calendar?view=company" style="color:#1565C0;">Calendar</a> tab.
     </div>`;
@@ -5149,7 +5516,7 @@ ${employeeIdField(parseEmployeeNumber(employee.id) || '')}
           <input type="tel" name="mobile" required value="${escapeHtml(employee.mobile || '')}" placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional)</span></label>
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for login codes)</span></label>
           <input type="email" name="email" value="${escapeHtml(employee.email || '')}" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
@@ -5990,8 +6357,8 @@ async function pendingDocumentCount(employeeId) {
 // Deliberately long-lived: this is installed as a PWA and used for daily
 // attendance, not signed into fresh each time like a banking app. 30 days idle
 // means it stays open as long as the phone is used at least monthly; 90 days
-// absolute means even someone who opens it every single day still re-enters
-// their password roughly every 3 months — a backstop on how long a lost or
+// absolute means even someone who opens it every single day still logs in
+// again roughly every 3 months — a backstop on how long a lost or
 // stolen phone stays signed in even if it is never reported.
 const SESSION_IDLE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // sliding: 30 days since last request
 const SESSION_ABSOLUTE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // hard cap: 90 days since login, regardless of activity
@@ -6159,13 +6526,15 @@ async function getSessionUser(req) {
   if (!token) return null;
   const row = await db.prepare('SELECT * FROM sessions WHERE token = ?').get(token);
   if (!row) return null;
-  const userRow = await db.prepare('SELECT language, onboarding_seen_version, language_set FROM users WHERE id = ?').get(row.user_id);
+  const userRow = await db.prepare('SELECT language, onboarding_seen_version, language_set, (SELECT confirmed_email FROM employees WHERE id = users.employee_id) AS confirmed_email FROM users WHERE id = ?').get(row.user_id);
   const session = {
     userId: row.user_id, username: row.username, role: row.role, employeeId: row.employee_id,
     createdAt: row.created_at, lastActivityAt: row.last_activity_at,
     language: (userRow && userRow.language) || 'en',
     onboardingSeenVersion: (userRow && userRow.onboarding_seen_version) || 0,
     languageSet: !!(userRow && userRow.language_set),
+    emailSetupShown: !!row.email_setup_shown,
+    confirmedEmail: (userRow && userRow.confirmed_email) || '',
   };
   const now = Date.now();
   if (now - session.createdAt > SESSION_ABSOLUTE_TTL_MS || now - session.lastActivityAt > SESSION_IDLE_TTL_MS) {
@@ -6607,7 +6976,13 @@ async function handleRequest(req, res) {
       return sendJson(res, 401, { error: 'Unauthorized' });
     }
     const result = await runScheduledAutoCheckout();
-    return sendJson(res, 200, { ok: true, ran: 'auto-checkout', ...result });
+    // Same daily schedule deletes medical certificate images past the retention period.
+    let certificatesDeleted;
+    try { certificatesDeleted = await runCertificateRetention(); } catch (err) {
+      console.error('certificate retention sweep failed:', err.message);
+      certificatesDeleted = 'failed';
+    }
+    return sendJson(res, 200, { ok: true, ran: 'auto-checkout', ...result, certificatesDeleted });
   }
 
   // Daily report emails for Vercel Cron: ?kind=morning (10:00 IST) or evening (19:00 IST).
@@ -6685,42 +7060,79 @@ async function handleRequest(req, res) {
     return res.end(fs.readFileSync(path.join(__dirname, 'public', PDFJS_PATH, file)));
   }
 
+  const pageLang = chosenLang(req, parsed) || 'en';
   if (parsed.pathname === '/login' && req.method === 'GET') {
-    return sendHtml(res, renderLogin());
+    rememberLang(res, parsed);
+    return sendHtml(res, renderLogin(null, { lang: pageLang }));
   }
 
-  if (parsed.pathname === '/login' && req.method === 'POST') {
-    const { username, password } = await readFormBody(req);
-    // Must be the caller's IP, not the socket's. On Vercel every request arrives from
-    // the platform's own proxy, so req.socket.remoteAddress is the same value for
-    // everyone — which silently inverts what the rate limit does: the username+IP key
-    // collapses to username alone, so anyone on the internet could lock a real user out
-    // with five bad attempts, the exact attack the key was chosen to prevent.
-    const ip = getClientIp(req) || 'unknown';
-
-    if (await isLoginRateLimited(username || '', ip)) {
-      logSecurityEvent('login_rate_limited', { username, ip });
-      await logLoginEvent('login_blocked', username);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderLogin('Too many attempts. Try again in a few minutes.'));
-    }
-
-    const account = await db.prepare('SELECT * FROM users WHERE username = ?').get(username || '');
-    if (!account || !verifyPassword(password || '', account.password_hash)) {
-      await recordLoginAttempt(username || '', ip, false);
-      logSecurityEvent('login_failed', { username, ip });
-      await logLoginEvent('login_failed', username, account);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderLogin('Incorrect username or password.'));
-    }
-    await recordLoginAttempt(username, ip, true);
-    await logLoginEvent('login', username, account);
+  // Must be the caller's IP, not the socket's. On Vercel every request arrives from the
+  // platform's own proxy, so req.socket.remoteAddress is the same value for everyone,
+  // which would make every per-network limit below one limit shared by the whole internet.
+  const loginIp = getClientIp(req) || 'unknown';
+  const startSession = async (account) => {
+    await logLoginEvent('login', account.username, account);
     const token = await createSession(account);
     res.writeHead(302, {
-      'Set-Cookie': `session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_TTL_MS / 1000)}`,
-      Location: account.must_change_password ? '/change-password' : '/',
+      'Set-Cookie': [
+        `session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_TTL_MS / 1000)}`,
+        'login_req=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0',
+        'login_id=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0',
+      ],
+      Location: usesPassword(account) && account.must_change_password ? '/change-password' : '/',
     });
     return res.end();
+  };
+
+  if (parsed.pathname === '/login' && req.method === 'POST') {
+    const form = await readFormBody(req);
+    const username = (form.username || '').trim().slice(0, 60);
+    if (!username) return sendHtml(res, renderLogin(t(pageLang, 'auth.error_id'), { lang: pageLang }));
+
+    if (form.password !== undefined) {
+      if (await isLoginRateLimited(username, loginIp)) {
+        logSecurityEvent('login_rate_limited', { username, ip: loginIp });
+        await logLoginEvent('login_blocked', username);
+        return sendHtml(res, renderPasswordLogin(pageLang, username, t(pageLang, 'auth.error_rate')));
+      }
+      const account = await accountByUsername(username);
+      const ok = usesPassword(account) && verifyPassword(form.password, account.password_hash);
+      await recordLoginAttempt(username, loginIp, ok);
+      if (ok) return startSession(account);
+      logSecurityEvent('login_failed', { username, ip: loginIp });
+      await logLoginEvent('login_failed', username, account);
+      return sendHtml(res, renderPasswordLogin(pageLang, username, t(pageLang, 'auth.error_login')));
+    }
+    if (usesPassword(await accountByUsername(username))) return sendHtml(res, renderPasswordLogin(pageLang, username));
+
+    const requestToken = parseCookies(req).login_req || LOGIN_CODES.generateRequestToken();
+    // Sending an email takes longer than finding there is nobody to send to. The floor
+    // keeps the response time from giving away what the page itself doesn't say.
+    const [problem] = await Promise.all([
+      requestLoginCode(username, loginIp, requestToken),
+      new Promise(resolve => setTimeout(resolve, 1500)),
+    ]);
+    if (problem) return sendHtml(res, renderLoginCode(pageLang, username, t(pageLang, problem)));
+    res.writeHead(302, {
+      // The ID goes in a cookie rather than the URL, which ends up in request logs.
+      'Set-Cookie': [`login_req=${requestToken}`, `login_id=${encodeURIComponent(username)}`].map(c => `${c}; HttpOnly; Path=/; SameSite=Lax; Max-Age=86400`),
+      Location: '/login/code',
+    });
+    return res.end();
+  }
+
+  if (parsed.pathname === '/login/code' && (req.method === 'GET' || req.method === 'POST')) {
+    const form = req.method === 'POST' ? await readFormBody(req) : null;
+    const username = ((form ? form.username : parseCookies(req).login_id) || '').trim().slice(0, 60);
+    if (!username) { res.writeHead(302, { Location: '/login' }); return res.end(); }
+    if (!form) {
+      rememberLang(res, parsed);
+      return sendHtml(res, renderLoginCode(pageLang, username));
+    }
+    const { account, error } = await checkLoginCode(username, form.code, parseCookies(req).login_req);
+    if (account) return startSession(account);
+    logSecurityEvent('login_code_failed', { ip: loginIp });
+    return sendHtml(res, renderLoginCode(pageLang, username, t(pageLang, error)));
   }
 
   if (parsed.pathname === '/logout' && req.method === 'GET') {
@@ -6740,45 +7152,99 @@ async function handleRequest(req, res) {
     res.writeHead(302, { Location: '/login' });
     return res.end();
   }
-  // Seed accounts (and any account created with a known default password) must rotate
-  // their password before doing anything else — enforced on every request, not just at
-  // login, so navigating away from /change-password can't be used to skip it.
-  if (await requiresPasswordChange(user.userId) && parsed.pathname !== '/change-password' && parsed.pathname !== '/logout') {
+  // A login that has a password (see usesPassword) must replace a seeded or handed-over
+  // one before doing anything else — enforced on every request, not just at login, so navigating away from /change-password can't be used to skip it.
+  const mustChangePassword = await requiresPasswordChange(user.userId);
+  if (mustChangePassword && !['/change-password', '/logout', '/settings/language'].includes(parsed.pathname)) {
     res.writeHead(302, { Location: '/change-password' });
     return res.end();
   }
 
+  if (parsed.pathname === '/change-password' && user.employeeId) {
+    res.writeHead(302, { Location: '/dashboard' }); // employees have no password
+    return res.end();
+  }
   if (parsed.pathname === '/change-password' && req.method === 'GET') {
-    return sendHtml(res, renderChangePassword(null, user.username));
+    return sendHtml(res, renderChangePassword(null, user, mustChangePassword));
   }
 
   if (parsed.pathname === '/change-password' && req.method === 'POST') {
     const form = await readFormBody(req);
+    const lang = langOf(user);
+    const refuse = (key) => sendHtml(res, renderChangePassword(t(lang, key), user, mustChangePassword));
     const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
-    if (!account || !verifyPassword(form.current_password || '', account.password_hash)) {
-      return sendHtml(res, renderChangePassword('Current password is incorrect.', user.username));
+    if (!account || (!mustChangePassword && !verifyPassword(form.current_password || '', account.password_hash))) {
+      return refuse('auth.error_current');
     }
-    if (!form.new_password || form.new_password.length < 8) {
-      return sendHtml(res, renderChangePassword('New password must be at least 8 characters.', user.username));
-    }
-    if (form.new_password !== form.confirm_password) {
-      return sendHtml(res, renderChangePassword('New password and confirmation do not match.', user.username));
-    }
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
-      .run(hashPassword(form.new_password), user.userId);
+    const problem = LOGIN_CODES.newPasswordProblem(form.new_password, form.confirm_password);
+    if (problem) return refuse(problem);
+    if (verifyPassword(form.new_password, account.password_hash)) return refuse('auth.error_same');
+    await db.batch([
+      { sql: 'UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', args: [hashPassword(form.new_password), account.id] },
+      { sql: 'DELETE FROM sessions WHERE user_id = ? AND token <> ?', args: [account.id, parseCookies(req).session] },
+    ]);
     await logActivity('password_changed', user.employeeId);
-    res.writeHead(302, { Location: '/' });
+    res.writeHead(302, { Location: '/dashboard?notice=password_changed' });
     return res.end();
   }
 
+  // --- The email login codes go to. Needs an employee profile to hold the address ---
+  if (parsed.pathname === '/email-setup' || parsed.pathname.startsWith('/email-setup/')) {
+    const employee = user.employeeId && accountEmailOn() ? await getEmployee(user.employeeId) : null;
+    if (!employee) { res.writeHead(302, { Location: '/dashboard' }); return res.end(); }
+    const lang = langOf(user);
+    if (parsed.pathname === '/email-setup' && req.method === 'GET') {
+      return sendHtml(res, renderEmailSetup(user, employee, {
+        other: parsed.searchParams.get('other') === '1',
+      }));
+    }
+    if (parsed.pathname === '/email-setup/send' && req.method === 'POST') {
+      // Lower case, so Name@Gmail.com and name@gmail.com are one address, not a change.
+      const email = ((await readFormBody(req)).email || '').trim().toLowerCase();
+      if (!isValidEmail(email) || email.length > 200) {
+        return sendHtml(res, renderEmailSetup(user, employee, { error: t(lang, 'auth.error_email'), other: true, typed: email }));
+      }
+      if (email === employee.confirmed_email) {
+        // Going back to the address already confirmed: drop the pending change, nothing to prove.
+        await db.batch([
+          { sql: 'UPDATE employees SET email = confirmed_email WHERE id = ?', args: [employee.id] },
+          { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), user.userId] },
+        ]);
+        res.writeHead(302, { Location: '/dashboard' });
+        return res.end();
+      }
+      const problem = await sendEmailCode(user, employee, email);
+      if (problem) return sendHtml(res, renderEmailSetup(user, await getEmployee(employee.id), { error: t(lang, problem), other: true, typed: email }));
+      res.writeHead(302, { Location: '/email-setup/code' });
+      return res.end();
+    }
+    if (parsed.pathname === '/email-setup/code' || parsed.pathname === '/email-setup/confirm') {
+      const pending = await latestEmailCode(user.userId);
+      if (!pending || req.method !== (parsed.pathname === '/email-setup/code' ? 'GET' : 'POST')) {
+        res.writeHead(302, { Location: pending ? '/email-setup/code' : '/email-setup' });
+        return res.end();
+      }
+      if (req.method === 'GET') return sendHtml(res, renderEmailCode(user, pending.email));
+      const problem = await confirmEmailCode(user, employee, (await readFormBody(req)).code);
+      if (problem) return sendHtml(res, renderEmailCode(user, pending.email, t(lang, problem)));
+      res.writeHead(302, { Location: '/dashboard?notice=email_confirmed' });
+      return res.end();
+    }
+  }
+
   if (parsed.pathname === '/settings/language' && req.method === 'POST') {
+    const langCookie = {};
     if (user.role === 'employee') {
       const form = await readFormBody(req);
       const lang = form.lang === 'ta' ? 'ta' : 'en';
       await db.prepare('UPDATE users SET language = ?, language_set = 1 WHERE id = ?').run(lang, user.userId);
+      // So the login pages on this device use it too.
+      langCookie['Set-Cookie'] = langCookieHeader(lang);
       if (lang !== user.language) await logActivity('language_changed', user.employeeId, lang === 'ta' ? 'Tamil' : 'English');
     }
-    res.writeHead(302, { Location: (parsed.searchParams.get('return')) || '/dashboard' });
+    // Only a path on this site: "//other.site" or "/\other.site" would send people elsewhere.
+    const back = parsed.searchParams.get('return') || '';
+    res.writeHead(302, { Location: /^\/(?![/\\])/.test(back) ? back : '/dashboard', ...langCookie });
     return res.end();
   }
 
@@ -6796,6 +7262,15 @@ async function handleRequest(req, res) {
   }
 
   if (parsed.pathname === '/dashboard' && req.method === 'GET') {
+    // Once per login, anyone without a confirmed email is offered the setup screen first.
+    // Marked before it is shown, so "Not now" goes straight through to the dashboard.
+    if (user.employeeId && !user.emailSetupShown && accountEmailOn()) {
+      await db.prepare('UPDATE sessions SET email_setup_shown = 1 WHERE token = ?').run(parseCookies(req).session);
+      if (!user.confirmedEmail) {
+        res.writeHead(302, { Location: '/email-setup' });
+        return res.end();
+      }
+    }
     if (isManagementRole(user)) {
       const dateStr = parsed.searchParams.get('date') || todayStr();
       // Single-day snapshot instead of a live computeDayStatus() call per employee —
@@ -6906,24 +7381,25 @@ async function handleRequest(req, res) {
        AND date(start_date) <= date(?) AND date(end_date) >= date(?)`
     ).get(employeeId, leaveType, endDate, startDate);
     if (duplicate) return showError('You already have a pending request for these dates.');
-    const inserted = await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, leaveType, startDate, endDate, reason.value, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
-    const request = { id: inserted.lastInsertRowid, employee_id: employeeId };
+    ).run(employeeId, leaveType, startDate, endDate, reason.value, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return showError(t(lang, 'notes.err_reapply_done'));
+    const request = { id: filed.result.lastInsertRowid, employee_id: employeeId };
     if (certificate.file) {
-      await runCertificateCheck(await saveCertificate(request, certificate.file));
+      checkCertificateLater(await saveCertificate(request, certificate.file));
     } else if (previous && leaveType === CERTIFICATE_LEAVE_TYPE) {
       // Applying again keeps the certificate from the rejected attempt unless a new one
       // was chosen. It's checked again only if the dates changed.
       const old = (await latestCertificatesByRequest([previous.id])).get(previous.id);
-      if (old) {
+      if (old && !old.purged_at) {
         const sameDates = previous.start_date === startDate && previous.end_date === endDate && previous.leave_type === leaveType;
         const copied = await db.prepare(
           `INSERT INTO leave_certificates (leave_request_id, employee_id, filename, content_type, size_bytes, data, uploaded_at, check_status, check_summary, check_findings, checked_at)
            SELECT ?, employee_id, filename, content_type, size_bytes, data, uploaded_at, ${sameDates ? 'check_status, check_summary, check_findings, checked_at' : "'not_checked', '', '[]', NULL"}
            FROM leave_certificates WHERE id = ?`
         ).run(request.id, old.id);
-        if (!sameDates || old.check_status === 'not_checked' || old.check_status === 'error') await runCertificateCheck(copied.lastInsertRowid);
+        if (!sameDates || old.check_status === 'not_checked' || old.check_status === 'error') checkCertificateLater(copied.lastInsertRowid);
       }
     }
     await logActivity('leave_applied', employeeId, `${leaveType}, ${startDate} to ${endDate} · ${reason.value}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}${certificate.file ? ' · certificate attached' : ''}`);
@@ -6979,7 +7455,7 @@ async function handleRequest(req, res) {
     const certificate = readCertificateFields(form);
     if (certificate.errorKey) return showError(t(lang, certificate.errorKey));
     if (!certificate.file) return showError(t(lang, 'leave.cert_err_type'));
-    await runCertificateCheck(await saveCertificate(request, certificate.file));
+    checkCertificateLater(await saveCertificate(request, certificate.file));
     await logActivity('leave_certificate', employee.id, `Certificate for ${request.leave_type} ${request.start_date} to ${request.end_date}`);
     res.writeHead(302, { Location: '/leave' });
     return res.end();
@@ -6991,6 +7467,10 @@ async function handleRequest(req, res) {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const cert = await db.prepare('SELECT * FROM leave_certificates WHERE id = ?').get(parsed.searchParams.get('id'));
     if (!cert) { res.writeHead(404); return res.end('Not found'); }
+    if (cert.purged_at) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`This certificate was deleted on ${cert.purged_at.slice(0, 10)}, ${CERTIFICATE_RETENTION_DAYS} days after the leave was decided. The check result is still shown on the Leave page.`);
+    }
     res.writeHead(200, {
       'Content-Type': cert.content_type,
       'Content-Length': cert.size_bytes,
@@ -7003,8 +7483,12 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/leave/certificate/check' && req.method === 'POST') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const form = await readFormBody(req);
-    const cert = await db.prepare('SELECT id, leave_request_id FROM leave_certificates WHERE id = ?').get(form.id);
+    const cert = await db.prepare('SELECT id, leave_request_id, purged_at FROM leave_certificates WHERE id = ?').get(form.id);
     if (!cert) { res.writeHead(404); return res.end('Not found'); }
+    if (cert.purged_at) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`This certificate was deleted on ${cert.purged_at.slice(0, 10)}, ${CERTIFICATE_RETENTION_DAYS} days after the leave was decided, so it can't be checked. The earlier check result is still shown on the Leave page.`);
+    }
     await runCertificateCheck(cert.id);
     await logAdminAction(user.username, 'check_certificate', 'leave_request', cert.leave_request_id, `Certificate #${cert.id}`);
     res.writeHead(302, { Location: '/leave' });
@@ -7057,7 +7541,7 @@ async function handleRequest(req, res) {
     // Cuts off last-minute requests: today's permission must be filed with at least 30
     // minutes' notice before the shift starts, not scrambled in right beforehand. Applying
     // again for the same date after a rejection is exempt — the first request was on time.
-    const refiling = previous && previous.date === date;
+    const refiling = refilingWaiverApplies(previous, date, todayStr());
     if (date === todayStr() && !refiling) {
       const shift = getShiftForDate(employee, date);
       const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
@@ -7071,9 +7555,10 @@ async function handleRequest(req, res) {
     if (duplicate) {
       return rejectWithError('You already have a pending request for this date.');
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO permission_requests (employee_id, date, leave_time, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, date, leaveTime, reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employeeId, date, leaveTime, reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return rejectWithError(t(lang, 'notes.err_reapply_done'));
     await logActivity('permission_applied', employeeId, `Leave at ${leaveTime} on ${date} · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/permission?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7134,15 +7619,23 @@ async function handleRequest(req, res) {
     const reapply = await resolveReapply('correction_requests', form.previous_request_id, employee.id);
     const previous = reapply.previous || null;
     const reasonCheck = cleanNote(request.reason);
-    const error = reapply.errorKey ? { key: reapply.errorKey }
+    let error = reapply.errorKey ? { key: reapply.errorKey }
       : reasonCheck.error ? { key: reasonCheck.error === 'notes.err_too_long' ? 'notes.err_too_long' : 'corrections.err_reason', vars: { max: NOTE_MAX_LENGTH } }
-      : await validateCorrection(employee, request, { refiling: !!previous && previous.date === request.date });
+      : await validateCorrection(employee, request, { refiling: refilingWaiverApplies(previous, request.date, todayStr()) });
+    // With no decision date there's no window to name, so the plain month error stands.
+    const windowClosedOn = previous && previous.date === request.date ? refileWaiverEnds(previous) : null;
+    if (error && error.key === 'corrections.err_other_month' && windowClosedOn) {
+      error = { key: 'corrections.refile_closed', vars: { date: windowClosedOn } };
+    }
     if (error) {
       return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, error, { ...request, previous }));
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO correction_requests (employee_id, date, kind, check_in_time, check_out_time, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(employee.id, request.date, request.kind, request.check_in_time, request.check_out_time, request.reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employee.id, request.date, request.kind, request.check_in_time, request.check_out_time, request.reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) {
+      return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, { key: 'notes.err_reapply_done' }, { ...request, previous }));
+    }
     await logActivity('correction_applied', employee.id, [request.date,
       request.check_in_time && `in ${request.check_in_time}`, request.check_out_time && `out ${request.check_out_time}`,
       request.reason, previous && `applied again after #${previous.id} was rejected`].filter(Boolean).join(' · '));
@@ -7264,9 +7757,10 @@ async function handleRequest(req, res) {
       res.writeHead(302, { Location: '/overtime' });
       return res.end();
     }
-    await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       'INSERT INTO overtime_requests (employee_id, date, planned_hours, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(employeeId, date, Number(plannedHours), reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null);
+    ).run(employeeId, date, Number(plannedHours), reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
+    if (filed.duplicate) return showError(t(lang, 'notes.err_reapply_done'));
     await logActivity('overtime_applied', employeeId, `${date}, ${plannedHours}h planned · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/overtime?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7438,11 +7932,16 @@ async function handleRequest(req, res) {
     // Same trip, so the same stops, rate and amount it was first submitted with, and the
     // same photos copied onto the new attempt.
     const now = formatTimestamp(new Date());
-    const inserted = await db.prepare(
+    const filed = await insertFollowUp(() => db.prepare(
       `INSERT INTO field_trips (employee_id, date, recorded_at, from_address, to_address, distance_km, reason, previous_request_id, stops, round_trip, rate_per_km, amount)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(previous.employee_id, previous.date, now, previous.from_address, previous.to_address, previous.distance_km, reason.value, previous.id,
-      previous.stops || null, previous.round_trip || 0, previous.rate_per_km == null ? null : previous.rate_per_km, previous.amount == null ? null : previous.amount);
+      previous.stops || null, previous.round_trip || 0, previous.rate_per_km == null ? null : previous.rate_per_km, previous.amount == null ? null : previous.amount));
+    if (filed.duplicate) {
+      const trips = await db.prepare('SELECT * FROM field_trips WHERE employee_id = ? ORDER BY id DESC LIMIT 20').all(user.employeeId);
+      return sendHtml(res, await renderFieldTrip(user.employeeId, trips, user, t(lang, 'notes.err_reapply_done')));
+    }
+    const inserted = filed.result;
     await db.prepare(
       `INSERT INTO field_trip_photos (trip_id, employee_id, filename, content_type, size_bytes, data, uploaded_at)
        SELECT ?, employee_id, filename, content_type, size_bytes, data, uploaded_at FROM field_trip_photos WHERE trip_id = ? ORDER BY id`
@@ -7486,22 +7985,27 @@ async function handleRequest(req, res) {
     return res.end();
   }
 
+  // The one time a manager's login code is on screen. Rendered straight from the POST that
+  // made it, and kept out of the browser's cache.
+  async function showLoginCode(employeeId, signedOut) {
+    const account = await db.prepare('SELECT * FROM users WHERE employee_id = ?').get(employeeId);
+    const code = await issueManagerCode(account);
+    // Derived from the request itself rather than a fixed constant — this app has no
+    // single canonical hostname (custom domain vs. the vercel.app one), so whichever
+    // host the admin is actually browsing on is the one the employee should be told.
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    res.setHeader('Cache-Control', 'no-store');
+    const details = { ...(await getEmployee(employeeId)), code, signedOut, loginUrl: `${proto}://${req.headers.host}` };
+    return sendHtml(res, await renderEmployeeRegistration(user, null, details));
+  }
+
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'GET') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
-    const createdId = parsed.searchParams.get('created');
-    let justCreated = createdId ? await getEmployee(createdId) : null;
-    if (justCreated) {
-      // Derived from the request itself rather than a fixed constant — this app has no
-      // single canonical hostname (custom domain vs. the vercel.app one), so whichever
-      // host the admin is actually browsing on is the one the employee should be told.
-      const proto = req.headers['x-forwarded-proto'] || 'https';
-      justCreated = { ...justCreated, loginUrl: `${proto}://${req.headers.host}` };
-    }
     const renamedEmployee = await getEmployee(parsed.searchParams.get('renamed'));
     const renamed = renamedEmployee
       ? { id: renamedEmployee.id, name: renamedEmployee.name, from: parsed.searchParams.get('from') || '' }
       : null;
-    return sendHtml(res, await renderEmployeeRegistration(user, null, justCreated, renamed));
+    return sendHtml(res, await renderEmployeeRegistration(user, null, null, renamed));
   }
 
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'POST') {
@@ -7565,8 +8069,9 @@ async function handleRequest(req, res) {
           args: [id, type, DEFAULT_LEAVE_BALANCE[type]],
         })),
         {
-          sql: 'INSERT INTO users (username, password_hash, role, employee_id, must_change_password) VALUES (?, ?, ?, ?, 1)',
-          args: [id, hashPassword('password123'), accountRole, id],
+          sql: 'INSERT INTO users (username, password_hash, role, employee_id, must_change_password) VALUES (?, ?, ?, ?, 0)',
+          // The column can't be empty, so it holds a password nobody knows.
+          args: [id, hashPassword(crypto.randomBytes(32).toString('hex')), accountRole, id],
         },
       ]);
     } catch (err) {
@@ -7578,27 +8083,30 @@ async function handleRequest(req, res) {
       throw err;
     }
     await logAdminAction(user.username, 'add_employee', 'employee', id, `${name} (${accountRole})`);
-    // Back to this form (not straight to the dashboard) so the admin sees the new
-    // login details immediately, in the one place they need to copy them from.
-    res.writeHead(302, { Location: `/admin/employee-registration?created=${encodeURIComponent(id)}` });
-    return res.end();
+    // This form again (not the dashboard) so the admin sees the new login details
+    // immediately, in the one place they need to copy them from.
+    return showLoginCode(id, false);
   }
 
-  if (parsed.pathname === '/admin/employee/reset-password' && req.method === 'POST') {
+  if (parsed.pathname === '/admin/employee/login-code' && req.method === 'POST') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const form = await readFormBody(req);
     const employeeId = form.employee_id;
     const employee = await getEmployee(employeeId);
     if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
-    // Same contract as a brand-new account: a known default, forced to change at next
-    // login. Also revokes any session the employee currently holds — if the reset was
-    // requested because the account is compromised or the phone was lost, leaving an
-    // old session alive would defeat the point.
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE employee_id = ?').run(hashPassword('password123'), employeeId);
-    await db.prepare('DELETE FROM sessions WHERE employee_id = ?').run(employeeId);
-    await logAdminAction(user.username, 'reset_password', 'employee', employeeId, employee.name);
-    res.writeHead(302, { Location: `/admin/employee-registration?created=${encodeURIComponent(employeeId)}` });
-    return res.end();
+    const account = await db.prepare('SELECT id FROM users WHERE employee_id = ?').get(employeeId);
+    if (!account) { res.writeHead(404); return res.end('This employee has no login'); }
+    // Also revokes any session the employee currently holds: if this is because the phone
+    // was lost, leaving it signed in would defeat the point.
+    // The confirmed email goes too: if someone else switched it to their own address, they
+    // would otherwise keep getting this person's login codes. They confirm one again.
+    await db.batch([
+      { sql: 'DELETE FROM sessions WHERE employee_id = ?', args: [employeeId] },
+      { sql: 'UPDATE employees SET confirmed_email = NULL WHERE id = ?', args: [employeeId] },
+      { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), account.id] },
+    ]);
+    await logAdminAction(user.username, 'give_login_code', 'employee', employeeId, employee.name);
+    return showLoginCode(employeeId, true);
   }
 
   // Two trust levels, same shape as /api/punch: an employee's own logged-in session
@@ -7773,6 +8281,15 @@ async function handleRequest(req, res) {
     await db.prepare(
       'UPDATE employees SET name = ?, shift_start = ?, shift_end = ?, shift_custom = ?, date_joined = ?, role = ?, designation = ?, branch = ?, reports_to = ?, mobile = ?, email = ? WHERE id = ?'
     ).run(name, shift.start, shift.end, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email || null, employeeId);
+    if (email !== (employee.email || '')) {
+      // A code already sent was for the address just replaced. The confirmed address keeps
+      // working until the employee confirms the new one; removing the email removes both.
+      await db.prepare('UPDATE email_codes SET used_at = ? WHERE used_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)').run(Date.now(), employeeId);
+      if (!email) {
+        await db.prepare('UPDATE employees SET confirmed_email = NULL WHERE id = ?').run(employeeId);
+        await db.prepare('UPDATE login_codes SET used_at = ? WHERE used_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)').run(Date.now(), employeeId);
+      }
+    }
     if (newId !== employeeId) {
       try {
         await db.batch(renameEmployeeStatements(employeeId, newId));
