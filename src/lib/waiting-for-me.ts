@@ -31,6 +31,27 @@ function one(v: unknown): Row | null {
   return (v as Row) ?? null;
 }
 
+const num = (v: unknown): number | null => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const nameOf = (v: unknown): string | null => str(one(v)?.full_name as string) || null;
+/** Joins the non-empty parts; null when there are none. */
+const join = (...parts: unknown[]): string | null => {
+  const out = parts.map((p) => (typeof p === "string" ? p.trim() : "")).filter(Boolean).join(" — ");
+  return out || null;
+};
+const fact = (label: string, value: unknown) => (typeof value === "string" && value.trim() ? [{ label, value: value.trim() }] : []);
+const qty = (n: unknown, unit: unknown) => (n == null ? undefined : `${Number(n).toLocaleString("en-IN")}${unit ? ` ${String(unit)}` : ""}`);
+const MAX_LINES = 5;
+/** First few item lines and the total count, from an embedded items array. */
+function itemLines(rows: unknown, map: (r: Row) => { name: string; qty?: string; amount?: number | null }) {
+  const all = Array.isArray(rows) ? (rows as Row[]) : [];
+  return { lines: all.slice(0, MAX_LINES).map(map), line_count: all.length };
+}
+const dateOnly = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 10) : null);
+const fmtDate = (v: unknown) => {
+  const d = dateOnly(v);
+  return d ? new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "";
+};
+
 const patch = (url: string, body?: Record<string, unknown>) => ({ method: "PATCH" as const, url, body });
 const post = (url: string, body?: Record<string, unknown>) => ({ method: "POST" as const, url, body });
 
@@ -72,7 +93,9 @@ export async function loadWaitingForMe(
     inline = false,
     decision?: WaitingDecision,
     lateAfterMs?: number,
+    details?: Partial<WaitingItem>,
   ): WaitingItem => ({
+    ...(details ?? {}),
     id: `${k}-${String(id)}`,
     kind: k,
     label,
@@ -96,7 +119,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("approval_requests")
-          .select("id, approval_type, entity_type, entity_id, entity_reference, requested_at, created_at, expires_at, metadata")
+          .select("id, approval_type, entity_type, entity_id, entity_reference, reason, requested_at, created_at, expires_at, metadata, requester:users!approval_requests_requested_by_fkey(full_name)")
           .eq("status", "pending")
           .order("requested_at", { ascending: true })
           .limit(100),
@@ -106,16 +129,51 @@ export async function loadWaitingForMe(
           .map((r) => {
             const t = r.approval_type as string;
             const meta = (r.metadata as Row) ?? {};
-            if (t === "comp_request")
-              return mk("approval_request", "Comp booking", r.id, `Comp request · ${str(r.entity_reference, str(meta.booking_number, "booking"))}`, `${str(meta.requested_by_name, "Someone")} · ${str(meta.space_name)}`, "/approvals", r.requested_at ?? r.created_at, true);
-            if (t === "escalation_reduction" || t === "escalation_waiver")
-              return mk("approval_request", "Escalation change", r.id, `${t === "escalation_waiver" ? "Escalation waiver" : "Escalation reduction"} · ${str(meta.parent_contract_number, "contract")}`, `${meta.parent_escalation_percentage ?? "?"}% → ${meta.proposed_escalation_percentage ?? "?"}%`, "/approvals", r.requested_at ?? r.created_at, true);
+            const by = nameOf(r.requester) ?? (str(meta.requested_by_name) || null);
+            const openFor = r.entity_type === "contract" ? `/contracts/${r.entity_id}` : r.entity_type === "booking" ? `/bookings/${r.entity_id}` : "/approvals";
+            const decide: WaitingDecision = {
+              approve: patch(`/api/approval-requests/${r.id}`, { action: "approve" }),
+              reject: { request: patch(`/api/approval-requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
+            };
+            const when = r.requested_at ?? r.created_at;
+            if (t === "comp_request") {
+              const ref = str(r.entity_reference, str(meta.booking_number, "booking"));
+              return mk("approval_request", "Comp booking", r.id, `Free booking · ${ref}`, `${by ?? "Someone"} · ${str(meta.space_name)}`, openFor, when, true, decide, undefined, {
+                purpose: join(meta.reason_label, meta.details, r.reason),
+                requested_by: by,
+                amount: num(meta.total_amount_with_gst),
+                someone_waiting: true,
+                facts: [...fact("Booking", ref), ...fact("Space", meta.space_name), ...fact("Value waived", meta.total_amount_with_gst != null ? inr(meta.total_amount_with_gst) : "")],
+              });
+            }
+            if (t === "escalation_reduction" || t === "escalation_waiver") {
+              const contract = str(meta.parent_contract_number, "contract");
+              return mk("approval_request", "Escalation change", r.id, `${t === "escalation_waiver" ? "Waive the renewal increase" : "Lower the renewal increase"} · ${contract}`, `${meta.parent_escalation_percentage ?? "?"}% → ${meta.proposed_escalation_percentage ?? "?"}%`, openFor, when, true, decide, undefined, {
+                purpose: str(r.reason) || null,
+                requested_by: by,
+                someone_waiting: true,
+                self_explaining: true,
+                facts: [
+                  ...fact("Renewal of", contract),
+                  ...fact("Increase", `${meta.parent_escalation_percentage ?? "?"}% → ${meta.proposed_escalation_percentage ?? "?"}%`),
+                  ...fact("Monthly rate", meta.parent_subtotal != null && meta.proposed_subtotal != null ? `${inr(meta.parent_subtotal)} → ${inr(meta.proposed_subtotal)}` : ""),
+                ],
+                warning: "The renewal can't be activated until this is decided.",
+              });
+            }
             if (t === "voucher_replacement")
-              return mk("approval_request", "Voucher replacement", r.id, `Voucher replacement · ${str(r.entity_reference, str(meta.contract_number, "contract"))} seat ${meta.seat_number ?? "?"}`, `${str(meta.requested_by_name, "Someone")} · ${str(meta.seat_occupant_email)}`, "/approvals", r.requested_at ?? r.created_at, true, {
-                approve: patch(`/api/approval-requests/${r.id}`, { action: "approve" }),
-                reject: { request: patch(`/api/approval-requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
-              }, VOUCHER_REPLACEMENT_LATE_AFTER_MS);
-            return mk("approval_request", "WiFi voucher", r.id, "WiFi voucher request", `${str(meta.requested_by_name, "Someone")} · ${str(meta.location_name)}`, "/vouchers", r.requested_at ?? r.created_at, true);
+              return mk("approval_request", "Voucher replacement", r.id, `Voucher replacement · ${str(r.entity_reference, str(meta.contract_number, "contract"))} seat ${meta.seat_number ?? "?"}`, `${by ?? "Someone"} · ${str(meta.seat_occupant_email)}`, openFor, when, true, decide, VOUCHER_REPLACEMENT_LATE_AFTER_MS, {
+                purpose: join(meta.reason_label, meta.details, r.reason),
+                requested_by: by,
+                someone_waiting: true,
+                facts: [...fact("Contract", str(r.entity_reference, str(meta.contract_number))), ...fact("Seat", meta.seat_number != null ? String(meta.seat_number) : ""), ...fact("Member", meta.seat_occupant_email)],
+              });
+            return mk("approval_request", "WiFi voucher", r.id, "WiFi voucher request", `${by ?? "Someone"} · ${str(meta.location_name)}`, "/vouchers", when, true, undefined, undefined, {
+              purpose: join(meta.reason_label, meta.details, r.reason),
+              requested_by: by,
+              someone_waiting: true,
+              facts: fact("Location", meta.location_name),
+            });
           }),
     ),
   );
@@ -128,14 +186,39 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("vendor_bills")
-            .select("id, bill_number, total_amount, created_at, procurement_vendors(name)")
+            .select("id, bill_number, invoice_number, invoice_date, due_date, total_amount, notes, created_at, out_of_tolerance, variance_percent, invoice_check, invoice_file_url, procurement_vendors(name), creator:users!vendor_bills_created_by_fkey(full_name), purchase_orders(po_number, notes, total_amount_with_gst, purchase_order_items(item_name, quantity_ordered, unit, total_amount), purchase_requests!purchase_orders_pr_id_fkey(notes, service_item_name))")
             .eq("approval_status", "pending")
             .order("created_at", { ascending: true })
             .limit(100),
         (rows) =>
-          rows.map((r) =>
-            mk("vendor_bill", "Vendor bill", r.id, `${str(r.bill_number, "Bill")} — approval needed`, `${str(one(r.procurement_vendors)?.name as string, "Vendor")} · ${inr(r.total_amount)}`, `/procurement/bills/${r.id}`, r.created_at, true),
-          ),
+          rows.map((r) => {
+            const vendor = str(one(r.procurement_vendors)?.name as string, "Vendor");
+            const po = one(r.purchase_orders);
+            const pr = one(po?.purchase_requests);
+            const check = (r.invoice_check as { confidence?: string; findings?: { message?: string }[] } | null) ?? null;
+            const flagged = check && check.confidence === "low" ? str(check.findings?.[0]?.message) : "";
+            const over = r.out_of_tolerance ? `This bill is ${num(r.variance_percent) ?? "?"}% away from its PO, so it must be opened and acknowledged.` : "";
+            return mk("vendor_bill", "Vendor bill", r.id, `${str(r.bill_number, "Bill")} — approval needed`, `${vendor} · ${inr(r.total_amount)}`, `/procurement/bills/${r.id}`, r.created_at, true,
+              // A bill outside its PO tolerance needs the acknowledgement on its own page.
+              r.out_of_tolerance ? undefined : {
+                approve: patch(`/api/procurement/bills/${r.id}`, { action: "approve" }),
+                pick: "payment_batch",
+                reject: { request: patch(`/api/procurement/bills/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
+              }, undefined, {
+              purpose: join(r.notes) ?? join(po?.notes) ?? join(pr?.notes, pr?.service_item_name),
+              requested_by: nameOf(r.creator),
+              amount: num(r.total_amount),
+              due_date: dateOnly(r.due_date),
+              facts: [
+                ...fact("Vendor", vendor),
+                ...fact("Invoice", [str(r.invoice_number), fmtDate(r.invoice_date)].filter(Boolean).join(" · ")),
+                ...fact("PO", po ? `${str(po.po_number)}${po.total_amount_with_gst != null ? ` · ${inr(po.total_amount_with_gst)}` : ""}` : "No PO"),
+                ...fact("Invoice copy", r.invoice_file_url ? "Attached" : "Not attached"),
+              ],
+              ...itemLines(po?.purchase_order_items, (i) => ({ name: str(i.item_name, "Item"), qty: qty(i.quantity_ordered, i.unit), amount: num(i.total_amount) })),
+              warning: over || flagged || null,
+            });
+          }),
       ),
     );
 
@@ -146,7 +229,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("purchase_requests")
-          .select("id, pr_number, total_estimated_amount, created_at, department, notes")
+          .select("id, pr_number, total_estimated_amount, created_at, department, notes, service_item_name, requester:users!purchase_requests_requested_by_fkey(full_name), locations!purchase_requests_location_id_fkey(name), purchase_request_items(item_name, quantity, unit, total_estimated)")
           .eq("status", "submitted")
           .is("facility_issue_id", null)
           .order("created_at", { ascending: true })
@@ -158,6 +241,12 @@ export async function loadWaitingForMe(
             mk("material_request", "Material request", r.id, `${str(r.pr_number, "Request")} — approval needed`, `${str(r.department, "Request")} · ${inr(r.total_estimated_amount)}`, `/procurement/requests/${r.id}`, r.created_at, false, {
               approve: patch(`/api/procurement/requests/${r.id}`, { action: "approve" }),
               reject: { request: patch(`/api/procurement/requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["rejection_reason"], minLength: 1 },
+            }, undefined, {
+              purpose: join(r.notes) ?? join(r.service_item_name),
+              requested_by: nameOf(r.requester),
+              amount: num(r.total_estimated_amount),
+              facts: [...fact("Department", r.department), ...fact("Location", one(r.locations)?.name as string)],
+              ...itemLines(r.purchase_request_items, (i) => ({ name: str(i.item_name, "Item"), qty: qty(i.quantity, i.unit), amount: num(i.total_estimated) })),
             }),
           ),
     ),
@@ -174,7 +263,10 @@ export async function loadWaitingForMe(
         for (const r of waiting) {
           if (!eligibleApprovers(people, r, threshold).some((p) => p.id === user.id)) continue;
           items.push(
-            mk("task_spend", "Task spend", r.id, `${r.pr_number} — approval needed`, `${r.notes ?? "Task spend"} · ${inr(r.total_estimated_amount)}`, `/facility/issues/${r.facility_issue_id}?focus=spend`, r.created_at, true),
+            mk("task_spend", "Task spend", r.id, `${r.pr_number} — approval needed`, `${r.notes ?? "Task spend"} · ${inr(r.total_estimated_amount)}`, `/facility/issues/${r.facility_issue_id}?focus=spend`, r.created_at, true, undefined, undefined, {
+              purpose: r.notes ?? null,
+              amount: num(r.total_estimated_amount),
+            }),
           );
         }
       } catch (e) {
@@ -192,13 +284,23 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("purchase_orders")
-            .select("id, po_number, advance_amount, created_at")
+            .select("id, po_number, advance_amount, advance_notes, advance_payment_mode, total_amount_with_gst, notes, created_at, procurement_vendors!purchase_orders_vendor_id_fkey(name), orderer:users!purchase_orders_ordered_by_fkey(full_name), purchase_order_items(item_name, quantity_ordered, unit, total_amount)")
             .eq("advance_approval_status", "pending_review")
             .order("created_at", { ascending: true })
             .limit(100),
         (rows) => rows.map((r) => mk("po_advance", "PO advance", r.id, `${str(r.po_number, "PO")} — advance needs approval`, inr(r.advance_amount), `/procurement/orders/${r.id}`, r.created_at, false, {
         approve: patch(`/api/procurement/orders/${r.id}`, { action: "approve_advance" }),
         reject: { request: patch(`/api/procurement/orders/${r.id}`, { action: "reject_advance" }), label: "Reject", reasonKeys: [], minLength: 0 },
+      }, undefined, {
+        purpose: join(r.advance_notes) ?? join(r.notes),
+        requested_by: nameOf(r.orderer),
+        amount: num(r.advance_amount),
+        facts: [
+          ...fact("Vendor", one(r.procurement_vendors)?.name as string),
+          ...fact("PO total", r.total_amount_with_gst != null ? inr(r.total_amount_with_gst) : ""),
+          ...fact("Paid by", str(r.advance_payment_mode).replace(/_/g, " ")),
+        ],
+        ...itemLines(r.purchase_order_items, (i) => ({ name: str(i.item_name, "Item"), qty: qty(i.quantity_ordered, i.unit), amount: num(i.total_amount) })),
       })),
       ),
     );
@@ -207,8 +309,23 @@ export async function loadWaitingForMe(
   jobs.push(
     kind(
       "stock_transfer",
-      () => admin.from("stock_transfers").select("id, transfer_number, created_at").eq("status", "pending_approval").order("created_at", { ascending: true }).limit(100),
-      (rows) => rows.map((r) => mk("stock_transfer", "Stock transfer", r.id, `${str(r.transfer_number, "Transfer")} — approval needed`, "Stock transfer", `/procurement/transfers/${r.id}`, r.created_at)),
+      () =>
+        admin
+          .from("stock_transfers")
+          .select("id, transfer_number, notes, created_at, from_location:locations!stock_transfers_from_location_id_fkey(name), to_location:locations!stock_transfers_to_location_id_fkey(name), initiator:users!stock_transfers_initiated_by_fkey(full_name), stock_transfer_items(item_name, unit, quantity_requested, quantity_sent)")
+          .eq("status", "pending_approval")
+          .order("created_at", { ascending: true })
+          .limit(100),
+      (rows) =>
+        rows.map((r) => {
+          const route = [str(one(r.from_location)?.name as string), str(one(r.to_location)?.name as string)].filter(Boolean).join(" → ");
+          return mk("stock_transfer", "Stock transfer", r.id, `${str(r.transfer_number, "Transfer")} — approval needed`, route || "Stock transfer", `/procurement/transfers/${r.id}`, r.created_at, false, undefined, undefined, {
+            purpose: join(r.notes),
+            requested_by: nameOf(r.initiator),
+            facts: fact("From → to", route),
+            ...itemLines(r.stock_transfer_items, (i) => ({ name: str(i.item_name, "Item"), qty: qty(i.quantity_requested ?? i.quantity_sent, i.unit) })),
+          });
+        }),
     ),
   );
 
@@ -219,7 +336,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("electricity_bills")
-          .select("id, landlord_bill_number, landlord_total_amount, bill_month, bill_year, created_at, locations(name)")
+          .select("id, landlord_bill_number, landlord_bill_date, landlord_total_amount, bill_month, bill_year, created_at, locations(name), creator:users!electricity_bills_created_by_fkey(full_name)")
           .eq("bill_side", "landlord")
           .eq("status", "draft")
           .order("created_at", { ascending: true })
@@ -228,6 +345,11 @@ export async function loadWaitingForMe(
         rows.map((r) =>
           mk("electricity_bill", "Electricity bill", r.id, `${str(r.landlord_bill_number, "Landlord bill")} — approval needed`, `${str(one(r.locations)?.name as string, "Location")} · ${r.bill_month}/${r.bill_year} · ${inr(r.landlord_total_amount)}`, "/procurement/electricity", r.created_at, false, {
             approve: post(`/api/electricity-bills/${r.id}/approve`),
+          }, undefined, {
+            requested_by: nameOf(r.creator),
+            amount: num(r.landlord_total_amount),
+            self_explaining: true,
+            facts: [...fact("Location", one(r.locations)?.name as string), ...fact("Month", `${r.bill_month}/${r.bill_year}`), ...fact("Bill date", fmtDate(r.landlord_bill_date))],
           }),
         ),
     ),
@@ -247,7 +369,11 @@ export async function loadWaitingForMe(
             .is("deposit_waiver_verified_at", null)
             .order("deposit_waiver_requested_at", { ascending: true })
             .limit(100),
-        (rows) => rows.map((r) => mk("deposit_waiver", "Deposit waiver", r.id, `${str(r.proposal_number, "Proposal")} — zero deposit`, `${inr(r.total_amount)}/mo · waiting for the code`, `/proposals/${r.id}`, r.deposit_waiver_requested_at)),
+        (rows) => rows.map((r) => mk("deposit_waiver", "Deposit waiver", r.id, `${str(r.proposal_number, "Proposal")} — zero deposit`, `${inr(r.total_amount)}/mo · waiting for the code`, `/proposals/${r.id}`, r.deposit_waiver_requested_at, false, undefined, undefined, {
+          someone_waiting: true,
+          facts: [...fact("Proposal", str(r.proposal_number)), ...fact("Monthly", `${inr(r.total_amount)}/mo`)],
+          warning: "Approving needs the code sent to you, so it opens the proposal.",
+        })),
       ),
     );
 
@@ -258,13 +384,19 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("waiver_requests")
-          .select("id, booking_id, waiver_amount, waiver_type, created_at, bookings(booking_number)")
+          .select("id, booking_id, waiver_amount, waiver_type, note, created_at, bookings(booking_number), requester:users!waiver_requests_requester_id_fkey(full_name)")
           .eq("status", "pending")
           .order("created_at", { ascending: true })
           .limit(100),
       (rows) =>
         rows.map((r) =>
-          mk("booking_waiver", "Charge waiver", r.id, `Waiver · ${str(one(r.bookings)?.booking_number as string, "booking")}`, `${str(r.waiver_type)} · ${inr(r.waiver_amount)}`, `/bookings/${r.booking_id}`, r.created_at),
+          mk("booking_waiver", "Charge waiver", r.id, `Waiver · ${str(one(r.bookings)?.booking_number as string, "booking")}`, `${str(r.waiver_type)} · ${inr(r.waiver_amount)}`, `/bookings/${r.booking_id}`, r.created_at, false, undefined, undefined, {
+            purpose: join(r.note),
+            requested_by: nameOf(r.requester),
+            amount: num(r.waiver_amount),
+            someone_waiting: true,
+            facts: [...fact("Booking", one(r.bookings)?.booking_number as string), ...fact("Waiver", str(r.waiver_type).replace(/_/g, " "))],
+          }),
         ),
     ),
   );
@@ -276,7 +408,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("employee_leave_requests")
-          .select("id, leave_type, days_count, from_date, created_at, employees(full_name)")
+          .select("id, leave_type, days_count, from_date, to_date, reason, created_at, employees(full_name)")
           .eq("status", "pending")
           .order("created_at", { ascending: true })
           .limit(100),
@@ -285,6 +417,11 @@ export async function loadWaitingForMe(
           mk("leave", "Leave", r.id, `${str(one(r.employees)?.full_name as string, "Employee")} — leave`, `${String(r.leave_type ?? "").toUpperCase()} · ${r.days_count} day(s) from ${str(r.from_date)}`, "/payroll/leaves", r.created_at, false, {
             approve: patch(`/api/payroll/leaves/${r.id}`, { status: "approved" }),
             reject: { request: patch(`/api/payroll/leaves/${r.id}`, { status: "rejected" }), label: "Reject", reasonKeys: ["review_note"], minLength: 0 },
+          }, undefined, {
+            purpose: join(r.reason),
+            requested_by: str(one(r.employees)?.full_name as string) || null,
+            self_explaining: true,
+            facts: [...fact("Type", String(r.leave_type ?? "").toUpperCase()), ...fact("Dates", `${fmtDate(r.from_date)}${r.to_date && r.to_date !== r.from_date ? ` to ${fmtDate(r.to_date)}` : ""}`), ...fact("Days", String(r.days_count ?? ""))],
           }),
         ),
     ),
@@ -298,7 +435,7 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("petty_cash_requests")
-            .select("id, request_number, amount_requested, created_by, created_at")
+            .select("id, request_number, amount_requested, purpose, created_by, created_at, creator:users!petty_cash_requests_created_by_fkey(full_name)")
             .eq("status", "pending")
             .order("created_at", { ascending: true })
             .limit(100),
@@ -308,6 +445,10 @@ export async function loadWaitingForMe(
             .map((r) => mk("petty_request", "Petty cash fund", r.id, `${str(r.request_number, "Request")} — fund request`, inr(r.amount_requested), "/petty-cash?tab=approvals", r.created_at, false, {
               approve: patch(`/api/petty-cash/requests/${r.id}`, { action: "approve" }),
               reject: { request: patch(`/api/petty-cash/requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 1 },
+            }, undefined, {
+              purpose: join(r.purpose),
+              requested_by: nameOf(r.creator),
+              amount: num(r.amount_requested),
             })),
       ),
     );
@@ -319,7 +460,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("petty_cash_entries")
-          .select("id, entry_number, amount, status, submitted_by, created_at")
+          .select("id, entry_number, amount, description, date, status, submitted_by, created_at, submitter:users!petty_cash_entries_submitted_by_fkey(full_name)")
           .in("status", isAdmin ? ["pending_manager", "pending_admin"] : ["pending_manager"])
           .order("created_at", { ascending: true })
           .limit(100),
@@ -329,6 +470,11 @@ export async function loadWaitingForMe(
           .map((r) => mk("petty_entry", "Petty cash expense", r.id, `${str(r.entry_number, "Expense")} — approval needed`, inr(r.amount), "/petty-cash?tab=approvals", r.created_at, false, {
             approve: patch(`/api/petty-cash/entries/${r.id}`, { action: "approve" }),
             reject: { request: patch(`/api/petty-cash/entries/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 1 },
+          }, undefined, {
+            purpose: join(r.description),
+            requested_by: nameOf(r.submitter),
+            amount: num(r.amount),
+            facts: [...fact("Spent on", fmtDate(r.date)), ...fact("Step", r.status === "pending_admin" ? "Final approval" : "First approval")],
           })),
     ),
   );
@@ -340,7 +486,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("refund_requests")
-          .select("id, amount_requested, requested_at, bookings(booking_number)")
+          .select("id, amount_requested, reason, details, requested_at, bookings(booking_number), requester:users!refund_requests_requested_by_fkey(full_name)")
           .eq("status", "pending_approval")
           .order("requested_at", { ascending: true })
           .limit(100),
@@ -349,6 +495,12 @@ export async function loadWaitingForMe(
           mk("refund", "Cancellation refund", r.id, `Refund · ${str(one(r.bookings)?.booking_number as string, "booking")}`, inr(r.amount_requested), "/billing?tab=refunds", r.requested_at, false, {
             approve: patch(`/api/refund-requests/${r.id}/approve`),
             reject: { request: patch(`/api/refund-requests/${r.id}/reject`), label: "Reject", reasonKeys: ["rejected_reason"], minLength: 1 },
+          }, undefined, {
+            purpose: join(str(r.reason).replace(/_/g, " "), r.details),
+            requested_by: nameOf(r.requester),
+            amount: num(r.amount_requested),
+            someone_waiting: true,
+            facts: fact("Booking", one(r.bookings)?.booking_number as string),
           }),
         ),
     ),
@@ -362,7 +514,7 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("proposal_deposit_refunds")
-            .select("id, amount, requested_by, requested_at, proposals(proposal_number)")
+            .select("id, amount, reason, requested_by, requested_at, bank_account_name, proposals(proposal_number), requester:users!proposal_deposit_refunds_requested_by_fkey(full_name)")
             .eq("status", "pending_approval")
             .order("requested_at", { ascending: true })
             .limit(100),
@@ -373,6 +525,12 @@ export async function loadWaitingForMe(
             mk("deposit_refund", "Deposit refund", r.id, `Deposit refund · ${str(one(r.proposals)?.proposal_number as string, "proposal")}`, inr(r.amount), "/accounting?tab=vendor-payments", r.requested_at, false, {
               approve: post(`/api/deposit-refunds/${r.id}/approve`),
               reject: { request: post(`/api/deposit-refunds/${r.id}/reject`), label: "Reject", reasonKeys: ["reason"], minLength: 10 },
+            }, undefined, {
+              purpose: join(r.reason),
+              requested_by: nameOf(r.requester),
+              amount: num(r.amount),
+              someone_waiting: true,
+              facts: [...fact("Proposal", one(r.proposals)?.proposal_number as string), ...fact("Paid to", r.bank_account_name)],
             }),
           ),
       ),
@@ -386,7 +544,7 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("exit_settlements")
-            .select("id, refund_amount, transfer_amount, cleared_by, cleared_at, created_at, contracts(contract_number)")
+            .select("id, refund_amount, transfer_amount, deposit_amount, charges_total, bank_account_name, cleared_by, cleared_at, created_at, contracts(contract_number), clearer:users!exit_settlements_cleared_by_fkey(full_name)")
             .eq("status", "pending_approval")
             .order("created_at", { ascending: true })
             .limit(100),
@@ -398,6 +556,17 @@ export async function loadWaitingForMe(
             mk("exit_settlement", "Exit settlement", r.id, `Exit settlement · ${str(one(r.contracts)?.contract_number as string, "contract")}`, inr(r.refund_amount), `/accounting/exit-settlements/${r.id}`, r.cleared_at ?? r.created_at, false, {
               approve: post(`/api/exit-settlements/${r.id}/approve`),
               reject: { request: post(`/api/exit-settlements/${r.id}/return`), label: "Return for changes", reasonKeys: ["reason"], minLength: 1 },
+            }, undefined, {
+              requested_by: nameOf(r.clearer),
+              amount: num(r.refund_amount),
+              someone_waiting: true,
+              self_explaining: true,
+              facts: [
+                ...fact("Contract", one(r.contracts)?.contract_number as string),
+                ...fact("Deposit", r.deposit_amount != null ? inr(r.deposit_amount) : ""),
+                ...fact("Charges", r.charges_total != null ? inr(r.charges_total) : ""),
+                ...fact("Refund to", r.bank_account_name),
+              ],
             }),
           ),
       ),
@@ -425,7 +594,10 @@ export async function loadWaitingForMe(
         rows
           .filter((r) => r.claims_submitted_by !== user.id)
           .map((r) =>
-            mk("exit_claims", "Exit claims", r.id, `Verify exit claims · ${str(one(r.contracts)?.contract_number as string, "contract")}`, "Check each damage claim and its amount", `/contracts/${r.contract_id}/exit#exit-verify`, r.claims_submitted_at),
+            mk("exit_claims", "Exit claims", r.id, `Verify exit claims · ${str(one(r.contracts)?.contract_number as string, "contract")}`, "Check each damage claim and its amount", `/contracts/${r.contract_id}/exit#exit-verify`, r.claims_submitted_at, false, undefined, undefined, {
+              someone_waiting: true,
+              facts: fact("Contract", one(r.contracts)?.contract_number as string),
+            }),
           ),
     ),
   );
@@ -437,7 +609,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("deposit_adjustments")
-          .select("id, contract_id, amount, requested_by, requested_at, contracts!deposit_adjustments_contract_id_fkey(contract_number)")
+          .select("id, contract_id, amount, notes, requested_by, requested_at, contracts!deposit_adjustments_contract_id_fkey(contract_number), requester:users!deposit_adjustments_requested_by_fkey(full_name)")
           .eq("status", "pending_approval")
           .order("requested_at", { ascending: true })
           .limit(100),
@@ -448,6 +620,12 @@ export async function loadWaitingForMe(
             mk("deposit_adjustment", "Deposit adjustment", r.id, `Deposit adjustment · ${str(one(r.contracts)?.contract_number as string, "contract")}`, inr(r.amount), `/contracts/${r.contract_id}`, r.requested_at, false, {
               approve: patch(`/api/contracts/${r.contract_id}/deposit-adjustments/${r.id}`, { action: "approve" }),
               reject: { request: patch(`/api/contracts/${r.contract_id}/deposit-adjustments/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["reason"], minLength: 1 },
+            }, undefined, {
+              purpose: join(r.notes),
+              requested_by: nameOf(r.requester),
+              amount: num(r.amount),
+              someone_waiting: true,
+              facts: fact("Contract", one(r.contracts)?.contract_number as string),
             }),
           ),
     ),
@@ -460,7 +638,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("contract_billing_moratoriums")
-          .select("id, contract_id, moratorium_month, requested_at, contracts(contract_number)")
+          .select("id, contract_id, moratorium_month, reason, requested_at, contracts(contract_number), requester:users!contract_billing_moratoriums_requested_by_fkey(full_name)")
           .eq("status", "pending")
           .order("requested_at", { ascending: true })
           .limit(100),
@@ -469,6 +647,11 @@ export async function loadWaitingForMe(
           mk("moratorium", "Billing moratorium", r.id, `Moratorium · ${str(one(r.contracts)?.contract_number as string, "contract")}`, str(r.moratorium_month), `/contracts/${r.contract_id}`, r.requested_at, false, {
             approve: patch(`/api/contracts/${r.contract_id}/moratoriums/${r.id}`, { action: "approve" }),
             reject: { request: patch(`/api/contracts/${r.contract_id}/moratoriums/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["authorization_note"], minLength: 0 },
+          }, undefined, {
+            purpose: join(r.reason),
+            requested_by: nameOf(r.requester),
+            someone_waiting: true,
+            facts: [...fact("Contract", one(r.contracts)?.contract_number as string), ...fact("Skip billing for", str(r.moratorium_month))],
           }),
         ),
     ),
@@ -481,7 +664,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("contract_addenda")
-          .select("id, contract_id, addendum_number, created_by, created_at, contracts(contract_number)")
+          .select("id, contract_id, addendum_number, purpose, reason, created_by, created_at, contracts(contract_number), creator:users!contract_addenda_created_by_fkey(full_name)")
           .eq("status", "pending_approval")
           .order("created_at", { ascending: true })
           .limit(100),
@@ -492,6 +675,11 @@ export async function loadWaitingForMe(
             mk("addendum", "Contract addendum", r.id, `Addendum · ${str(one(r.contracts)?.contract_number as string, "contract")}`, `No. ${r.addendum_number ?? ""}`.trim(), `/contracts/${r.contract_id}`, r.created_at, false, {
               approve: patch(`/api/contracts/${r.contract_id}/addenda/${r.id}`, { action: "approve" }),
               reject: { request: patch(`/api/contracts/${r.contract_id}/addenda/${r.id}`, { action: "send_back" }), label: "Send back", reasonKeys: ["note"], minLength: 5 },
+            }, undefined, {
+              purpose: join(str(r.purpose).replace(/_/g, " "), r.reason),
+              requested_by: nameOf(r.creator),
+              someone_waiting: true,
+              facts: [...fact("Contract", one(r.contracts)?.contract_number as string), ...fact("Addendum", r.addendum_number != null ? `No. ${r.addendum_number}` : "")],
             }),
           ),
     ),
@@ -504,7 +692,7 @@ export async function loadWaitingForMe(
       () =>
         admin
           .from("special_clauses")
-          .select("id, contract_id, case_id, submitted_at, contracts!special_clauses_contract_id_fkey(contract_number), cases!special_clauses_case_id_fkey(case_number)")
+          .select("id, contract_id, case_id, intent, reason, submitted_at, contracts!special_clauses_contract_id_fkey(contract_number), cases!special_clauses_case_id_fkey(case_number), submitter:users!special_clauses_submitted_by_fkey(full_name)")
           .eq("status", "pending_approval")
           .order("submitted_at", { ascending: true })
           .limit(100),
@@ -515,6 +703,11 @@ export async function loadWaitingForMe(
           return mk("special_clause", "Special clause", r.id, `Special clause · ${ref}`, onCase ? "Case" : "Contract", onCase ? `/cases/${r.case_id}` : `/contracts/${r.contract_id}`, r.submitted_at, false, {
             approve: post(`${onCase ? `/api/cases/${r.case_id}` : `/api/contracts/${r.contract_id}`}/special-clause/decision`, { revision_id: r.id, decision: "approve" }),
             reject: { request: post(`${onCase ? `/api/cases/${r.case_id}` : `/api/contracts/${r.contract_id}`}/special-clause/decision`, { revision_id: r.id, decision: "request_changes" }), label: "Ask for changes", reasonKeys: ["note", "required_changes"], minLength: 10 },
+          }, undefined, {
+            purpose: join(r.intent, r.reason),
+            requested_by: nameOf(r.submitter),
+            someone_waiting: true,
+            facts: fact(onCase ? "Case" : "Contract", ref),
           });
         }),
     ),
@@ -528,7 +721,7 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("lease_payments")
-            .select("id, lease_id, payment_month, gross_rent_amount, created_at, property_leases(lease_number)")
+            .select("id, lease_id, payment_month, due_date, gross_rent_amount, tds_amount, status, on_hold_reason, notes, created_at, property_leases(lease_number, landlords(name), locations(name))")
             .in("status", ["pending", "on_hold"])
             .order("created_at", { ascending: true })
             .limit(100),
@@ -536,6 +729,19 @@ export async function loadWaitingForMe(
           rows.map((r) =>
             mk("rent_payment", "Rent payment", r.id, `Rent · ${str(one(r.property_leases)?.lease_number as string, "lease")}`, `${str(r.payment_month)} · ${inr(r.gross_rent_amount)}`, `/rent-management/leases/${r.lease_id}`, r.created_at, false, {
               approve: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/approve`),
+            }, undefined, {
+              purpose: join(r.notes),
+              amount: num(r.gross_rent_amount),
+              due_date: dateOnly(r.due_date),
+              someone_waiting: true,
+              self_explaining: true,
+              facts: [
+                ...fact("Landlord", one(one(r.property_leases)?.landlords)?.name as string),
+                ...fact("Centre", one(one(r.property_leases)?.locations)?.name as string),
+                ...fact("Month", str(r.payment_month)),
+                ...fact("TDS", num(r.tds_amount) ? inr(r.tds_amount) : ""),
+              ],
+              warning: r.status === "on_hold" ? `On hold${r.on_hold_reason ? `: ${str(r.on_hold_reason)}` : ""}` : null,
             }),
           ),
       ),
