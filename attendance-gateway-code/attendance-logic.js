@@ -64,6 +64,33 @@ function countLeaveDaysInRange(startDate, endDate, holidayDates = new Set()) {
   return days;
 }
 
+// One leave type's totals for the Leave page's cards, from an employee's own requests.
+// Month and year are the calendar ones holding `today`, and a leave that crosses either
+// edge counts only the days inside it, as the paid balance does. Awaiting approval is not
+// tied to a period: it is every day still undecided. `holidayDates` must cover the year
+// and every pending request.
+function leaveUsage(requests, leaveType, today, holidayDates = new Set()) {
+  const year = today.slice(0, 4);
+  const month = today.slice(0, 7);
+  const monthEnd = `${month}-${pad(new Date(Number(year), Number(month.slice(5)), 0).getDate())}`;
+  const daysWithin = (r, from, to) => {
+    const start = r.start_date < from ? from : r.start_date;
+    const end = r.end_date > to ? to : r.end_date;
+    return start > end ? 0 : countLeaveDaysInRange(start, end, holidayDates);
+  };
+  const usage = { usedThisMonth: 0, pendingDays: 0, takenThisYear: 0 };
+  for (const r of requests) {
+    if (r.leave_type !== leaveType) continue;
+    if (r.status === 'pending') {
+      usage.pendingDays += countLeaveDaysInRange(r.start_date, r.end_date, holidayDates);
+    } else if (r.status === 'approved') {
+      usage.usedThisMonth += daysWithin(r, `${month}-01`, monthEnd);
+      usage.takenThisYear += daysWithin(r, `${year}-01-01`, `${year}-12-31`);
+    }
+  }
+  return usage;
+}
+
 // A synthetic auto-checkout (source 'auto') only ever fills a gap — it never outranks
 // a real punch. The biometric device buffers punches and re-sends them when the office
 // relay or internet is down, so a real check-out stamped 18:30 can land *after* the 19:00
@@ -490,6 +517,7 @@ module.exports = {
   isSaturday,
   saturdayOccurrenceInMonth,
   countLeaveDaysInRange,
+  leaveUsage,
   effectivePunches,
   DEFAULT_SHIFT,
   AUTO_CHECKOUT_AFTER_SHIFT_MINUTES,

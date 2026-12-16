@@ -37,6 +37,7 @@ const ACTIONS = {
   permission_applied: { category: 'request', label: 'Applied for permission' },
   correction_applied: { category: 'request', label: 'Asked for a correction' },
   overtime_applied: { category: 'request', label: 'Applied for overtime' },
+  request_alert_failed: { category: 'other', label: 'Request alert email could not be sent' },
   document_uploaded: { category: 'other', label: 'Uploaded document' },
   language_changed: { category: 'other', label: 'Changed language' },
 };

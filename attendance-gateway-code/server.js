@@ -16,7 +16,7 @@ const {
   LAUNCH_DATE,
   pad, todayStr, parseTimeToMinutes, timeOfDayMinutes, isSunday, isSaturday, saturdayOccurrenceInMonth,
   effectivePunches, autoCheckoutDue, dayEndTimestamp, mostCommonShift, DEFAULT_SHIFT, SATURDAY_HALF_SHIFT, BRANCH_SHIFT_RULES_FROM, CORRECTION_MONTHLY_LIMIT, FULL_DAY_CORRECTION_MONTHLY_LIMIT, correctionOverLimit,
-  countLeaveDaysInRange,
+  countLeaveDaysInRange, leaveUsage,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
 const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
@@ -24,6 +24,7 @@ const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertific
 const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
 const { fileLinkAttrs, fileViewerHtml, PDFJS_PATH, PDFJS_FILES } = require('./file-viewer');
+const REQUEST_ALERTS = require('./request-alerts');
 const {
   MAX_STOPS_LIMIT: FIELD_TRIP_MAX_STOPS_LIMIT, DEFAULT_MAX_STOPS: FIELD_TRIP_DEFAULT_MAX_STOPS, MAX_PHOTOS: FIELD_TRIP_MAX_PHOTOS, BACKDATE_DAYS: FIELD_TRIP_BACKDATE_DAYS,
   cleanStops, routePoints, directionsCoords, parseRouteLegs, parseRate, validateRate, parseMaxStops, validateMaxStops,
@@ -397,6 +398,13 @@ const SETTING_DEFS = [
     label: 'Daily report sender',
     help: "The From line on the daily report emails. Its domain must be verified in the Resend account the key above belongs to.",
     fallback: 'TWV Attendance <contact@theworkvilla.com>',
+  },
+  {
+    key: 'REQUEST_ALERT_EXTRA_EMAILS',
+    label: 'Extra request alert emails',
+    help: 'Every admin and manager is emailed at the address on their employee profile when someone applies for leave, permission, a correction, overtime or a field trip. Add addresses here, separated by commas, for anyone else, including the main admin login, which has no profile to hold an email.',
+    fallback: '',
+    validate: (value) => parseRecipients(value) ? null : 'Extra request alert emails must be email addresses separated by commas.',
   },
   {
     key: 'SHIFT_RULES_EFFECTIVE_FROM',
@@ -2671,6 +2679,43 @@ async function runScheduledAutoCheckout() {
   const closed = await performAutoCheckout();
   return { outcome: 'ran', closed };
 }
+// --- Request alerts: emails every admin and manager about a new request ---
+const APP_URL = 'https://twv-attendance.vercel.app';
+// Runs after the response (waitUntil keeps the Vercel function alive for it), so a slow or
+// failed email never holds up or loses the request, which is already saved.
+function startRequestAlert(table, id) {
+  waitUntil(sendRequestAlert(table, Number(id)));
+}
+async function sendRequestAlert(table, id) {
+  let request = null;
+  try {
+    if (!CONFIG.RESEND_API_KEY) return;
+    request = await REQUEST_ALERTS.requestForAlert(db, table, id, todayStr());
+    if (!request) return;
+    const to = REQUEST_ALERTS.alertRecipients(await REQUEST_ALERTS.approverAccounts(db), parseRecipients(CONFIG.REQUEST_ALERT_EXTRA_EMAILS) || [], request.employeeId);
+    if (to.length === 0) return;
+    await sendEmail({ apiKey: CONFIG.RESEND_API_KEY, from: CONFIG.REPORT_EMAIL_FROM, to, ...REQUEST_ALERTS.alertEmail(request, APP_URL) });
+  } catch (err) {
+    // The provider's message can quote addresses back, so only its status is logged.
+    console.error('[request-alerts] email failed:', (String(err && err.message).match(/^Resend \d+/) || ['could not send'])[0]);
+    try {
+      await logActivity('request_alert_failed', request && request.employeeId, request ? request.name : '', { actorUsername: '', actorRole: 'system' });
+    } catch { /* the failure is already on the console */ }
+  }
+}
+// Who the alerts reach, so an account with no email doesn't go unnoticed.
+async function renderRequestAlertsCard() {
+  const accounts = await REQUEST_ALERTS.approverAccounts(db);
+  const missing = accounts.filter(a => !a.email);
+  const rows = accounts.filter(a => a.email).map(a => `<li>${escapeHtml(a.name)}, ${escapeHtml(a.email)}</li>`).join('');
+  return `
+    <div class="card">
+      <div style="font-weight:700;margin-bottom:6px;">Who gets request alert emails</div>
+      ${CONFIG.RESEND_API_KEY ? '' : '<div style="color:#C62828;font-size:0.9em;margin-bottom:8px;">No emails are being sent: the Resend API key below is empty.</div>'}
+      ${rows ? `<ul style="margin:0 0 8px;padding-left:20px;font-size:0.92em;line-height:1.7;">${rows}</ul>` : ''}
+      ${missing.length ? `<div style="color:#B26A00;font-size:0.9em;">No email on file, so not emailed: ${missing.map(a => escapeHtml(a.name)).join(', ')}. Add one on the person's employee profile. For a login without a profile, use "Extra request alert emails" below.</div>` : ''}
+    </div>`;
+}
 // --- Daily report emails (10 AM punch-in, 7 PM punch-out), called by Vercel Cron ---
 async function renderDailyReport(kind, dateStr) {
   const report = await dailyReport.buildReport(kind, dateStr);
@@ -2678,7 +2723,7 @@ async function renderDailyReport(kind, dateStr) {
   const sn = CONFIG.ZK_DEVICE_SN;
   const device = sn ? await getDeviceStatus(sn) : null;
   const deviceOfflineSince = device && isDeviceOffline(device.last_seen) ? device.last_seen.slice(0, 16) : null;
-  return { report, email: renderReportEmail(report, { deviceOfflineSince, appUrl: 'https://twv-attendance.vercel.app' }) };
+  return { report, email: renderReportEmail(report, { deviceOfflineSince, appUrl: APP_URL }) };
 }
 async function runDailyReport(kind) {
   const date = todayStr();
@@ -2797,7 +2842,7 @@ const STATUS_STYLE = {
 // "Pending (14:00)") and is used verbatim — only the bare status word (the fallback when
 // label is omitted) gets translated, since that's the one guaranteed to be one of the
 // fixed STATUS_STYLE keys rather than freeform text.
-// Shared by the Dashboard's and Leave page's balance-card rows — leave_type/caption
+// The Dashboard's balance-card row — leave_type/caption
 // come back from getLeaveBalanceDisplay() as canonical English, translated only here
 // at render time so the DB/logic side never has to know about language.
 function leaveBalanceCardsHtml(balances, lang) {
@@ -2810,6 +2855,33 @@ function leaveBalanceCardsHtml(balances, lang) {
       <div style="font-size:1.6em;font-weight:700;">${b.balance}</div>
       <div style="color:#7C8896;font-size:0.85em;">${escapeHtml(label)}</div>
       ${caption ? `<div style="color:#9AA5B1;font-size:0.7em;margin-top:2px;">${escapeHtml(caption)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+// The Leave page's fuller cards: what is left, plus what has been used, what is waiting
+// for a manager and the year so far. The Dashboard keeps the small cards above.
+async function leaveUsageCardsHtml(balances, requests, lang) {
+  const today = todayStr();
+  const year = today.slice(0, 4);
+  const pending = requests.filter(r => r.status === 'pending');
+  const from = pending.reduce((min, r) => (r.start_date < min ? r.start_date : min), `${year}-01-01`);
+  const to = pending.reduce((max, r) => (r.end_date > max ? r.end_date : max), `${year}-12-31`);
+  const holidays = await db.prepare('SELECT date FROM holidays WHERE date BETWEEN ? AND ?').all(from, to);
+  const holidayDates = new Set(holidays.map(h => h.date));
+  const days = n => t(lang, n === 1 ? 'leave.day_one' : 'leave.day_many', { n });
+  const row = (key, n, color) => `
+        <div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;${color ? `color:${color};` : ''}">
+          <dt style="${color ? '' : 'color:#5F6B78;'}">${escapeHtml(t(lang, key))}</dt><dd style="margin:0;font-weight:600;white-space:nowrap;">${escapeHtml(days(n))}</dd>
+        </div>`;
+  return balances.map(b => {
+    const usage = leaveUsage(requests, b.leave_type, today, holidayDates);
+    const monthly = MONTHLY_PAID_LEAVE_TYPES.includes(b.leave_type);
+    return `
+    <div style="background:#F5F6F8;border-radius:10px;padding:14px 16px;">
+      <div style="font-weight:700;font-size:0.92em;">${escapeHtml(t(lang, `leave_type.${b.leave_type}`))}</div>
+      <div style="line-height:1.3;"><span style="font-size:1.7em;font-weight:700;">${b.balance}</span> <span style="font-size:0.85em;color:#5F6B78;">${escapeHtml(t(lang, monthly ? 'leave.card_paid_left' : 'leave.card_left'))}</span></div>
+      <dl style="margin:8px 0 0;font-size:0.86em;">${row('leave.card_used_month', usage.usedThisMonth)}${b.unpaidDays > 0 ? row('leave.card_unpaid', b.unpaidDays, '#C62828') : ''}${row('leave.card_awaiting', usage.pendingDays)}${row('leave.card_taken_year', usage.takenThisYear)}
+      </dl>
     </div>`;
   }).join('');
 }
@@ -2927,6 +2999,8 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
   const showLanguagePicker = onboardingKind === 'tour' && !!user && !user.languageSet;
   const unreadCount = isAdmin ? await unreadNotificationCountAll() : (user ? await unreadNotificationCount(employeeId) : 0);
   const pendingDeviations = isAdmin ? (await getDeviationDays({ pending: true })).length : 0;
+  const waiting = isAdmin ? await REQUEST_ALERTS.pendingCounts(db, user.employeeId) : {};
+  const waitingText = nav => waiting[nav] ? ` (${waiting[nav]})` : '';
   const pendingDocs = (!isAdmin && employeeId) ? await pendingDocumentCount(employeeId) : 0;
   // A same-page-return POST toggle, same pattern as calendarViewToggle — no separate
   // settings page, just flips the account's language and redirects right back.
@@ -2989,6 +3063,9 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       /* Day-by-day report grids (Punch-In Detail, Muster): thin boxed cells, all the
          same size within a table (table-layout:fixed + widths on the header row),
          rather than the plain row-list styling above. */
+      /* The request a Review link points at. */
+      tr:target > td { background: #E3F2FD; }
+      tr[id^="request-"] { scroll-margin-top: 90px; }
       .grid-table { table-layout: fixed; width: auto; font-size: 0.85em; }
       .grid-table th, .grid-table td { border: 1px solid #E1E5E9; padding: 5px 4px; text-align: center; white-space: nowrap; }
       .grid-table th:first-child, .grid-table td:first-child { text-align: left; width: 170px; }
@@ -3082,11 +3159,11 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       <div class="links">
         <a href="/dashboard?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'dashboard' ? 'active' : ''}"><span class="ico">🏠</span> <span class="lbl">${t(lang, 'nav.dashboard')}</span></a>
         <a id="navCalendar" href="/calendar?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'calendar' || activeNav === 'calendar-company' ? 'active' : ''}"><span class="ico">📅</span> <span class="lbl">${t(lang, 'nav.calendar')}</span></a>
-        <a id="navLeave" href="/leave?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'leave' ? 'active' : ''}"><span class="ico">🌴</span> <span class="lbl">${t(lang, 'nav.leave')}</span></a>
-        <a href="/permission?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'permission' ? 'active' : ''}"><span class="ico">🕓</span> <span class="lbl">${t(lang, 'nav.permission')}</span></a>
-        <a href="/corrections?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'corrections' ? 'active' : ''}"><span class="ico">✏️</span> <span class="lbl">${t(lang, 'nav.corrections')}</span></a>
-        <a href="/overtime?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'overtime' ? 'active' : ''}"><span class="ico">⏱</span> <span class="lbl">${t(lang, 'nav.overtime')}</span></a>
-        ${CONFIG.LOCATIONIQ_API_KEY ? `<a href="/field-trip?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'field-trip' ? 'active' : ''}"><span class="ico">🚗</span> <span class="lbl">${t(lang, 'nav.field_trips')}</span></a>` : ''}
+        <a id="navLeave" href="/leave?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'leave' ? 'active' : ''}"><span class="ico">🌴</span> <span class="lbl">${t(lang, 'nav.leave')}${waitingText('leave')}</span></a>
+        <a href="/permission?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'permission' ? 'active' : ''}"><span class="ico">🕓</span> <span class="lbl">${t(lang, 'nav.permission')}${waitingText('permission')}</span></a>
+        <a href="/corrections?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'corrections' ? 'active' : ''}"><span class="ico">✏️</span> <span class="lbl">${t(lang, 'nav.corrections')}${waitingText('corrections')}</span></a>
+        <a href="/overtime?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'overtime' ? 'active' : ''}"><span class="ico">⏱</span> <span class="lbl">${t(lang, 'nav.overtime')}${waitingText('overtime')}</span></a>
+        ${CONFIG.LOCATIONIQ_API_KEY ? `<a href="/field-trip?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'field-trip' ? 'active' : ''}"><span class="ico">🚗</span> <span class="lbl">${t(lang, 'nav.field_trips')}${waitingText('field-trip')}</span></a>` : ''}
         ${!isAdmin ? `<a id="navDocuments" href="/documents?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'documents' ? 'active' : ''}"><span class="ico">📁</span> <span class="lbl">${t(lang, 'nav.documents')}${pendingDocs ? ` (${pendingDocs})` : ''}</span></a>` : ''}
         ${isAdmin ? `<a href="/admin/employee-registration" class="${activeNav === 'employee-registration' ? 'active' : ''}"><span class="ico">🧑‍💼</span> <span class="lbl">Employee Registration</span></a>` : ''}
         ${isAdmin ? `<a href="/admin/remote-punches" class="${activeNav === 'remote-punches' ? 'active' : ''}"><span class="ico">📍</span> <span class="lbl">Remote Punches</span></a>` : ''}
@@ -3653,6 +3730,39 @@ async function renderDashboard(employee, dayStatus, punches, user, overtimeMinut
   return pageShell(t(lang, 'dashboard.title'), employee.id, 'dashboard', body, user, { forceOnboardingTour });
 }
 
+// The "Hours worked" box above a tapped day's punches. The figure is computeDayStatus's own
+// hoursWorked, so it always agrees with the reports; a day without a plain total says why.
+function dayHoursHtml(employee, status, dayPunches, lang) {
+  const duration = minutes => {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    if (!h) return t(lang, 'calendar.duration_m', { m });
+    return m ? t(lang, 'calendar.duration_hm', { h, m }) : t(lang, 'calendar.duration_h', { h });
+  };
+  let worked = duration(Math.round((status.hoursWorked || 0) * 60));
+  let note = '';
+  if (status.deviation === 'absent') {
+    note = t(lang, 'calendar.hours_marked_absent');
+  } else if (status.status === 'Active') {
+    worked = '—';
+    note = t(lang, 'calendar.hours_active');
+  } else if (!status.checkOut) {
+    worked = '—';
+    note = t(lang, 'calendar.hours_punch_missing');
+  } else if (status.checkOutAuto) {
+    // Same cut-off computeDayStatus uses: shift end, or the auto punch-out if earlier.
+    const shiftEnd = getShiftForDate(employee, status.date, dayPunches).end;
+    const autoAt = status.checkOut.slice(11, 16);
+    note = t(lang, 'calendar.hours_auto', { time: autoAt < shiftEnd ? autoAt : shiftEnd });
+  }
+  const figure = (label, value) => `<div><div style="color:#5F6B78;font-size:0.86em;">${escapeHtml(label)}</div><div style="font-size:1.4em;font-weight:700;">${escapeHtml(value)}</div></div>`;
+  return `
+        <div class="cal-hours" style="display:flex;gap:10px 28px;flex-wrap:wrap;background:#F5F6F8;border-radius:10px;padding:12px 16px;margin-bottom:12px;">
+          ${figure(t(lang, 'calendar.hours_worked'), worked)}
+          ${status.breakMinutes > 0 ? figure(t(lang, 'calendar.hours_break'), duration(status.breakMinutes)) : ''}
+          ${note ? `<div style="flex-basis:100%;font-size:0.88em;color:#4C5A68;">${escapeHtml(note)}</div>` : ''}
+        </div>`;
+}
+
 async function renderCalendar(employee, year, month, user) {
   const lang = langOf(user);
   const monthStr = String(month).padStart(2, '0');
@@ -3695,7 +3805,8 @@ async function renderCalendar(employee, year, month, user) {
     const isToday = dateStr === todayStr();
     // Same punches computeDayStatus counts: first is the check-in, last the check-out
     // (only once they pair up).
-    const punches = effectivePunches(monthPunches.filter(p => p.timestamp.startsWith(dateStr)));
+    const dayPunches = monthPunches.filter(p => p.timestamp.startsWith(dateStr));
+    const punches = effectivePunches(dayPunches);
     const breaks = monthBreaks.filter(b => b.start_ts.startsWith(dateStr));
     const checkIn = punches[0];
     const styleKey = calendarStyleKey(status.status, checkIn);
@@ -3734,7 +3845,7 @@ async function renderCalendar(employee, year, month, user) {
     const dateLabel = new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
     details.push(`
       <div class="cal-detail" data-day="${dateStr}" hidden>
-        <div style="font-weight:700;margin-bottom:8px;">${escapeHtml(dateLabel)} · ${escapeHtml(t(lang, `status.${styleKey}`))}</div>
+        <div style="font-weight:700;margin-bottom:8px;">${escapeHtml(dateLabel)} · ${escapeHtml(t(lang, `status.${styleKey}`))}</div>${dayHoursHtml(employee, status, dayPunches, lang)}
         <table>
           <tr><th>${t(lang, 'calendar.col_event')}</th><th>${t(lang, 'calendar.col_time')}</th><th>${t(lang, 'calendar.col_source')}</th><th>${t(lang, 'calendar.col_details')}</th></tr>
           ${events.map(e => `<tr>${e.cells.map(c => `<td>${c && c.html ? c.html : escapeHtml(c || '—')}</td>`).join('')}</tr>`).join('')}
@@ -3795,7 +3906,7 @@ async function renderCalendar(employee, year, month, user) {
 async function renderLeave(employee, balances, requests, user, error, prefill = {}) {
   const isAdmin = isManagementRole(user);
   const lang = langOf(user);
-  const balanceCards = leaveBalanceCardsHtml(balances, lang);
+  const balanceCards = await leaveUsageCardsHtml(balances, requests, lang);
   const previous = prefill.previous || null;
   const selectedType = prefill.leave_type || (previous && previous.leave_type) || '';
 
@@ -3855,7 +3966,7 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
     <div class="card">
       <div style="font-weight:700;margin-bottom:12px;">${t(lang, 'leave.balance')}</div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;">${balanceCards}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;">${balanceCards}</div>
     </div>
     ${isAdmin ? `<div class="card" style="color:#7C8896;font-size:0.9em;">Employees apply for their own leave — admin can only review and approve/reject below.</div>` : `
     <div class="card" id="apply">
@@ -4514,7 +4625,7 @@ async function renderAdminFieldTrips(trips, user) {
       ? `${escapeHtml(formatInr(trip.amount))}<div style="color:#9AA5B1;font-size:0.82em;font-weight:400;">${escapeHtml(formatInr(trip.rate_per_km))}/km</div>`
       : '<span style="color:#9AA5B1;">—</span>';
     return `
-    <tr>
+    <tr id="request-${trip.id}">
       <td><strong>${escapeHtml(emp ? emp.name : trip.employee_id)}</strong><div style="color:#9AA5B1;font-size:0.85em;">${escapeHtml(trip.employee_id)}</div><div style="white-space:nowrap;margin-top:4px;">${escapeHtml(trip.date)}</div>${attemptBadge(trip, before.length)}</td>
       <td style="min-width:200px;">
         ${tripRouteHtml(trip, { mapsLink: true })}
@@ -4693,6 +4804,7 @@ async function renderAdminAttendance(dateStr, rows, user, opts = {}) {
     : '';
 
   const body = `
+    ${opts.waitingCard || ''}
     ${opts.deviceCard ? deviceStatusCard(opts.deviceCard) : ''}
     ${opts.myAttendance ? myAttendanceCard(opts.myAttendance.employee, opts.myAttendance.dayStatus, langOf(user)) : ''}
     ${statsWidgets}
@@ -4732,7 +4844,7 @@ async function renderAdminLeave(requests, balanceRows, user, error) {
     const emp = await getEmployee(r.employee_id);
     const before = await earlierAttempts(r, async id => byId.get(id) || await getRequestById('leave_requests', id));
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td><strong>${escapeHtml(emp ? emp.name : r.employee_id)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.employee_id)})</span>${attemptBadge(r, before.length)}</td>
       <td>${escapeHtml(r.leave_type)}</td>
       <td>${escapeHtml(r.start_date)} &ndash; ${escapeHtml(r.end_date)}</td>
@@ -4744,7 +4856,7 @@ async function renderAdminLeave(requests, balanceRows, user, error) {
   const historyRows = (await Promise.all(history.map(async r => {
     const emp = await getEmployee(r.employee_id);
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td>${escapeHtml(emp ? emp.name : r.employee_id)} <span style="color:#9AA5B1;">(${escapeHtml(r.employee_id)})</span></td>
       <td>${escapeHtml(r.leave_type)}</td>
       <td>${escapeHtml(r.start_date)} &ndash; ${escapeHtml(r.end_date)}</td>
@@ -4806,7 +4918,7 @@ async function renderAdminPermission(requests, hoursReportRows, user) {
     const emp = await getEmployee(r.employee_id);
     const before = await earlierAttempts(r, async id => byId.get(id) || await getRequestById('permission_requests', id));
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td><strong>${escapeHtml(emp ? emp.name : r.employee_id)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.employee_id)})</span>${attemptBadge(r, before.length)}</td>
       <td>${escapeHtml(r.date)}</td>
       <td>${escapeHtml(r.leave_time)}</td>
@@ -4819,7 +4931,7 @@ async function renderAdminPermission(requests, hoursReportRows, user) {
   const historyRows = (await Promise.all(history.map(async r => {
     const emp = await getEmployee(r.employee_id);
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td>${escapeHtml(emp ? emp.name : r.employee_id)} <span style="color:#9AA5B1;">(${escapeHtml(r.employee_id)})</span></td>
       <td>${escapeHtml(r.date)}</td>
       <td>${escapeHtml(r.leave_time)}</td>
@@ -5020,7 +5132,7 @@ async function renderAdminCorrections(requests, user, error) {
           ? statusBadge('Half Day', 'Over limit: stays Half Day')
           : `${position} of ${CORRECTION_MONTHLY_LIMIT}`);
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td>${nameCell(r.employee_id)}${attemptBadge(r, before.length)}</td>
       <td>${escapeHtml(r.date)}</td>
       <td>${t('en', `corrections.kind.${r.kind}`)}</td>
@@ -5033,7 +5145,7 @@ async function renderAdminCorrections(requests, user, error) {
   }))).join('') || `<tr><td colspan="8" style="color:#9AA5B1;">No pending requests</td></tr>`;
 
   const historyRows = history.map(r => `
-    <tr>
+    <tr id="request-${r.id}">
       <td>${nameCell(r.employee_id)}</td>
       <td>${escapeHtml(r.date)}</td>
       <td>${t('en', `corrections.kind.${r.kind}`)}</td>
@@ -5074,7 +5186,7 @@ async function renderAdminOvertime(requests, hoursReportRows, user, error) {
     const emp = await getEmployee(r.employee_id);
     const before = await earlierAttempts(r, async id => byId.get(id) || await getRequestById('overtime_requests', id));
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td><strong>${escapeHtml(emp ? emp.name : r.employee_id)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.employee_id)})</span>${attemptBadge(r, before.length)}</td>
       <td>${escapeHtml(r.date)}</td>
       <td>${r.planned_hours != null ? escapeHtml(String(r.planned_hours)) + 'h' : '—'}</td>
@@ -5086,7 +5198,7 @@ async function renderAdminOvertime(requests, hoursReportRows, user, error) {
   const historyRows = (await Promise.all(history.map(async r => {
     const emp = await getEmployee(r.employee_id);
     return `
-    <tr>
+    <tr id="request-${r.id}">
       <td>${escapeHtml(emp ? emp.name : r.employee_id)} <span style="color:#9AA5B1;">(${escapeHtml(r.employee_id)})</span></td>
       <td>${escapeHtml(r.date)}</td>
       <td>${r.planned_hours != null ? escapeHtml(String(r.planned_hours)) + 'h' : '—'}</td>
@@ -6072,6 +6184,7 @@ async function renderAdminSettings(user, opts = {}) {
       listed because they are needed before this page can be read.
     </div>
     ${await renderDeviceCard()}
+    ${await renderRequestAlertsCard()}
     <form method="POST" action="/admin/settings" class="card">
       <div style="font-weight:700;margin-bottom:4px;">Settings</div>
       ${fields}
@@ -6821,6 +6934,7 @@ async function handleRequest(req, res) {
       }
     }
     const amountText = r.amount !== null ? ` · ${formatInr(r.amount)}` : '';
+    startRequestAlert('field_trips', tripId);
     await logActivity('field_trip', sessionUser.employeeId, `${stored.map(s => s.address.split(',')[0]).join(' → ')}${r.roundTrip ? ' → back' : ''}, ${r.distanceKm} km${amountText} · ${reason.value}`);
     return sendJson(res, 200, { recorded: true, id: tripId, ...r });
   }
@@ -7284,6 +7398,8 @@ async function handleRequest(req, res) {
       if (selfEmployee) {
         try { await performAutoCheckout({ employeeId: selfEmployee.id }); } catch (err) { console.error('auto punch-out on dashboard failed:', err.message); }
       }
+      const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+      const waitingCard = REQUEST_ALERTS.waitingCardHtml(await REQUEST_ALERTS.pendingRequests(db, user.employeeId, todayStr()), todayStr(), todayStr(yesterday));
       const myAttendance = selfEmployee ? { employee: selfEmployee, dayStatus: await computeDayStatus(selfEmployee.id, todayStr()) } : null;
       const sn = CONFIG.ZK_DEVICE_SN;
       const deviceCard = sn ? {
@@ -7291,7 +7407,7 @@ async function handleRequest(req, res) {
         lastCommand: await db.prepare('SELECT * FROM device_commands WHERE sn = ? ORDER BY id DESC LIMIT 1').get(sn),
         resyncNotice: parsed.searchParams.get('resync'),
       } : null;
-      return sendHtml(res, await renderAdminAttendance(dateStr, rows, user, { basePath: '/dashboard', title: 'Dashboard', activeNav: 'dashboard', showStats: true, myAttendance, deviceCard }));
+      return sendHtml(res, await renderAdminAttendance(dateStr, rows, user, { basePath: '/dashboard', title: 'Dashboard', activeNav: 'dashboard', showStats: true, myAttendance, deviceCard, waitingCard }));
     }
     const employeeId = await resolveEmployeeId();
     const employee = await getEmployee(employeeId);
@@ -7402,6 +7518,7 @@ async function handleRequest(req, res) {
         if (!sameDates || old.check_status === 'not_checked' || old.check_status === 'error') checkCertificateLater(copied.lastInsertRowid);
       }
     }
+    startRequestAlert('leave_requests', request.id);
     await logActivity('leave_applied', employeeId, `${leaveType}, ${startDate} to ${endDate} · ${reason.value}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}${certificate.file ? ' · certificate attached' : ''}`);
     res.writeHead(302, { Location: `/leave?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7559,6 +7676,7 @@ async function handleRequest(req, res) {
       'INSERT INTO permission_requests (employee_id, date, leave_time, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(employeeId, date, leaveTime, reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
     if (filed.duplicate) return rejectWithError(t(lang, 'notes.err_reapply_done'));
+    startRequestAlert('permission_requests', filed.result.lastInsertRowid);
     await logActivity('permission_applied', employeeId, `Leave at ${leaveTime} on ${date} · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/permission?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7636,6 +7754,7 @@ async function handleRequest(req, res) {
     if (filed.duplicate) {
       return sendHtml(res, await renderCorrections(employee, await getCorrectionRequests(employee.id), user, { key: 'notes.err_reapply_done' }, { ...request, previous }));
     }
+    startRequestAlert('correction_requests', filed.result.lastInsertRowid);
     await logActivity('correction_applied', employee.id, [request.date,
       request.check_in_time && `in ${request.check_in_time}`, request.check_out_time && `out ${request.check_out_time}`,
       request.reason, previous && `applied again after #${previous.id} was rejected`].filter(Boolean).join(' · '));
@@ -7761,6 +7880,7 @@ async function handleRequest(req, res) {
       'INSERT INTO overtime_requests (employee_id, date, planned_hours, reason, status, requested_at, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(employeeId, date, Number(plannedHours), reason, 'pending', formatTimestamp(new Date()), previous ? previous.id : null));
     if (filed.duplicate) return showError(t(lang, 'notes.err_reapply_done'));
+    startRequestAlert('overtime_requests', filed.result.lastInsertRowid);
     await logActivity('overtime_applied', employeeId, `${date}, ${plannedHours}h planned · ${reason}${previous ? ` (applied again after #${previous.id} was rejected)` : ''}`);
     res.writeHead(302, { Location: `/overtime?employee_id=${encodeURIComponent(employeeId)}` });
     return res.end();
@@ -7946,6 +8066,7 @@ async function handleRequest(req, res) {
       `INSERT INTO field_trip_photos (trip_id, employee_id, filename, content_type, size_bytes, data, uploaded_at)
        SELECT ?, employee_id, filename, content_type, size_bytes, data, uploaded_at FROM field_trip_photos WHERE trip_id = ? ORDER BY id`
     ).run(inserted.lastInsertRowid, previous.id);
+    startRequestAlert('field_trips', inserted.lastInsertRowid);
     await logActivity('field_trip', previous.employee_id, `Submitted again: ${tripSummaryText(previous)} · ${reason.value}`);
     res.writeHead(302, { Location: '/field-trip' });
     return res.end();
