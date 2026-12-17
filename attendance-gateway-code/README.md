@@ -169,6 +169,15 @@ holidays or Sundays, and at most one of each per day (`daily_report_runs`).
 `/admin/daily-report?kind=morning&date=YYYY-MM-DD` shows any day's email without
 sending it.
 
+**Request alerts** (`request-alerts.js`): when someone applies for leave, permission, a
+correction, overtime or a field trip, every admin and manager account except the
+applicant is emailed right away, at their confirmed email or, until they have one, the
+email on their profile. The main admin login has no profile, so its address goes in
+"Extra request alert emails" at `/admin/settings`, which also lists who is and isn't
+reached. Same Resend key and sender as the reports. A failed email never blocks the
+request; it is recorded in the Activity Log. Waiting requests also show on the
+management dashboard and as counts in the menu.
+
 **`/internal/punchin-reminder`** (same `CRON_SECRET`) once emailed punch-in
 reminders, driven by an every-5-minute cron in the CRM. The reminders were removed,
 and so was that cron: the endpoint now only runs the auto punch-out, and nothing
