@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canCancelInvoice, classifyForCancel } from "@/lib/invoice-cancel";
+import { approveRefusal, canApproveInvoiceCancel, canCancelInvoice, classifyForCancel } from "@/lib/invoice-cancel";
 
 const base = {
   status: "finalized",
@@ -39,5 +39,22 @@ describe("classifyForCancel", () => {
   it("refuses proposal, case and aggregator invoices", () => {
     expect(classifyForCancel({ ...base, proposal_id: "p" }).kind).toBe("unavailable");
     expect(classifyForCancel({ ...base, case_id: "c" }).kind).toBe("unavailable");
+  });
+});
+
+describe("proforma cancellation approval", () => {
+  it("refuses a second request while one is waiting", () => {
+    expect(classifyForCancel({ ...base, pi_cancel_requested_at: "2026-12-09" }).kind).toBe("unavailable");
+  });
+  it("lets only a different admin approve", () => {
+    expect(canApproveInvoiceCancel("admin", "u2", "u1")).toBe(true);
+    expect(canApproveInvoiceCancel("admin", "u1", "u1")).toBe(false);
+    expect(canApproveInvoiceCancel("manager", "u2", "u1")).toBe(false);
+    expect(canApproveInvoiceCancel("admin", null, "u1")).toBe(false);
+  });
+  it("explains each refusal", () => {
+    expect(approveRefusal("manager", "u2", "u1")).toMatch(/admin/);
+    expect(approveRefusal("admin", "u1", "u1")).toMatch(/another admin/);
+    expect(approveRefusal("admin", "u2", "u1")).toBeNull();
   });
 });
