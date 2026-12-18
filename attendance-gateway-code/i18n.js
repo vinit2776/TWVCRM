@@ -403,6 +403,12 @@ const EN = {
   'fieldtrip.remove_photo': 'Remove photo',
   'fieldtrip.photo_failed': "One of the photos couldn't be read. Try a different one.",
   'fieldtrip.col_route': 'Route',
+
+  'viewer.close': 'Close',
+  'viewer.loading': 'Opening…',
+  'viewer.failed': "This file couldn't be opened here.",
+  'viewer.open_tab': 'Open in a new tab',
+  'viewer.trip_photo': 'Trip photo {{n}} of {{total}}',
 };
 
 const TA = {
@@ -803,6 +809,12 @@ const TA = {
   'fieldtrip.remove_photo': 'புகைப்படத்தை நீக்கு',
   'fieldtrip.photo_failed': 'ஒரு புகைப்படத்தைப் படிக்க முடியவில்லை. வேறொன்றை முயற்சிக்கவும்.',
   'fieldtrip.col_route': 'பாதை',
+
+  'viewer.close': 'மூடு',
+  'viewer.loading': 'திறக்கிறது…',
+  'viewer.failed': 'இந்தக் கோப்பை இங்கே திறக்க முடியவில்லை.',
+  'viewer.open_tab': 'புதிய தாவலில் திற',
+  'viewer.trip_photo': 'பயணப் புகைப்படம் {{n}} / {{total}}',
 };
 
 const DICTS = { en: EN, ta: TA };

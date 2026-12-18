@@ -23,6 +23,7 @@ const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, r
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
+const { fileLinkAttrs, fileViewerHtml, PDFJS_PATH, PDFJS_FILES } = require('./file-viewer');
 const REQUEST_ALERTS = require('./request-alerts');
 const {
   MAX_STOPS_LIMIT: FIELD_TRIP_MAX_STOPS_LIMIT, DEFAULT_MAX_STOPS: FIELD_TRIP_DEFAULT_MAX_STOPS, MAX_PHOTOS: FIELD_TRIP_MAX_PHOTOS, BACKDATE_DAYS: FIELD_TRIP_BACKDATE_DAYS,
@@ -1949,6 +1950,20 @@ async function sendAlreadyDecided(res, user, table, id, note, backPath, activeNa
     <div class="card"><strong>Your note (not saved):</strong> ${escapeHtml(note)}</div>
     <div class="card"><a href="${escapeHtml(backPath)}">&larr; Back to the list</a></div>`, user));
 }
+// Tags the tables holding a decideFormHtml and copies each column heading onto its
+// cells, for the stacked phone layout in pageShell's styles.
+const DECISION_TABLE_SCRIPT = `<script>
+      document.querySelectorAll('.decide-form').forEach(function (form) {
+        form.closest('td').classList.add('decision-cell');
+        var table = form.closest('table');
+        if (table.classList.contains('decision-table')) return;
+        table.classList.add('decision-table');
+        var heads = table.rows[0].cells;
+        for (var i = 1; i < table.rows.length; i++) {
+          Array.prototype.forEach.call(table.rows[i].cells, function (cell, n) { cell.dataset.label = heads[n] ? heads[n].textContent : ''; });
+        }
+      });
+    </script>`;
 // Approve/Reject with the required note, replacing the old one-click buttons.
 function decideFormHtml(actionPath, fields) {
   const inputs = Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(String(v))}">`).join('');
@@ -2096,14 +2111,14 @@ async function runCertificateRetention() {
 }
 // The manager's view of a Sick Leave request's certificate: link, check result, and a
 // Check button when the check is on.
-function certificateCellHtml(request, cert) {
+function certificateCellHtml(request, cert, employeeName) {
   if (request.leave_type !== CERTIFICATE_LEAVE_TYPE) return '';
   if (!cert) return `<div style="margin-top:6px;font-size:0.85em;color:#9AA5B1;">No medical certificate attached</div>`;
   if (cert.purged_at) {
     const summary = cert.check_summary ? `<div style="margin-top:2px;">Check said: ${escapeHtml(cert.check_summary)}</div>` : '';
     return `<div style="margin-top:6px;font-size:0.85em;color:#7C8896;">Medical certificate deleted on ${escapeHtml(cert.purged_at.slice(0, 10))}, ${CERTIFICATE_RETENTION_DAYS} days after the decision.${summary}</div>`;
   }
-  const link = `<a href="/leave/certificate?id=${cert.id}" target="_blank" rel="noopener" style="font-weight:600;">View medical certificate</a>`;
+  const link = `<a ${fileLinkAttrs(`/leave/certificate?id=${cert.id}`, 'Medical certificate', `${employeeName} · ${cert.filename}`)} style="font-weight:600;">View medical certificate</a>`;
   const styles = { ok: ['#E8F5E9', '#2E7D32', 'Check: looks right'], flagged: ['#FDECEA', '#C62828', 'Check: needs a look'], error: ['#FFF4E5', '#8A5300', "Check: couldn't run"] };
   let check = '';
   if (styles[cert.check_status]) {
@@ -3120,6 +3135,20 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         .cal-grid .cal-times { font-size: 0.6em !important; }
         .cal-grid .cal-long, .cal-legend .cal-long { display: none; }
         .cal-grid .cal-short, .cal-legend .cal-short { display: inline; }
+        /* Approval tables (tagged by DECISION_TABLE_SCRIPT): one stacked block per
+           request, so the manager's note and buttons get the full width instead of
+           sitting in a last column off the right edge. */
+        .decision-table, .decision-table tbody, .decision-table tr { display: block; }
+        .decision-table tr:first-child { display: none; }
+        .decision-table tr { padding: 14px 0; border-bottom: 1px solid #D0D5DA; }
+        .decision-table tr:last-child { border-bottom: 0; padding-bottom: 0; }
+        .decision-table td { display: flow-root; border: 0; padding: 4px 0 4px 112px; overflow-wrap: anywhere; min-width: 0 !important; }
+        .decision-table td::before { content: attr(data-label); float: left; width: 104px; margin-left: -112px; color: #7C8896; font-weight: 400; white-space: normal; }
+        .decision-table td:first-child, .decision-table td.decision-cell { padding-left: 0; }
+        .decision-table td:first-child::before, .decision-table td.decision-cell::before { content: none; }
+        /* Under 16px, iOS zooms the page in when the box is tapped. */
+        .decide-form textarea { font-size: 16px !important; min-height: 76px; }
+        .decide-form button { flex: 1; min-height: 44px; }
       }
     </style></head>
     <body>
@@ -3155,6 +3184,8 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         ${emailBanner}${bodyHtml}
       </div>
     </div>
+    ${bodyHtml.includes('class="decide-form"') ? DECISION_TABLE_SCRIPT : ''}
+    ${bodyHtml.includes('data-file-viewer=') ? fileViewerHtml(lang) : ''}
     ${IOS_INSTALL_SHEET_HTML}
     ${ANDROID_INSTALL_SHEET_HTML}
     ${onboardingKind ? renderOnboardingOverlay(onboardingKind, lang, user, employeeId, showLanguagePicker) : ''}
@@ -4175,10 +4206,10 @@ async function tripPhotoIds(trips) {
   for (const r of rows) out.get(r.trip_id) && out.get(r.trip_id).push(r.id);
   return out;
 }
-function tripPhotosHtml(photoIds) {
+function tripPhotosHtml(photoIds, subtitle, lang = 'en') {
   if (!photoIds || !photoIds.length) return '<span style="color:#9AA5B1;">—</span>';
-  return `<div style="display:flex;gap:4px;flex-wrap:wrap;">${photoIds.map(id =>
-    `<a href="/field-trip/photo?id=${id}" target="_blank" rel="noopener"><img src="/field-trip/photo?id=${id}" alt="Trip photo" loading="lazy" style="width:38px;height:38px;object-fit:cover;border-radius:6px;border:1px solid #D0D5DA;display:block;"></a>`).join('')}</div>`;
+  return `<div style="display:flex;gap:4px;flex-wrap:wrap;">${photoIds.map((id, i) =>
+    `<a ${fileLinkAttrs(`/field-trip/photo?id=${id}`, t(lang, 'viewer.trip_photo', { n: i + 1, total: photoIds.length }), subtitle)}><img src="/field-trip/photo?id=${id}" alt="${escapeHtml(t(lang, 'viewer.trip_photo', { n: i + 1, total: photoIds.length }))}" loading="lazy" style="width:38px;height:38px;object-fit:cover;border-radius:6px;border:1px solid #D0D5DA;display:block;"></a>`).join('')}</div>`;
 }
 // The stops of a trip as a compact route with each leg's km, plus a Google Maps link
 // through the same points so the distance can be checked in one tap.
@@ -4223,7 +4254,7 @@ async function renderFieldTrip(employeeId, trips, user, error) {
     const amount = trip.amount != null
       ? `${escapeHtml(formatInr(trip.amount))}<div style="color:#9AA5B1;font-size:0.82em;font-weight:400;">${escapeHtml(formatInr(trip.rate_per_km))}/km</div>`
       : '<span style="color:#9AA5B1;">—</span>';
-    const photosCell = (photoIds.get(trip.id) || []).length ? `<div style="margin-top:6px;">${tripPhotosHtml(photoIds.get(trip.id))}</div>` : '';
+    const photosCell = (photoIds.get(trip.id) || []).length ? `<div style="margin-top:6px;">${tripPhotosHtml(photoIds.get(trip.id), trip.date, lang)}</div>` : '';
     const note = trip.decision_note ? `<div style="margin-top:6px;font-size:0.85em;">${decisionNoteHtml(trip)}</div>` : '';
     return `
     <tr>
@@ -4600,7 +4631,7 @@ async function renderAdminFieldTrips(trips, user) {
         ${tripRouteHtml(trip, { mapsLink: true })}
         <div style="color:#5F6B7A;font-size:0.88em;margin-top:6px;">${escapeHtml(trip.reason || '—')}</div>
         ${trip.status === 'pending' ? await earlierAttemptsHtml('field_trips', trip, byId, 'en', describe) : ''}
-        ${(photoIds.get(trip.id) || []).length ? `<div style="margin-top:6px;">${tripPhotosHtml(photoIds.get(trip.id))}</div>` : ''}
+        ${(photoIds.get(trip.id) || []).length ? `<div style="margin-top:6px;">${tripPhotosHtml(photoIds.get(trip.id), `${emp ? emp.name : trip.employee_id} · ${trip.date}`)}</div>` : ''}
       </td>
       <td style="white-space:nowrap;font-weight:600;">${escapeHtml(String(trip.distance_km))} km<div style="margin-top:4px;">${amount}</div></td>
       <td>${statusCell}</td>
@@ -4817,7 +4848,7 @@ async function renderAdminLeave(requests, balanceRows, user, error) {
       <td><strong>${escapeHtml(emp ? emp.name : r.employee_id)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.employee_id)})</span>${attemptBadge(r, before.length)}</td>
       <td>${escapeHtml(r.leave_type)}</td>
       <td>${escapeHtml(r.start_date)} &ndash; ${escapeHtml(r.end_date)}</td>
-      <td>${escapeHtml(r.reason || '—')}${await earlierAttemptsHtml('leave_requests', r, byId, 'en', describe)}${certificateCellHtml(r, certs.get(r.id))}</td>
+      <td>${escapeHtml(r.reason || '—')}${await earlierAttemptsHtml('leave_requests', r, byId, 'en', describe)}${certificateCellHtml(r, certs.get(r.id), emp ? emp.name : r.employee_id)}</td>
       <td>${decideFormHtml('/leave/decide', { id: r.id, employee_id: r.employee_id })}</td>
     </tr>`;
   }))).join('') || `<tr><td colspan="5" style="color:#9AA5B1;">No pending requests</td></tr>`;
@@ -4829,7 +4860,7 @@ async function renderAdminLeave(requests, balanceRows, user, error) {
       <td>${escapeHtml(emp ? emp.name : r.employee_id)} <span style="color:#9AA5B1;">(${escapeHtml(r.employee_id)})</span></td>
       <td>${escapeHtml(r.leave_type)}</td>
       <td>${escapeHtml(r.start_date)} &ndash; ${escapeHtml(r.end_date)}</td>
-      <td>${escapeHtml(r.reason || '—')}${certificateCellHtml(r, certs.get(r.id))}</td>
+      <td>${escapeHtml(r.reason || '—')}${certificateCellHtml(r, certs.get(r.id), emp ? emp.name : r.employee_id)}</td>
       <td>${statusBadge(r.status === 'approved' ? 'Present' : 'Absent', r.status)}</td>
       <td>${decisionNoteHtml(r)}</td>
     </tr>`;
@@ -5773,7 +5804,7 @@ async function renderAdminEmployeeDocuments(employee, docs, user) {
       ? `<div style="display:flex;flex-direction:column;gap:4px;">
           ${rows.map(r => `
             <div style="font-size:0.85em;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <a href="/admin/employee/documents/download?id=${r.id}" target="_blank" style="color:#1565C0;text-decoration:none;font-weight:600;">${escapeHtml(r.filename)}</a>
+              <a ${fileLinkAttrs(`/admin/employee/documents/download?id=${r.id}`, type.label, `${employee.name} · ${r.filename}`)} style="color:#1565C0;text-decoration:none;font-weight:600;">${escapeHtml(r.filename)}</a>
               <span style="color:#9AA5B1;">${formatFileSize(r.size_bytes)} &middot; uploaded by ${escapeHtml(r.uploaded_by)} on ${escapeHtml(r.uploaded_at)}</span>
             </div>`).join('')}
         </div>`
@@ -7133,6 +7164,14 @@ async function handleRequest(req, res) {
     }
     res.writeHead(404);
     return res.end();
+  }
+
+  // Vercel serves these from public/ without reaching this function; this is for running locally.
+  if (parsed.pathname.startsWith(PDFJS_PATH) && req.method === 'GET') {
+    const file = parsed.pathname.slice(PDFJS_PATH.length);
+    if (!PDFJS_FILES.includes(file)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
+    return res.end(fs.readFileSync(path.join(__dirname, 'public', PDFJS_PATH, file)));
   }
 
   const pageLang = chosenLang(req, parsed) || 'en';
