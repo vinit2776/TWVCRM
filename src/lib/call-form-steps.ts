@@ -9,9 +9,11 @@ export function stepsMissing(i: {
   contactOk: boolean;
   hasWhen: boolean;
   hasWhat: boolean;
+  /** Only asked when `real` is junk: the reason is stored with the lead so junk can be counted by cause. */
+  hasJunkReason: boolean;
 }): string[] {
   if (i.real === null) return ["Is this a real enquiry?"];
-  if (i.real === "junk") return [];
+  if (i.real === "junk") return i.hasJunkReason ? [] : ["Why it is not an enquiry"];
   const out: string[] = [];
   if (!i.reached) out.push("Did you reach them?");
   if (i.reached === "spoke") {
