@@ -101,6 +101,7 @@ export function useWaitingForMe(enabled = true) {
     count: items.length,
     lateCount: late.length,
     failedKinds: snap.data?.failed_kinds ?? [],
+    onHold: snap.data?.on_hold ?? [],
     loaded: snap.data !== null,
     loading: snap.loading,
     reload,
