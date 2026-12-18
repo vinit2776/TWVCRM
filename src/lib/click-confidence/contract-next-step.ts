@@ -167,7 +167,9 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
   // ── Before it starts ──────────────────────────────────────────────────
   const accepted = s === "accepted";
   const sent = s !== "draft" || f.signed;
-  const done = [sent, f.signed || accepted, accepted, false];
+  // Accepted without a signed copy happens (staff accept on the customer's word),
+  // so Signed is only ticked when a signed copy really exists.
+  const done = [sent, f.signed, accepted, false];
   const left = done.filter((d) => !d).length;
 
   /** Late after `days` from `since`, or once the start date has passed if that is sooner. */
@@ -217,6 +219,7 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
   }
 
   if (accepted) {
+    const unsigned = f.signed ? "" : " Upload the signed copy too: WiFi vouchers stay blocked until it is attached.";
     const proposalLink: NextStepAction | undefined = f.proposal
       ? { label: `Open ${f.proposal.number ?? "the proposal"}`, href: `/proposals/${f.proposal.id}` }
       : undefined;
@@ -224,11 +227,11 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
       const first = f.activationBlockers[0];
       const list = f.activationBlockers.map((b) => b.text).join("; ");
       return open(3, first.actor, `Can't activate until ${list}.`,
-        "Clear what's listed under Activate at the top of this page. Then press Activate.",
+        `Clear what's listed under Activate at the top of this page. Then press Activate.${unsigned}`,
         f.acceptedAt, ACCEPT_ACTIVATE_LATE_DAYS, true, proposalLink);
     }
     return open(3, "sales", "Sales (an admin, manager or sales rep) to press Activate. Nothing blocks it.",
-      "Press Activate. Billing starts from the start date.", f.acceptedAt, ACCEPT_ACTIVATE_LATE_DAYS, true);
+      `Press Activate. Billing starts from the start date.${unsigned}`, f.acceptedAt, ACCEPT_ACTIVATE_LATE_DAYS, true);
   }
 
   return line(`Stopped: this contract is ${s.replace(/_/g, " ")}.`, "stopped");

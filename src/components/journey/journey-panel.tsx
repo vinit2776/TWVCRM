@@ -12,6 +12,8 @@ interface Props {
   leadId: string;
   proposalId?: string | null;
   contractId?: string | null;
+  /** The record on this page is closed (rejected, withdrawn, ended): show no next step. */
+  closed?: boolean;
 }
 
 const OWNER_LABEL: Record<JourneyOwner, string> = {
@@ -48,7 +50,7 @@ function StepDot({ state }: { state: JourneyStep["state"] }) {
   return <span className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-dashed border-muted-foreground/40" />;
 }
 
-export function JourneyPanel({ leadId, proposalId, contractId }: Props) {
+export function JourneyPanel({ leadId, proposalId, contractId, closed = false }: Props) {
   const [journey, setJourney] = useState<Journey | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -134,6 +136,10 @@ export function JourneyPanel({ leadId, proposalId, contractId }: Props) {
           <PartyPopper className="h-4 w-4" />
           All set. Every step is done and this customer is fully onboarded.
         </div>
+      ) : closed ? (
+        <div className="mt-3 rounded-md bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+          This record is closed, so there is no next step on it. The steps below are for reference.
+        </div>
       ) : (
         next && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-blue-200 bg-blue-50/50 px-3 py-2">
@@ -194,7 +200,7 @@ export function JourneyPanel({ leadId, proposalId, contractId }: Props) {
                     </div>
                     {s.state !== "done" && s.hint && <div className="text-xs text-muted-foreground">{s.hint}</div>}
                   </div>
-                  {s.action === "mark_welcome_done" && journey.contractId && s.state !== "done" && s.state !== "blocked" && (
+                  {!closed && s.action === "mark_welcome_done" && journey.contractId && s.state !== "done" && s.state !== "blocked" && (
                     <button
                       type="button"
                       disabled={busy}
@@ -204,7 +210,7 @@ export function JourneyPanel({ leadId, proposalId, contractId }: Props) {
                       {s.ctaLabel}
                     </button>
                   )}
-                  {!s.action && s.href && s.state !== "done" && s.state !== "blocked" && (
+                  {!closed && !s.action && s.href && s.state !== "done" && s.state !== "blocked" && (
                     <Link href={s.href} className="shrink-0 text-xs text-blue-700 hover:underline">
                       {s.ctaLabel ?? "Open"}
                     </Link>
