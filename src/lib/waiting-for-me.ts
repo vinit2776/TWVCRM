@@ -64,6 +64,7 @@ export async function loadWaitingForMe(
   const isAdmin = role === "admin";
 
   const items: WaitingItem[] = [];
+  const onHold: WaitingItem[] = [];
   const failed: string[] = [];
 
   /** Runs one kind. A failing kind is reported, never allowed to hide the others. */
@@ -713,7 +714,8 @@ export async function loadWaitingForMe(
     ),
   );
 
-  // 19. Landlord rent payments — admin.
+  // 19. Landlord rent payments — admin. Held ones are paused, not waiting for
+  // approval, so they stay on the lease page (Lift hold brings them back here).
   if (isAdmin)
     jobs.push(
       kind(
@@ -721,14 +723,16 @@ export async function loadWaitingForMe(
         () =>
           admin
             .from("lease_payments")
-            .select("id, lease_id, payment_month, due_date, gross_rent_amount, tds_amount, status, on_hold_reason, notes, created_at, property_leases(lease_number, landlords(name), locations(name))")
-            .in("status", ["pending", "on_hold"])
+            .select("id, lease_id, payment_month, due_date, gross_rent_amount, tds_amount, notes, created_at, property_leases(lease_number, landlords(name), locations(name))")
+            .eq("status", "pending")
             .order("created_at", { ascending: true })
             .limit(100),
         (rows) =>
           rows.map((r) =>
             mk("rent_payment", "Rent payment", r.id, `Rent · ${str(one(r.property_leases)?.lease_number as string, "lease")}`, `${str(r.payment_month)} · ${inr(r.gross_rent_amount)}`, `/rent-management/leases/${r.lease_id}`, r.created_at, false, {
               approve: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/approve`),
+              // Rent has no reject: what the lease owes can only be paused.
+              reject: { request: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/hold`), label: "Put on hold", reasonKeys: ["reason"], minLength: 1 },
             }, undefined, {
               purpose: join(r.notes),
               amount: num(r.gross_rent_amount),
@@ -741,14 +745,46 @@ export async function loadWaitingForMe(
                 ...fact("Month", str(r.payment_month)),
                 ...fact("TDS", num(r.tds_amount) ? inr(r.tds_amount) : ""),
               ],
-              warning: r.status === "on_hold" ? `On hold${r.on_hold_reason ? `: ${str(r.on_hold_reason)}` : ""}` : null,
             }),
           ),
       ),
     );
 
+  // 19b. Rent on hold — shown apart, for reference; Lift hold returns it to the list above.
+  if (isAdmin)
+    jobs.push(
+      (async () => {
+        const { data, error } = await admin
+          .from("lease_payments")
+          .select("id, lease_id, payment_month, due_date, gross_rent_amount, on_hold_reason, created_at, property_leases(lease_number, landlords(name), locations(name))")
+          .eq("status", "on_hold")
+          .order("due_date", { ascending: true })
+          .limit(100);
+        if (error) {
+          failed.push("rent_on_hold");
+          console.error("[waiting-for-me] rent_on_hold failed", error.message);
+          return;
+        }
+        for (const r of (data as Row[]) ?? []) {
+          onHold.push(
+            mk("rent_payment", "Rent payment", r.id, `Rent · ${str(one(r.property_leases)?.lease_number as string, "lease")}`, `${str(r.payment_month)} · ${inr(r.gross_rent_amount)}`, `/rent-management/leases/${r.lease_id}`, r.created_at, false, undefined, undefined, {
+              purpose: join(r.on_hold_reason),
+              amount: num(r.gross_rent_amount),
+              due_date: dateOnly(r.due_date),
+              facts: [
+                ...fact("Landlord", one(one(r.property_leases)?.landlords)?.name as string),
+                ...fact("Centre", one(one(r.property_leases)?.locations)?.name as string),
+                ...fact("Month", str(r.payment_month)),
+              ],
+              lift_hold: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/lift-hold`),
+            }),
+          );
+        }
+      })(),
+    );
+
   await Promise.all(jobs);
 
   items.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-  return { items, failed_kinds: failed };
+  return { items, failed_kinds: failed, on_hold: onHold };
 }

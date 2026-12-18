@@ -19,6 +19,7 @@ import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
 import { ApprovalInbox } from "@/components/approvals/approval-inbox";
 import { ApprovalCard } from "@/components/approvals/approval-card";
 import { CleanUpOldDialog } from "@/components/approvals/clean-up-old-dialog";
+import { OnHoldSection } from "@/components/approvals/on-hold-section";
 import {
   LARGE_AMOUNT,
   PRIORITY_HINTS,
@@ -422,7 +423,7 @@ const PRIORITY_ORDER: ApprovalPriority[] = ["urgent", "week", "routine", "old"];
 
 /** Everything waiting for this approver, by priority: desk inbox on wide screens, cards on a phone. */
 function WaitingForMe() {
-  const { items, loaded, failedKinds } = useWaitingForMe(true);
+  const { items, loaded, failedKinds, onHold } = useWaitingForMe(true);
   const [kind, setKind] = useState<string>("all");
   const [showOld, setShowOld] = useState(false);
   const [phoneTab, setPhoneTab] = useState<ApprovalPriority>("urgent");
@@ -460,13 +461,16 @@ function WaitingForMe() {
   }
   if (items.length === 0) {
     return (
-      <Card>
-        <CardContent className="py-12 text-center">
-          <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
-          <p className="text-sm font-medium">All clear</p>
-          <p className="text-xs text-muted-foreground mt-1">Nothing is waiting for you.</p>
-        </CardContent>
-      </Card>
+      <div className="space-y-4">
+        <Card>
+          <CardContent className="py-12 text-center">
+            <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
+            <p className="text-sm font-medium">All clear</p>
+            <p className="text-xs text-muted-foreground mt-1">Nothing is waiting for you.</p>
+          </CardContent>
+        </Card>
+        <OnHoldSection items={onHold} />
+      </div>
     );
   }
 
@@ -536,6 +540,8 @@ function WaitingForMe() {
           <p className="py-8 text-center text-sm text-muted-foreground">Nothing here.</p>
         )}
       </div>
+
+      <OnHoldSection items={onHold} />
 
       {canCleanUp && <CleanUpOldDialog items={oldItems} open={cleanUpOpen} onOpenChange={setCleanUpOpen} />}
     </div>

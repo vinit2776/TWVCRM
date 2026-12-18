@@ -78,6 +78,8 @@ export interface WaitingItem {
    * a landlord's electricity bill). Otherwise a purpose or item lines are needed.
    */
   self_explaining?: boolean;
+  /** For a held item: the request that lifts the hold and returns it to the list. */
+  lift_hold?: DecisionRequest;
 }
 
 export type ApprovalPriority = "urgent" | "week" | "routine" | "old";
@@ -133,6 +135,11 @@ export interface WaitingForMe {
   items: WaitingItem[];
   /** Kinds that could not be read this time; the count may be short by these. */
   failed_kinds: string[];
+  /**
+   * Paused items (rent put on hold). Kept for reference on the approvals page,
+   * but not waiting for anyone, so never counted, badged or chased.
+   */
+  on_hold?: WaitingItem[];
 }
 
 export function isLate(item: Pick<WaitingItem, "created_at" | "late_after_ms">, now = Date.now()): boolean {
