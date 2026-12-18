@@ -44,10 +44,13 @@ export function ApprovalInbox({
   groups,
   showOld,
   onShowOld,
+  onCleanUp,
 }: {
   groups: PrioritisedGroup[];
   showOld: boolean;
   onShowOld: () => void;
+  /** Set for admins: opens "Clean up…" on the over-60-days group. */
+  onCleanUp?: () => void;
 }) {
   const visible = useMemo(
     () => groups.flatMap((g) => (g.priority === "old" && !showOld ? [] : g.items)),
@@ -132,8 +135,15 @@ export function ApprovalInbox({
           <div key={g.priority}>
             <div className="flex items-center justify-between border-b bg-slate-50 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
               <span>{PRIORITY_LABELS[g.priority]} · {g.items.length}</span>
-              {g.priority === "old" && !showOld && (
-                <button type="button" onClick={onShowOld} className="normal-case tracking-normal text-primary hover:underline">Show</button>
+              {g.priority === "old" && (
+                <span className="flex gap-3 normal-case tracking-normal">
+                  {!showOld && (
+                    <button type="button" onClick={onShowOld} className="text-primary hover:underline">Show</button>
+                  )}
+                  {onCleanUp && (
+                    <button type="button" onClick={onCleanUp} className="text-primary hover:underline">Clean up…</button>
+                  )}
+                </span>
               )}
             </div>
             {(g.priority !== "old" || showOld) &&

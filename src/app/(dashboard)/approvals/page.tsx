@@ -18,6 +18,7 @@ import { formatCurrency, apiErrorMessage } from "@/lib/utils";
 import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
 import { ApprovalInbox } from "@/components/approvals/approval-inbox";
 import { ApprovalCard } from "@/components/approvals/approval-card";
+import { CleanUpOldDialog } from "@/components/approvals/clean-up-old-dialog";
 import {
   LARGE_AMOUNT,
   PRIORITY_HINTS,
@@ -425,6 +426,9 @@ function WaitingForMe() {
   const [kind, setKind] = useState<string>("all");
   const [showOld, setShowOld] = useState(false);
   const [phoneTab, setPhoneTab] = useState<ApprovalPriority>("urgent");
+  const [cleanUpOpen, setCleanUpOpen] = useState(false);
+  const { user } = useCurrentUser();
+  const isAdmin = user?.role === "admin";
   // Fixed when the page opens: priorities shift by days, not while you look.
   const [now] = useState(() => Date.now());
 
@@ -468,6 +472,8 @@ function WaitingForMe() {
 
   const count = (p: ApprovalPriority) => groups.find((g) => g.priority === p)?.items.length ?? 0;
   const phoneGroup = groups.find((g) => g.priority === phoneTab);
+  const oldItems = groups.find((g) => g.priority === "old")?.items ?? [];
+  const canCleanUp = isAdmin && oldItems.length > 0;
 
   return (
     <div className="space-y-4">
@@ -510,18 +516,28 @@ function WaitingForMe() {
 
       {/* Desk: inbox with a detail panel */}
       <div className="hidden md:block">
-        <ApprovalInbox groups={groups} showOld={showOld} onShowOld={() => setShowOld(true)} />
+        <ApprovalInbox
+          groups={groups}
+          showOld={showOld}
+          onShowOld={() => setShowOld(true)}
+          onCleanUp={canCleanUp ? () => setCleanUpOpen(true) : undefined}
+        />
       </div>
 
       {/* Phone: one priority at a time, as decision cards */}
       <div className="md:hidden space-y-3">
         <p className="text-xs text-muted-foreground">{PRIORITY_LABELS[phoneTab]}: {PRIORITY_HINTS[phoneTab]}.</p>
+        {phoneTab === "old" && canCleanUp && (
+          <Button variant="outline" className="h-9 w-full" onClick={() => setCleanUpOpen(true)}>Clean up…</Button>
+        )}
         {phoneGroup ? (
           phoneGroup.items.map((i) => <ApprovalCard key={i.id} item={i} priority={phoneTab} />)
         ) : (
           <p className="py-8 text-center text-sm text-muted-foreground">Nothing here.</p>
         )}
       </div>
+
+      {canCleanUp && <CleanUpOldDialog items={oldItems} open={cleanUpOpen} onOpenChange={setCleanUpOpen} />}
     </div>
   );
 }
