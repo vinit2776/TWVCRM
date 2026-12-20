@@ -16,8 +16,8 @@ import { logAudit } from "@/lib/audit";
  *   2. Sets due_date = today (IST) + 7 days, if not already set
  *   3. Sets finalized_at
  *   4. Calls dispatchProforma() — generates Razorpay link, builds PDF,
- *      emails the customer, fires the WhatsApp template, stamps
- *      proforma_sent_at
+ *      emails the customer and stamps proforma_sent_at. No WhatsApp is
+ *      sent here; Razorpay sends its own SMS/email with the link
  *
  * If dispatch fails, the status is rolled back to draft so the operator can
  * retry without the statement being "stuck" in finalized-but-not-sent limbo.
