@@ -86,6 +86,8 @@ import type { Proposal, Lead } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { NextStepBar } from "@/components/click-confidence/next-step-bar";
 import { proposalNextStep } from "@/lib/click-confidence/proposal-next-step";
+import { PROPOSAL_ACTIONS, canReviseProposal } from "@/lib/click-confidence/proposal-actions";
+import { ActionFactsStrip, ActionTip } from "@/components/click-confidence/action-tip";
 import { canRecordPayments } from "@/lib/constants";
 import { composeProposalTerms, hasCommitmentTerms } from "@/lib/proposal-terms";
 import { RECORD_COMMITMENT_TERMS_ROLES } from "@/lib/contract-commitment";
@@ -117,6 +119,9 @@ export default function ProposalDetailPage({
   const [loading, setLoading] = useState(true);
   const [editProposalOpen, setEditProposalOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
 
   // Current user (rep) profile for PDF/email attribution
   const { user: currentUser } = useCurrentUser();
@@ -957,6 +962,7 @@ export default function ProposalDetailPage({
           )}
           {canManage && (proposal.status === "sent" || proposal.status === "viewed") && (
             <>
+              <ActionTip action={PROPOSAL_ACTIONS.accept}>
               <Button
                 size="sm"
                 className="bg-green-600 hover:bg-green-700 text-white"
@@ -972,22 +978,20 @@ export default function ProposalDetailPage({
                 <CheckCircle2 className="mr-2 h-4 w-4" />
                 Accept
               </Button>
+              </ActionTip>
+              <ActionTip action={PROPOSAL_ACTIONS.reject}>
               <Button
                 size="sm"
                 variant="destructive"
                 onClick={() => {
-                  const reason = window.prompt("Please enter the reason for rejection:");
-                  if (reason === null) return; // cancelled
-                  if (!reason.trim()) {
-                    toast.error("Rejection reason is required");
-                    return;
-                  }
-                  handleUpdateStatus("rejected", "Rejected", reason.trim());
+                  setRejectReason("");
+                  setRejectOpen(true);
                 }}
               >
                 <XCircle className="mr-2 h-4 w-4" />
                 Reject
               </Button>
+              </ActionTip>
             </>
           )}
           {/* Smart Email dropdown ----------------------------------------- */}
@@ -1103,11 +1107,13 @@ export default function ProposalDetailPage({
               Edit
             </Button>
           )}
-          {(PROPOSAL_REVISABLE_STATUSES as readonly string[]).includes(proposal.status) && !revisionBlockedReason({ ...proposal, deposit_parts_active: depositPartsActive }) && (
+          {(PROPOSAL_REVISABLE_STATUSES as readonly string[]).includes(proposal.status) && !revisionBlockedReason({ ...proposal, deposit_parts_active: depositPartsActive }) && canReviseProposal(currentUser?.role) && (
+            <ActionTip action={PROPOSAL_ACTIONS.revise}>
             <Button variant="outline" size="sm" onClick={() => setReviseOpen(true)}>
               <Pencil className="mr-2 h-4 w-4" />
               Revise
             </Button>
+            </ActionTip>
           )}
           <Button
             variant="outline"
@@ -1132,6 +1138,7 @@ export default function ProposalDetailPage({
               A proposal can carry more than one contract, so it stays, worded as a second one. */}
           {canManageContracts(currentUser?.role) && proposal.status === "accepted" &&
             (proposal.deposit_payment_status === "paid" || Number(proposal.security_deposit_months || 0) === 0) && (
+            <ActionTip action={PROPOSAL_ACTIONS.createContract}>
             <Button
               size="sm"
               variant={proposal.linked_contract ? "ghost" : "outline"}
@@ -1142,6 +1149,7 @@ export default function ProposalDetailPage({
               <ScrollText className="mr-2 h-4 w-4" />
               {proposal.linked_contract ? "Create another contract" : "Create Contract"}
             </Button>
+            </ActionTip>
           )}
         </div>
       </div>
@@ -1642,14 +1650,18 @@ export default function ProposalDetailPage({
                 )}
 
                 {canSend && proposal.deposit_payment_status === "pending" && !depositPartsActive && ["sent", "viewed", "accepted"].includes(proposal.status) && (
+                  <div className="mt-2">
+                  <ActionTip action={PROPOSAL_ACTIONS.depositEmail} block>
                   <Button
                     size="sm"
-                    className="w-full mt-2"
+                    className="w-full"
                     onClick={openDepositEmailDialog}
                   >
                     <Mail className="mr-2 h-3.5 w-3.5" />
                     {proposal.deposit_email_sent_at ? "Preview & Resend Deposit Email" : "Preview & Send Deposit Email"}
                   </Button>
+                  </ActionTip>
+                  </div>
                 )}
 
                 {/* Manual payment recording. Had no role check of its own —
@@ -1659,15 +1671,19 @@ export default function ProposalDetailPage({
                   !depositPartsActive &&
                   ["sent", "viewed", "accepted"].includes(proposal.status) &&
                   canRecordPayments(currentUser?.role) && (
+                  <div className="mt-1">
+                  <ActionTip action={PROPOSAL_ACTIONS.recordBankTransfer} block>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full mt-1 border-amber-300 text-amber-800 hover:bg-amber-50"
+                    className="w-full border-amber-300 text-amber-800 hover:bg-amber-50"
                     onClick={openManualPayDialog}
                   >
                     <Banknote className="mr-2 h-3.5 w-3.5" />
                     Record Bank Transfer
                   </Button>
+                  </ActionTip>
+                  </div>
                 )}
 
                 {proposal.deposit_razorpay_link_url && proposal.deposit_payment_status !== "paid" && !depositPartsActive && (() => {
@@ -1854,6 +1870,7 @@ export default function ProposalDetailPage({
                         </div>
                       )}
                       {canSend && (
+                        <ActionTip action={PROPOSAL_ACTIONS.sendProforma} block>
                         <Button
                           size="sm"
                           variant="outline"
@@ -1863,6 +1880,7 @@ export default function ProposalDetailPage({
                           <Mail className="mr-2 h-3.5 w-3.5" />
                           Revise Start Date & Resend Invoice
                         </Button>
+                        </ActionTip>
                       )}
                     </>
                   )}
@@ -1898,6 +1916,7 @@ export default function ProposalDetailPage({
                           {partialDepositWarning(depositCollection)}
                         </p>
                       )}
+                      <ActionTip action={PROPOSAL_ACTIONS.sendProforma} block>
                       <Button
                         size="sm"
                         className="w-full"
@@ -1907,6 +1926,7 @@ export default function ProposalDetailPage({
                         <Mail className="mr-2 h-3.5 w-3.5" />
                         Preview & Send Proforma Invoice
                       </Button>
+                      </ActionTip>
                     </>
                   )}
 
@@ -1921,6 +1941,7 @@ export default function ProposalDetailPage({
                       the contract activation gate is the admin override. */}
                   {proposal.payment_status !== "paid" &&
                     canRecordPayments(currentUser?.role) && (
+                      <ActionTip action={PROPOSAL_ACTIONS.recordPaymentReceived} block>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1934,6 +1955,7 @@ export default function ProposalDetailPage({
                         <Banknote className="mr-2 h-3.5 w-3.5" />
                         Record Payment Received
                       </Button>
+                      </ActionTip>
                     )}
                   {/* Everyone else tells accounts the customer says they paid; accounts verify against the bank and record it. */}
                   {proposal.payment_status !== "paid" &&
@@ -2057,6 +2079,47 @@ export default function ProposalDetailPage({
         </div>
       </div>
 
+      {/* Reject: the reason box also says what the click does. */}
+      <Dialog open={rejectOpen} onOpenChange={(o) => { if (!rejecting) setRejectOpen(o); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <XCircle className="h-5 w-5 text-red-600" />
+              Reject {proposal.proposal_number}?
+            </DialogTitle>
+          </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.reject} />
+          <div className="space-y-1.5">
+            <Label htmlFor="reject-reason">Reason for rejection</Label>
+            <Textarea
+              id="reject-reason"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              rows={3}
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="ghost" onClick={() => setRejectOpen(false)} disabled={rejecting}>Not now</Button>
+            <Button
+              variant="destructive"
+              disabled={rejecting || !rejectReason.trim()}
+              onClick={async () => {
+                setRejecting(true);
+                try {
+                  await handleUpdateStatus("rejected", "Rejected", rejectReason.trim());
+                  setRejectOpen(false);
+                } finally {
+                  setRejecting(false);
+                }
+              }}
+            >
+              {rejecting ? "Rejecting…" : `Reject ${proposal.proposal_number}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Revise (sent proposal): creates PROP-xxxx-R2 and supersedes this one */}
       {reviseOpen && proposal.lead_id && (
         <ProposalForm
@@ -2118,6 +2181,7 @@ export default function ProposalDetailPage({
         documentNumber={proposal.proposal_number}
         leadEmail={proposal.lead?.email || undefined}
         leadPhone={proposal.lead?.phone || proposal.lead?.mobile || undefined}
+        facts={PROPOSAL_ACTIONS.sendProposal}
         onGeneratePDF={async () => {
           // Negotiation-phase proposal — no deposit payment link included.
           // The deposit link is only sent after acceptance via the /accept route.
@@ -2143,6 +2207,7 @@ export default function ProposalDetailPage({
               {proposal.proposal_number} — Refundable deposit ₹{Number(proposal.security_deposit_amount || 0).toLocaleString("en-IN")}
             </p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.depositEmail} />
 
           {depositEmailLoading && (
             <div className="flex items-center justify-center py-12">
@@ -2288,6 +2353,7 @@ export default function ProposalDetailPage({
               )}
             </p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.sendProforma} />
 
           <div className="flex items-end gap-2">
             <div className="flex-1 space-y-1.5">
@@ -2516,6 +2582,7 @@ export default function ProposalDetailPage({
             </DialogTitle>
             <p className="text-sm text-muted-foreground">{proposal.proposal_number} — Security Deposit</p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.recordBankTransfer} />
 
           <div className="space-y-4">
             {(() => {
@@ -2678,6 +2745,7 @@ export default function ProposalDetailPage({
               {proposal.proposal_number} — Monthly / Pro-rata Charge
             </p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.recordPaymentReceived} />
 
           <div className="space-y-4">
             {(() => {
