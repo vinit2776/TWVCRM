@@ -3,11 +3,12 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
 import type { SetupGap } from "@/lib/electricity-setup-checks";
-import { Plus, Zap, CheckCircle2, ChevronDown, ChevronUp, Trash2, AlertTriangle, Send, Eye, Pencil, RotateCcw } from "lucide-react";
+import { Plus, Zap, CheckCircle2, ChevronDown, ChevronUp, Trash2, AlertTriangle, Send, Eye, Pencil, RotateCcw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
@@ -124,6 +125,10 @@ interface EbBill {
   bill_month: number;
   bill_year: number;
   status: "draft" | "invoiced" | "revised";
+  /** Set while an admin's rejection waits for the creator to fix and resend the draft. */
+  rejection_reason?: string | null;
+  rejected_at?: string | null;
+  created_by?: string | null;
   landlord_bill_number?: string | null;
   landlord_bill_date?: string | null;
   landlord_total_amount: number;
@@ -189,6 +194,10 @@ export default function ElectricityBillsPage() {
   // dismissed by some browsers (and embedded views), which made the buttons do nothing.
   const [pendingAction, setPendingAction] = useState<{ kind: "approve" | "revise" | "send"; id: string; label: string; detail?: string; title?: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; billSide: "landlord" | "customer"; label: string } | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{ id: string; label: string } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectBusy, setRejectBusy] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [actingOnCustomerBill, setActingOnCustomerBill] = useState<string | null>(null);
   const [previewsByBillId, setPreviewsByBillId] = useState<Record<string, ApprovalPreviewItem[] | "loading">>({});
 
@@ -489,6 +498,33 @@ export default function ElectricityBillsPage() {
     setApproving(null);
   };
 
+  const handleReject = async () => {
+    if (!rejectTarget || !rejectReason.trim()) return;
+    setRejectBusy(true);
+    const res = await fetch(`/api/electricity-bills/${rejectTarget.id}/reject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: rejectReason.trim() }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setRejectBusy(false);
+    if (!res.ok) return void toast.error(json.error || "Could not reject");
+    toast.success("Rejected. Whoever captured it has been told why.");
+    setRejectTarget(null);
+    setRejectReason("");
+    fetchBills();
+  };
+
+  const handleResubmit = async (billId: string) => {
+    setResendingId(billId);
+    const res = await fetch(`/api/electricity-bills/${billId}/resubmit`, { method: "POST" });
+    const json = await res.json().catch(() => ({}));
+    setResendingId(null);
+    if (!res.ok) return void toast.error(json.error || "Could not send it again");
+    toast.success("Sent for approval again");
+    fetchBills();
+  };
+
   const handleRevise = async (billId: string) => {
     setRevising(billId);
     const res = await fetch(`/api/electricity-bills/${billId}/revise`, { method: "POST" });
@@ -633,6 +669,7 @@ export default function ElectricityBillsPage() {
   const overallStage = (bill: EbBill) => {
     // "invoiced" is the stored status for an approved landlord bill; nothing has been
     // invoiced to a customer unless a customer bill exists, so say what it means.
+    if (bill.status === "draft" && bill.rejected_at) return { label: "Rejected — waiting for a fix", className: "bg-red-100 text-red-700" };
     if (bill.status === "draft") return { label: "Awaiting approval", className: STATUS_COLORS.draft };
     const cbs = bill.customer_bills ?? [];
     if (cbs.length === 0) {
@@ -1081,7 +1118,30 @@ export default function ElectricityBillsPage() {
                         Edit
                       </Button>
                     )}
-                    {canApproveBill && bill.status === "draft" && (
+                    {bill.status === "draft" && bill.rejected_at && (
+                      <div className="w-full rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                        <p className="font-medium">Rejected on {formatDate(bill.rejected_at)}</p>
+                        <p className="text-xs">{bill.rejection_reason || "No reason was recorded."} Fix it if needed, then send it for approval again.</p>
+                      </div>
+                    )}
+                    {bill.status === "draft" && bill.rejected_at && (user?.id === bill.created_by || ["admin", "manager", "accounts", "office_admin"].includes(user?.role ?? "")) && (
+                      <Button size="sm" variant="outline" onClick={() => handleResubmit(bill.id)} disabled={resendingId === bill.id}>
+                        <Send className="mr-1.5 h-3.5 w-3.5" />
+                        {resendingId === bill.id ? "Sending…" : "Send for approval again"}
+                      </Button>
+                    )}
+                    {user?.role === "admin" && bill.bill_side === "landlord" && bill.status === "draft" && !bill.rejected_at && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-red-600 border-red-200 hover:bg-red-50"
+                        onClick={() => { setRejectReason(""); setRejectTarget({ id: bill.id, label: `${bill.locations?.name ?? "Bill"} — ${MONTH_NAMES[bill.bill_month - 1]} ${bill.bill_year}` }); }}
+                      >
+                        <XCircle className="mr-1.5 h-3.5 w-3.5" />
+                        Reject
+                      </Button>
+                    )}
+                    {canApproveBill && bill.status === "draft" && !bill.rejected_at && (
                       <Button
                         size="sm"
                         onClick={() => setPendingAction({ kind: "approve", id: bill.id, label: `${bill.locations?.name ?? "Bill"} — ${MONTH_NAMES[bill.bill_month - 1]} ${bill.bill_year}` })}
@@ -1760,6 +1820,25 @@ export default function ElectricityBillsPage() {
       {/* Delete confirmation — a dedicated dialog rather than window.confirm()
           so an accidental click can't cascade a real financial-record delete;
           the destructive button has to be deliberately clicked. */}
+      <Dialog open={!!rejectTarget} onOpenChange={(open) => !open && setRejectTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject electricity bill</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Reject <strong>{rejectTarget?.label}</strong>? It stays a draft, its vendor bill is rejected with it, and whoever captured it is told why so they can fix it and send it again.
+          </p>
+          <Textarea value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Reason (required)" rows={2} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRejectTarget(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={handleReject} disabled={rejectBusy || !rejectReason.trim()}>
+              <XCircle className="mr-1.5 h-3.5 w-3.5" />
+              {rejectBusy ? "Rejecting…" : "Reject"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
