@@ -801,6 +801,7 @@ export default function ElectricityBillsPage() {
   const nextAction = (bill: EbBill): NextAction | null => {
     if (bill.status === "revised") return null;
     const base = { target: null, since: bill.created_at ?? null, overdue: false, kind: "other" as const };
+    if (bill.status === "draft" && bill.rejected_at) return { ...base, since: bill.rejected_at, text: "Fix the bill and send it for approval again", owner: "Whoever captured it, or accounts, office admin, manager or admin", roles: ["admin", "manager", "accounts", "office_admin"], blocked: false };
     if (bill.status === "draft") return { ...base, kind: "approve", text: "Approve the bill", owner: "Admin, manager or accounts", roles: ["admin", "manager", "accounts"], blocked: false };
     const cbs = bill.customer_bills ?? [];
     if (cbs.length === 0) {
