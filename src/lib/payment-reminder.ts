@@ -141,8 +141,8 @@ export function fmtDate(ymd: string): string {
   return new Date(ymd + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 }
 
-export function daysOverdueFromDueDate(dueDateYmd: string): number {
-  const todayIst = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+export function daysOverdueFromDueDate(dueDateYmd: string, now: Date = new Date()): number {
+  const todayIst = new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
   const todayMs = Date.parse(todayIst + "T00:00:00Z");
   const dueMs = Date.parse(dueDateYmd + "T00:00:00Z");
   return Math.floor((todayMs - dueMs) / 86400000);
