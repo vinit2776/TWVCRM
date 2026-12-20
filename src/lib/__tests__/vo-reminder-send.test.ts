@@ -99,7 +99,8 @@ describe("manualPlanFor", () => {
     expect("plan" in r && r.plan.decision).toBe("send");
   });
   it("sends a party with only a not-yet-due invoice", () => {
-    const r = manualPlanFor(ctx([row({ due_date: "2026-12-20" })]), "agg:a1");
+    // Far ahead: a real date here turns "due" once the calendar reaches it.
+    const r = manualPlanFor(ctx([row({ due_date: "2099-12-31" })]), "agg:a1");
     expect("plan" in r).toBe(true);
     if ("plan" in r) expect(r.plan.stampIds).toEqual([]);
   });
