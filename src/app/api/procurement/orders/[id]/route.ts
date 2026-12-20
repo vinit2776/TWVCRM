@@ -3,6 +3,7 @@ import { hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
+import { createNotification } from "@/lib/in-app-notifications";
 import { z } from "zod";
 import { recalculatePrStatus } from "@/lib/procurement/pr-status";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
@@ -65,7 +66,8 @@ const patchPoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reinstate_amc"), reason: rollbackReasonSchema }),
   z.object({ action: z.literal("withdraw_open_bills"), reason: rollbackReasonSchema }),
   z.object({ action: z.literal("approve_advance") }),
-  z.object({ action: z.literal("reject_advance") }),
+  z.object({ action: z.literal("reject_advance"), reason: z.string().trim().min(1, "Give a reason") }),
+  z.object({ action: z.literal("request_advance_again") }),
   z.object({
     action: z.literal("update_amc_details"),
     amc_start_date: z.string().nullable().optional(),
@@ -642,7 +644,30 @@ export async function PATCH(
       if (po.advance_approval_status !== "pending_review") {
         return NextResponse.json({ error: "Advance is not pending review" }, { status: 422 });
       }
-      updatePayload = { advance_approval_status: "rejected" };
+      updatePayload = {
+        advance_approval_status: "rejected",
+        advance_rejection_reason: parsed.data.reason,
+        advance_rejected_at: new Date().toISOString(),
+        advance_rejected_by: dbUser.id,
+      };
+      break;
+    }
+
+    // Whoever raised the PO (or office admin, manager, admin) can ask again after a rejection.
+    case "request_advance_again": {
+      const mayAsk = ["admin", "manager", "office_admin"].includes(dbUser.role) || po.ordered_by === dbUser.id;
+      if (!mayAsk) {
+        return NextResponse.json({ error: "Only the person who raised this PO, an office admin, manager or admin can ask again" }, { status: 403 });
+      }
+      if (po.advance_approval_status !== "rejected" || po.advance_status !== "pending") {
+        return NextResponse.json({ error: "Only a rejected, unpaid advance can be asked for again" }, { status: 422 });
+      }
+      updatePayload = {
+        advance_approval_status: "pending_review",
+        advance_rejection_reason: null,
+        advance_rejected_at: null,
+        advance_rejected_by: null,
+      };
       break;
     }
 
@@ -775,6 +800,19 @@ export async function PATCH(
       ...extraAuditChanges,
     },
   });
+
+  // Tell whoever raised the PO that the advance was turned down, and why.
+  if (action === "reject_advance" && "reason" in parsed.data && po.ordered_by && po.ordered_by !== dbUser.id) {
+    await createNotification({
+      userId: po.ordered_by,
+      type: "po_advance_rejected",
+      title: `Advance on ${po.po_number} was rejected`,
+      body: `${parsed.data.reason}. You can ask for it again from the PO.`,
+      url: `/procurement/orders/${id}`,
+      entityType: "purchase_order",
+      entityId: id,
+    }).catch((e) => console.error("[po advance] notify failed", e instanceof Error ? e.message : e));
+  }
 
   // A terminated AMC can never be paid, so its unapproved bills go with it (and stop blocking the same
   // invoice number on the replacement AMC). Approved or paid ones are listed for a person.

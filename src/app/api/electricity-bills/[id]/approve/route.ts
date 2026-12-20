@@ -28,7 +28,7 @@ export async function POST(
   // Verify bill exists and is a landlord draft
   const { data: bill } = await supabase
     .from("electricity_bills")
-    .select("id, bill_side, status, location_id, bill_month, bill_year, vendor_bill_id")
+    .select("id, bill_side, status, rejected_at, location_id, bill_month, bill_year, vendor_bill_id")
     .eq("id", id)
     .single();
 
@@ -38,6 +38,9 @@ export async function POST(
   }
   if (bill.status !== "draft") {
     return NextResponse.json({ error: `Bill is already ${bill.status}` }, { status: 409 });
+  }
+  if (bill.rejected_at) {
+    return NextResponse.json({ error: "This bill was rejected. Send it for approval again first." }, { status: 409 });
   }
 
   // With no customer to bill the RPC also approves the landlord payable, and that approval is

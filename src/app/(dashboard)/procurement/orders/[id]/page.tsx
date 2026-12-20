@@ -79,6 +79,7 @@ type ActionType =
   | "edit_invoice"
   | "approve_advance"
   | "reject_advance"
+  | "request_advance_again"
   | "terminate_amc"
   | "email_po";
 
@@ -255,6 +256,7 @@ export default function PurchaseOrderDetailPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLog[]>([]);
 
   const [actionDialog, setActionDialog] = useState<ActionType | null>(null);
+  const [advanceRejectReason, setAdvanceRejectReason] = useState("");
   const [fixReport, setFixReport] = useState<{ id: string; invoicePending: boolean } | null>(null);
 
   // Mark Ordered
@@ -450,6 +452,7 @@ export default function PurchaseOrderDetailPage() {
         partial_cancel: "Order closed short — undelivered qty released back to PR",
         approve_advance: "Advance payment approved — accounts can now process payment",
         reject_advance: "Advance payment rejected",
+        request_advance_again: "Advance sent back for approval",
         terminate_amc: "AMC terminated — events history preserved",
       };
       toast.success(msgs[action] ?? "Done");
@@ -1786,12 +1789,16 @@ export default function PurchaseOrderDetailPage() {
                 <CreditCard className="h-4 w-4 text-muted-foreground" />
                 <CardTitle className="text-base">Advance Payment</CardTitle>
               </div>
-              <Badge
-                variant="secondary"
-                className={PO_ADVANCE_STATUS_COLORS[po.advance_status ?? "not_required"]}
-              >
-                {PO_ADVANCE_STATUS_LABELS[po.advance_status ?? "not_required"]}
-              </Badge>
+              {po.advance_status === "pending" && po.advance_approval_status === "rejected" ? (
+                <Badge variant="secondary" className="bg-red-100 text-red-700">Rejected</Badge>
+              ) : (
+                <Badge
+                  variant="secondary"
+                  className={PO_ADVANCE_STATUS_COLORS[po.advance_status ?? "not_required"]}
+                >
+                  {PO_ADVANCE_STATUS_LABELS[po.advance_status ?? "not_required"]}
+                </Badge>
+              )}
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -1843,9 +1850,30 @@ export default function PurchaseOrderDetailPage() {
               const approvalStatus = po.advance_approval_status ?? "pending_review";
               const needsApproval = approvalStatus === "pending_review";
               const isApproved = approvalStatus === "approved";
+              const isRejected = approvalStatus === "rejected";
               const isAdmin = !userLoading && currentUserRole === "admin";
+              const mayAskAgain =
+                ["admin", "manager", "office_admin"].includes(currentUserRole ?? "") || (!!user?.id && po.ordered_by === user.id);
               return (
                 <div className="pt-1 flex flex-wrap items-center gap-2">
+                  {isRejected && (
+                    <div className="w-full rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                      <p className="font-medium">
+                        Advance rejected{po.advance_rejected_at ? ` on ${formatDate(po.advance_rejected_at)}` : ""}
+                      </p>
+                      <p className="text-xs">{po.advance_rejection_reason || "No reason was recorded."}</p>
+                    </div>
+                  )}
+                  {isRejected && mayAskAgain && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => performAction("request_advance_again")}
+                      disabled={actionLoading}
+                    >
+                      Ask for the advance again
+                    </Button>
+                  )}
                   {needsApproval && isAdmin && (
                     <>
                       <Button
@@ -2130,14 +2158,20 @@ export default function PurchaseOrderDetailPage() {
           </DialogHeader>
           <p className="text-sm text-muted-foreground py-2">
             Reject the advance of <strong>{formatCurrency(po.advance_amount ?? 0)}</strong> for <strong>{po.po_number}</strong>?
-            This advance will not appear in Acc Payables.
+            This advance will not appear in Acc Payables. Whoever raised the PO is told why and can ask again.
           </p>
+          <Textarea
+            value={advanceRejectReason}
+            onChange={(e) => setAdvanceRejectReason(e.target.value)}
+            placeholder="Reason (required)"
+            rows={2}
+          />
           <DialogFooter>
             <Button variant="outline" onClick={() => setActionDialog(null)}>Cancel</Button>
             <Button
               variant="destructive"
-              onClick={() => performAction("reject_advance")}
-              disabled={actionLoading}
+              onClick={() => performAction("reject_advance", { reason: advanceRejectReason.trim() })}
+              disabled={actionLoading || !advanceRejectReason.trim()}
             >
               {actionLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
               <XCircle className="h-4 w-4 mr-1" /> Reject Advance
