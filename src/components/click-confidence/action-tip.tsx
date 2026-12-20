@@ -32,6 +32,27 @@ export function ActionFacts({ action, showFinishes = false }: { action: ClickAct
   );
 }
 
+/**
+ * The same four answers laid out in a row, for the top of a dialog that already
+ * previews the click (so it doesn't need a second check box on top).
+ */
+export function ActionFactsStrip({ action }: { action: ClickAction }) {
+  return (
+    <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium">
+        <SizeDot action={action} />
+        <span>{CLICK_SIZE_LABELS[action.size]}</span>
+      </div>
+      <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
+        <Fact label="What happens" text={action.does} />
+        <Fact label="Who is told" text={action.whoIsTold} />
+        <Fact label="If it's a mistake" text={action.undo} />
+        <Fact label="What's next" text={action.next} />
+      </dl>
+    </div>
+  );
+}
+
 function Fact({ label, text, strong = false }: { label: string; text: string; strong?: boolean }) {
   return (
     <div>

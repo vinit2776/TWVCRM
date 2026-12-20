@@ -16,6 +16,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { formatCurrency } from "@/lib/utils";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
 import { STATEMENT_PAYMENT_MODES, TDS_CLIENT_SECTIONS } from "@/lib/constants";
 import { DEPOSIT_OVERRIDE_MIN_REASON_LENGTH } from "@/lib/deposit-payment-guard";
 import {
@@ -304,6 +306,7 @@ export function RecordPaymentDialog({
             </p>
           )}
         </DialogHeader>
+        <ActionFactsStrip action={BILLING_ACTIONS.recordPayment} />
         <div className="space-y-4 mt-2">
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">

@@ -32,6 +32,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { StatementLifecycleBadge } from "@/components/accounting/statement-lifecycle";
 import type { UnbilledCategory, UnbilledRow } from "@/lib/unbilled-queue";
 import { InvoiceTypeBadge } from "@/components/billing/invoice-type-badge";
+import { ActionTip } from "@/components/click-confidence/action-tip";
+import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
 
 /** One rent line the backfill preview would bill. Mirrors CyclePreview in
  *  contract-invoices-section.tsx — same /api/billing/auto-generate shape. */
@@ -422,6 +424,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
           </button>
         )}
         {row.category === "current_cycle" && row.statementId && canReviewSend && (
+          <ActionTip action={BILLING_ACTIONS.reviewSend}>
           <button
             onClick={() => setReviewTarget({
               statementId: row.statementId!,
@@ -436,6 +439,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
           >
             Review &amp; send
           </button>
+          </ActionTip>
         )}
       </div>
     </div>
