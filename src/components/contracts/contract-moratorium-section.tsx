@@ -222,6 +222,25 @@ export function ContractMoratoriumSection({ contract, currentUserRole }: Props) 
                 )}
               </div>
 
+              {m.status === "rejected" &&
+                canManageContracts(currentUserRole) &&
+                !maxReached &&
+                available.includes(m.moratorium_month) &&
+                !moratoriums.some((o) => o.moratorium_month === m.moratorium_month && o.status !== "rejected") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs shrink-0"
+                    onClick={() => {
+                      setSelectedMonth(m.moratorium_month);
+                      setReason(m.reason);
+                      setRequestOpen(true);
+                    }}
+                  >
+                    Ask again
+                  </Button>
+                )}
+
               {m.status === "pending" && canAuthorize && (
                 <div className="flex gap-1.5 shrink-0">
                   <Button

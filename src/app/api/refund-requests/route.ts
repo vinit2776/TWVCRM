@@ -18,7 +18,7 @@ const SELECT = `
   *,
   booking:bookings!refund_requests_booking_id_fkey(
     id, booking_number, booking_date, total_amount, total_amount_with_gst,
-    customer_type, lead_id, guest_name, guest_phone, booker_phone,
+    customer_type, lead_id, guest_name, guest_phone, booker_phone, status, created_by,
     location:locations!bookings_location_id_fkey(id, name, code),
     lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company)
   ),

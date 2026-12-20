@@ -2381,8 +2381,11 @@ export default function ContractDetailPage({
               <p>
                 {escalationApprovalStatus === "pending" && "The reduced/waived escalation rate is awaiting admin approval. The contract cannot be activated until approved."}
                 {escalationApprovalStatus === "approved" && "The negotiated escalation rate has been approved by admin."}
-                {escalationApprovalStatus === "rejected" && "The proposed escalation was rejected. The rate has been reverted to the default escalation."}
+                {escalationApprovalStatus === "rejected" && "The proposed escalation was rejected. The rate is back on the standard escalation, and the renewal can be activated at that rate with no further approval. To ask for a lower rate again, edit the renewal's escalation, which sends a new request."}
               </p>
+              {escalationApprovalStatus === "rejected" && contract.escalation_decision?.rejection_reason && (
+                <p><span className="font-medium">Reason:</span> {contract.escalation_decision.rejection_reason}</p>
+              )}
               {escalationApprovalStatus !== "pending" && contract.escalation_decision?.acted_at && (
                 <p className="opacity-80">
                   {escalationApprovalStatus === "approved" ? "Approved" : "Rejected"}

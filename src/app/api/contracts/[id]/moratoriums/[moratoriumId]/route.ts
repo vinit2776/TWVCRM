@@ -3,6 +3,7 @@ import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
+import { createNotification } from "@/lib/in-app-notifications";
 
 const ActionSchema = z.object({
   action: z.enum(["approve", "reject"]),
@@ -25,7 +26,7 @@ export async function PATCH(
   // Resolve auth user → internal users.id and check role
   const { data: profile } = await admin
     .from("users")
-    .select("id, role")
+    .select("id, role, full_name")
     .eq("auth_id", user.id)
     .single();
 
@@ -106,6 +107,26 @@ export async function PATCH(
       ...(authorization_note ? { note: { old: null, new: authorization_note } } : {}),
     },
   });
+
+  // Tell the person who asked, so they can ask again (same month allowed once
+  // rejected) or move on.
+  if (action === "reject" && moratorium.requested_by) {
+    const { data: contract } = await admin
+      .from("contracts")
+      .select("contract_number")
+      .eq("id", contractId)
+      .maybeSingle();
+    const month = new Date(`${moratorium.moratorium_month}T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+    await createNotification({
+      userId: moratorium.requested_by,
+      type: "moratorium_rejected",
+      title: `Billing moratorium rejected — ${contract?.contract_number ?? "contract"} · ${month}`,
+      body: `${profile.full_name ?? "An approver"} rejected it${authorization_note?.trim() ? `: ${authorization_note.trim()}` : "."} You can ask again from the contract's Billing moratorium section.`,
+      url: `/contracts/${contractId}`,
+      entityType: "contract",
+      entityId: contractId,
+    }).catch((err) => console.error("[moratoriums] reject notify failed:", err instanceof Error ? err.message : err));
+  }
 
   return NextResponse.json(updated);
 }
