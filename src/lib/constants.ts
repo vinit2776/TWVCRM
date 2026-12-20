@@ -2613,7 +2613,7 @@ export const LEASE_STATUS_COLORS: Record<string, string> = {
   on_hold: "bg-yellow-100 text-yellow-800",
 };
 
-export const LEASE_PAYMENT_STATUSES = ["pending", "approved", "paid", "overdue", "on_hold", "disputed"] as const;
+export const LEASE_PAYMENT_STATUSES = ["pending", "approved", "paid", "overdue", "on_hold", "disputed", "cancelled"] as const;
 
 export const LEASE_PAYMENT_STATUS_LABELS: Record<string, string> = {
   pending: "Pending",
@@ -2622,6 +2622,7 @@ export const LEASE_PAYMENT_STATUS_LABELS: Record<string, string> = {
   overdue: "Overdue",
   on_hold: "On Hold",
   disputed: "Disputed",
+  cancelled: "Cancelled",
 };
 
 export const LEASE_PAYMENT_STATUS_COLORS: Record<string, string> = {
@@ -2631,6 +2632,7 @@ export const LEASE_PAYMENT_STATUS_COLORS: Record<string, string> = {
   overdue: "bg-red-100 text-red-800",
   on_hold: "bg-orange-100 text-orange-800",
   disputed: "bg-purple-100 text-purple-800",
+  cancelled: "bg-gray-100 text-gray-600",
 };
 
 export const ESCALATION_TYPES = ["none", "percentage", "flat", "step_up"] as const;

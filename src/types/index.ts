@@ -4175,7 +4175,7 @@ export type LeaseStatus = "active" | "expired" | "terminated" | "on_hold";
 export type LeaseEscalationType = "none" | "percentage" | "flat" | "step_up";
 export type LeaseEscalationFrequency = "annual" | "bi_annual" | "custom";
 export type LeaseEscalationStatus = "scheduled" | "applied" | "disputed" | "waived";
-export type LeasePaymentStatus = "pending" | "approved" | "paid" | "overdue" | "on_hold" | "disputed";
+export type LeasePaymentStatus = "pending" | "approved" | "paid" | "overdue" | "on_hold" | "disputed" | "cancelled";
 export type LeasePaymentMode = "bank_transfer" | "cheque" | "neft" | "rtgs" | "upi";
 export type LeaseHandoverType = "takeover" | "return" | "mid_term_addition";
 export type LeaseHandoverStatus = "pending" | "completed" | "disputed";
@@ -4281,6 +4281,9 @@ export interface LeasePayment {
   approved_by?: string | null;
   approved_at?: string | null;
   on_hold_reason?: string | null;
+  cancelled_reason?: string | null;
+  cancelled_by?: string | null;
+  cancelled_at?: string | null;
   attachment_url?: string | null;
   notes?: string | null;
   created_at: string;

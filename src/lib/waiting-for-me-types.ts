@@ -80,6 +80,11 @@ export interface WaitingItem {
   self_explaining?: boolean;
   /** For a held item: the request that lifts the hold and returns it to the list. */
   lift_hold?: DecisionRequest;
+  /**
+   * For a held item: the request that cancels it for good. The typed reason is
+   * sent as `reason` (required). Admin only.
+   */
+  cancel?: DecisionRequest;
 }
 
 export type ApprovalPriority = "urgent" | "week" | "routine" | "old";
