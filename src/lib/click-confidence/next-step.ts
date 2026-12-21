@@ -14,6 +14,7 @@ export type Actor =
   | "accounts"
   | "billing"
   | "approver"
+  | "sales_approver"
   | "admin"
   | "office_admin"
   | "procurement"
@@ -27,6 +28,7 @@ export const ACTOR_LABELS: Record<Actor, string> = {
   accounts: "Accounts",
   billing: "Accounts or Sales",
   approver: "An admin or manager",
+  sales_approver: "A sales rep, manager or admin",
   admin: "An admin",
   office_admin: "The office admin",
   procurement: "Procurement",

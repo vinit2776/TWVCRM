@@ -60,6 +60,14 @@ export interface ChangeOfNameParams {
   /** The agreement's Commencement Date (schedule item 9). Optional so addenda drafted before this field still render. */
   commencementDate?: string;
   contractNumber: string;
+  /** What the agreement is called in the opening line. Default "Membership Agreement"; a Virtual Office case names its two agreements. */
+  agreementName?: string;
+  /** What the number refers to: "Contract" (default) or "Case". */
+  referenceLabel?: string;
+  /** Which commercial terms are said to be unchanged. Default "term, seats, fees"; a Virtual Office case has no seats. */
+  unchangedTerms?: string;
+  /** True when no security deposit is held, so the wording does not mention one. */
+  noDeposit?: boolean;
 }
 
 const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -110,8 +118,13 @@ const idList = (p: ChangeOfNameParams) =>
 const twvParty = `${COMPANY_NAME}, operating as ${BRAND_NAME}, of ${COMPANY_ADDRESS.join(" ")} ("TWV")`;
 
 function agreementLine(p: ChangeOfNameParams, n: number) {
-  return `This ADDENDUM NO. ${n} is made on [date of signing] to the Membership Agreement dated ${p.agreementDate ? longDate(p.agreementDate) : "[agreement date]"} (Contract ${p.contractNumber}), with a Commencement Date of ${p.commencementDate ? longDate(p.commencementDate) : "[commencement date]"} (the "Agreement"), between:`;
+  const name = p.agreementName?.trim() || "Membership Agreement";
+  const label = p.referenceLabel?.trim() || "Contract";
+  const defined = p.agreementName?.trim() ? `(together, the "Agreement")` : `(the "Agreement")`;
+  return `This ADDENDUM NO. ${n} is made on [date of signing] to the ${name} dated ${p.agreementDate ? longDate(p.agreementDate) : "[agreement date]"} (${label} ${p.contractNumber}), with a Commencement Date of ${p.commencementDate ? longDate(p.commencementDate) : "[commencement date]"} ${defined}, between:`;
 }
+
+const unchanged = (p: ChangeOfNameParams) => p.unchangedTerms?.trim() || "term, seats, fees";
 
 const gstClause = (p: ChangeOfNameParams, who: string) =>
   `Invoices dated on or after the Effective Date will be raised in the name of ${who}${p.gstin?.trim() ? ` (GSTIN ${p.gstin.trim().toUpperCase()})` : ""}.`;
@@ -128,8 +141,10 @@ function sameEntityText(p: ChangeOfNameParams, n: number): string {
     `B. The Member has changed its name to ${p.newName.trim()}. It is the same legal person; only its name has changed.`,
     ``, `OPERATIVE TERMS`,
     `1. With effect from ${longDate(p.effectiveDate)} (the "Effective Date"), every reference in the Agreement to ${orBlank(p.outgoingName, "former name")} or to the "Member" means ${p.newName.trim()}.`,
-    `2. The change of name does not affect any right or obligation under the Agreement. Amounts due, the security deposit and every other accrued right and liability continue as before.`,
-    `3. The Agreement continues without a break. The term, seats, fees and all other commercial terms are unchanged.`,
+    p.noDeposit
+      ? `2. The change of name does not affect any right or obligation under the Agreement. Amounts due and every other accrued right and liability continue as before.`
+      : `2. The change of name does not affect any right or obligation under the Agreement. Amounts due, the security deposit and every other accrued right and liability continue as before.`,
+    `3. The Agreement continues without a break. The ${unchanged(p)} and all other commercial terms are unchanged.`,
     `4. ${gstClause(p, p.newName.trim())} Invoices raised before that date remain in the former name.`,
     `5. The Member confirms that the documents it has given TWV as proof of the change of name are true and complete.`,
     `6. All other terms of the Agreement are unchanged and remain in force.`,
@@ -160,8 +175,10 @@ function newEntityText(p: ChangeOfNameParams, n: number): string {
     ``, `OPERATIVE TERMS`,
     `1. With effect from ${longDate(p.effectiveDate)} (the "Effective Date"), the Incoming Member is the Member under the Agreement in place of the Outgoing Member, and every reference in the Agreement to the "Member" means the Incoming Member.`,
     `2. The Incoming Member takes on all rights and obligations of the Member under the Agreement from the Effective Date and agrees to be bound by the Agreement as if it had signed it originally.`,
-    `3. The Agreement continues without a break. The term, seats, fees and all other commercial terms are unchanged.`,
-    p.depositCarriesOver
+    `3. The Agreement continues without a break. The ${unchanged(p)} and all other commercial terms are unchanged.`,
+    p.noDeposit
+      ? `4. No security deposit is held under the Agreement.`
+      : p.depositCarriesOver
       ? `4. The security deposit held under the Agreement is held for the Incoming Member and will be dealt with as the Agreement provides.`
       : `4. The security deposit held under the Agreement will be dealt with as TWV and the Members agree in writing separately.`,
     `5. ${gstClause(p, "the Incoming Member")} Invoices raised before that date remain in the name of the Outgoing Member.`,

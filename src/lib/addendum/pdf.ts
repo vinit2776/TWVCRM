@@ -6,6 +6,8 @@ export interface AddendumPdfInput {
   /** "TWV-C-0125/ADD-1" */
   reference: string;
   contractNumber: string;
+  /** The line at the top right. Default "To the Membership Agreement, Contract <number>". */
+  subject?: string;
   text: string;
   /** One block per signature line: two for a rename, three for a takeover. */
   signatories: { role: string; name: string }[];
@@ -68,7 +70,7 @@ export function buildAddendumPdf(input: AddendumPdfInput): Buffer {
   doc.setFontSize(10);
   doc.setTextColor(80, 80, 80);
   doc.text(`Ref: ${input.reference}`, marginLeft, ctx.y);
-  doc.text(`To the Membership Agreement, Contract ${input.contractNumber}`, pageWidth - marginRight, ctx.y, { align: "right" });
+  doc.text(input.subject ?? `To the Membership Agreement, Contract ${input.contractNumber}`, pageWidth - marginRight, ctx.y, { align: "right" });
   ctx.y += 10;
 
   /** Wrapped paragraph with bold party names; left aligned like the agreement. */
