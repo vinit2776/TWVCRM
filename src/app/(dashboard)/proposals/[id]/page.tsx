@@ -2218,97 +2218,99 @@ export default function ProposalDetailPage({
 
           {depositEmailPreview && (
             <div className="flex-1 min-h-0 flex flex-col gap-3">
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">To</p>
-                  <p className="font-mono text-foreground">{depositEmailPreview.to.join(", ") || "—"}</p>
+              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 pr-1">
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">To</p>
+                    <p className="font-mono text-foreground">{depositEmailPreview.to.join(", ") || "—"}</p>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">Subject</p>
+                    <p className="font-medium text-foreground">{depositEmailPreview.subject}</p>
+                  </div>
                 </div>
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">Subject</p>
-                  <p className="font-medium text-foreground">{depositEmailPreview.subject}</p>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dep-cc">CC (comma-separated)</Label>
+                  <Input
+                    id="dep-cc"
+                    type="text"
+                    placeholder="accounts@customer.com, cfo@customer.com"
+                    value={depositCc}
+                    onChange={(e) => setDepositCc(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
+                </div>
+
+                {!depositEmailPreview.to.length && (
+                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    This lead has no email address, so the email can&apos;t be sent. Use <strong>Download</strong> to send the request manually.
+                  </div>
+                )}
+
+                {depositEmailPreview.link_already_exists ? (
+                  <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                    This proposal already has an active Razorpay deposit link — the existing link will be used.
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    A new Razorpay payment link will be created and inserted into the email when you click <strong>Send Now</strong>.
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dep-internal-note">
+                    Internal Note (for Accounts) <span className="text-destructive">*</span>
+                  </Label>
+                  <Textarea
+                    id="dep-internal-note"
+                    ref={depositNoteRef}
+                    value={depositInternalNote}
+                    onChange={(e) => {
+                      setDepositInternalNote(e.target.value);
+                      if (e.target.value.trim().length >= 10) setDepositNoteMissing(false);
+                    }}
+                    placeholder="Why this deposit request exists — never shown to the customer"
+                    rows={2}
+                    aria-invalid={depositNoteMissing}
+                    className={depositNoteMissing ? "border-destructive focus-visible:ring-destructive" : undefined}
+                  />
+                  <p className={`text-xs ${depositNoteMissing ? "text-destructive" : "text-muted-foreground"}`}>
+                    Required before sending or downloading — at least 10 characters.
+                  </p>
+                  <CheckAccountingNoteButton
+                    note={depositInternalNote}
+                    accountingHead="Security Deposit"
+                    context={`${proposal.proposal_number} — security deposit request`}
+                  />
+                </div>
+
+                <div className="space-y-1.5 rounded-md border border-primary/40 bg-primary/5 p-2.5">
+                  <Label htmlFor="dep-customer-message" className="text-primary">
+                    Message to Customer <span className="font-normal text-muted-foreground">(optional)</span>
+                  </Label>
+                  <Textarea
+                    id="dep-customer-message"
+                    value={depositCustomerMessage}
+                    onChange={(e) => setDepositCustomerMessage(e.target.value)}
+                    placeholder="e.g. This covers the extra seat added from 24 Jun"
+                    rows={2}
+                    maxLength={500}
+                  />
+                  <p className="text-xs text-muted-foreground">Shown to the customer in the email, right below the greeting.</p>
+                </div>
+
+                <div className="shrink-0 overflow-auto rounded-md border bg-white p-1">
+                  <iframe
+                    title="Deposit email preview"
+                    srcDoc={depositEmailPreview.html}
+                    className="w-full h-[420px] border-0"
+                    sandbox=""
+                  />
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="dep-cc">CC (comma-separated)</Label>
-                <Input
-                  id="dep-cc"
-                  type="text"
-                  placeholder="accounts@customer.com, cfo@customer.com"
-                  value={depositCc}
-                  onChange={(e) => setDepositCc(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
-              </div>
-
-              {!depositEmailPreview.to.length && (
-                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                  This lead has no email address, so the email can&apos;t be sent. Use <strong>Download</strong> to send the request manually.
-                </div>
-              )}
-
-              {depositEmailPreview.link_already_exists ? (
-                <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                  This proposal already has an active Razorpay deposit link — the existing link will be used.
-                </div>
-              ) : (
-                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  A new Razorpay payment link will be created and inserted into the email when you click <strong>Send Now</strong>.
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="dep-internal-note">
-                  Internal Note (for Accounts) <span className="text-destructive">*</span>
-                </Label>
-                <Textarea
-                  id="dep-internal-note"
-                  ref={depositNoteRef}
-                  value={depositInternalNote}
-                  onChange={(e) => {
-                    setDepositInternalNote(e.target.value);
-                    if (e.target.value.trim().length >= 10) setDepositNoteMissing(false);
-                  }}
-                  placeholder="Why this deposit request exists — never shown to the customer"
-                  rows={2}
-                  aria-invalid={depositNoteMissing}
-                  className={depositNoteMissing ? "border-destructive focus-visible:ring-destructive" : undefined}
-                />
-                <p className={`text-xs ${depositNoteMissing ? "text-destructive" : "text-muted-foreground"}`}>
-                  Required before sending or downloading — at least 10 characters.
-                </p>
-                <CheckAccountingNoteButton
-                  note={depositInternalNote}
-                  accountingHead="Security Deposit"
-                  context={`${proposal.proposal_number} — security deposit request`}
-                />
-              </div>
-
-              <div className="space-y-1.5 rounded-md border border-primary/40 bg-primary/5 p-2.5">
-                <Label htmlFor="dep-customer-message" className="text-primary">
-                  Message to Customer <span className="font-normal text-muted-foreground">(optional)</span>
-                </Label>
-                <Textarea
-                  id="dep-customer-message"
-                  value={depositCustomerMessage}
-                  onChange={(e) => setDepositCustomerMessage(e.target.value)}
-                  placeholder="e.g. This covers the extra seat added from 24 Jun"
-                  rows={2}
-                  maxLength={500}
-                />
-                <p className="text-xs text-muted-foreground">Shown to the customer in the email, right below the greeting.</p>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-auto rounded-md border bg-white p-1">
-                <iframe
-                  title="Deposit email preview"
-                  srcDoc={depositEmailPreview.html}
-                  className="w-full h-[420px] border-0"
-                  sandbox=""
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex shrink-0 justify-end gap-2 pt-1">
                 <Button variant="outline" onClick={() => setDepositEmailOpen(false)} disabled={depositEmailSending || depositDownloading}>
                   Cancel
                 </Button>
@@ -2397,108 +2399,110 @@ export default function ProposalDetailPage({
 
           {gstPreview && (
             <div className="flex-1 min-h-0 flex flex-col gap-3">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Invoice No.</p>
-                  <p className="font-mono font-semibold text-foreground">{gstPreview.invoiceNumber || "Assigned on send"}</p>
+              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 pr-1">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Invoice No.</p>
+                    <p className="font-mono font-semibold text-foreground">{gstPreview.invoiceNumber || "Assigned on send"}</p>
+                  </div>
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Period</p>
+                    <p className="font-semibold text-foreground">{gstPreview.daysRemaining}/{gstPreview.daysInMonth} days</p>
+                  </div>
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Subtotal{gstItemsDirty && " (edited)"}</p>
+                    <p className="font-semibold text-foreground">₹{gstLiveSubtotal.toLocaleString("en-IN")}</p>
+                  </div>
+                  <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+                    <p className="text-muted-foreground">Total Payable{gstItemsDirty && " (edited)"}</p>
+                    <p className="font-bold text-primary">₹{gstLiveTotal.toLocaleString("en-IN")}</p>
+                  </div>
                 </div>
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Period</p>
-                  <p className="font-semibold text-foreground">{gstPreview.daysRemaining}/{gstPreview.daysInMonth} days</p>
+
+                {/* Editable line items — amount override / added-removed lines.
+                    Untouched, these mirror the auto-prorated proposal items;
+                    edited, they're sent as items_override on Send. */}
+                <div className="rounded-md border">
+                  <div className="grid grid-cols-12 gap-2 px-3 py-1.5 text-[11px] font-medium text-muted-foreground border-b bg-muted/30">
+                    <div className="col-span-6">Description</div>
+                    <div className="col-span-2">Qty</div>
+                    <div className="col-span-3">Rate</div>
+                    <div className="col-span-1" />
+                  </div>
+                  <div className="divide-y">
+                    {gstItems.map((item, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-2 px-3 py-1.5 items-center">
+                        <Input
+                          className="col-span-6 h-7 text-xs"
+                          value={item.description}
+                          onChange={(e) => updateGstItem(idx, "description", e.target.value)}
+                        />
+                        <Input
+                          className="col-span-2 h-7 text-xs"
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={item.qty}
+                          onChange={(e) => updateGstItem(idx, "qty", Number(e.target.value) || 0)}
+                        />
+                        <Input
+                          className="col-span-3 h-7 text-xs"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.unit_price}
+                          onChange={(e) => updateGstItem(idx, "unit_price", Number(e.target.value) || 0)}
+                        />
+                        <button
+                          type="button"
+                          className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive disabled:opacity-30"
+                          onClick={() => removeGstItem(idx)}
+                          disabled={gstItems.length <= 1}
+                          title="Remove line"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5 border-t bg-muted/10">
+                    <button type="button" className="text-xs text-primary hover:underline" onClick={addGstItem}>
+                      + Add line
+                    </button>
+                    <span className="text-xs text-muted-foreground">
+                      Line total: ₹{gstItemsTotal.toLocaleString("en-IN")}
+                    </span>
+                  </div>
                 </div>
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Subtotal{gstItemsDirty && " (edited)"}</p>
-                  <p className="font-semibold text-foreground">₹{gstLiveSubtotal.toLocaleString("en-IN")}</p>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">To</p>
+                    <p className="font-mono text-foreground">{gstPreview.to.join(", ") || "—"}</p>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">Subject</p>
+                    <p className="font-medium text-foreground truncate">{gstPreview.subject}</p>
+                  </div>
                 </div>
-                <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
-                  <p className="text-muted-foreground">Total Payable{gstItemsDirty && " (edited)"}</p>
-                  <p className="font-bold text-primary">₹{gstLiveTotal.toLocaleString("en-IN")}</p>
+
+                {gstIsRevise && (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <strong>Revise & Resend:</strong> This will cancel the previously sent payment link and void that invoice, then issue a new proforma invoice number and send a fresh email (with the new PDF) to the customer.
+                  </div>
+                )}
+
+                <div className="shrink-0 overflow-auto rounded-md border bg-white p-1">
+                  <iframe
+                    title="Proforma invoice email preview"
+                    srcDoc={gstPreview.html}
+                    className="w-full h-[400px] border-0"
+                    sandbox=""
+                  />
                 </div>
               </div>
 
-              {/* Editable line items — amount override / added-removed lines.
-                  Untouched, these mirror the auto-prorated proposal items;
-                  edited, they're sent as items_override on Send. */}
-              <div className="rounded-md border">
-                <div className="grid grid-cols-12 gap-2 px-3 py-1.5 text-[11px] font-medium text-muted-foreground border-b bg-muted/30">
-                  <div className="col-span-6">Description</div>
-                  <div className="col-span-2">Qty</div>
-                  <div className="col-span-3">Rate</div>
-                  <div className="col-span-1" />
-                </div>
-                <div className="divide-y">
-                  {gstItems.map((item, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 px-3 py-1.5 items-center">
-                      <Input
-                        className="col-span-6 h-7 text-xs"
-                        value={item.description}
-                        onChange={(e) => updateGstItem(idx, "description", e.target.value)}
-                      />
-                      <Input
-                        className="col-span-2 h-7 text-xs"
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={item.qty}
-                        onChange={(e) => updateGstItem(idx, "qty", Number(e.target.value) || 0)}
-                      />
-                      <Input
-                        className="col-span-3 h-7 text-xs"
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.unit_price}
-                        onChange={(e) => updateGstItem(idx, "unit_price", Number(e.target.value) || 0)}
-                      />
-                      <button
-                        type="button"
-                        className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive disabled:opacity-30"
-                        onClick={() => removeGstItem(idx)}
-                        disabled={gstItems.length <= 1}
-                        title="Remove line"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between px-3 py-1.5 border-t bg-muted/10">
-                  <button type="button" className="text-xs text-primary hover:underline" onClick={addGstItem}>
-                    + Add line
-                  </button>
-                  <span className="text-xs text-muted-foreground">
-                    Line total: ₹{gstItemsTotal.toLocaleString("en-IN")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">To</p>
-                  <p className="font-mono text-foreground">{gstPreview.to.join(", ") || "—"}</p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">Subject</p>
-                  <p className="font-medium text-foreground truncate">{gstPreview.subject}</p>
-                </div>
-              </div>
-
-              {gstIsRevise && (
-                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <strong>Revise & Resend:</strong> This will cancel the previously sent payment link and void that invoice, then issue a new proforma invoice number and send a fresh email (with the new PDF) to the customer.
-                </div>
-              )}
-
-              <div className="flex-1 min-h-0 overflow-auto rounded-md border bg-white p-1">
-                <iframe
-                  title="Proforma invoice email preview"
-                  srcDoc={gstPreview.html}
-                  className="w-full h-[400px] border-0"
-                  sandbox=""
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex shrink-0 justify-end gap-2 pt-1">
                 <Button variant="outline" onClick={() => setGstDialogOpen(false)} disabled={gstSending}>
                   Cancel
                 </Button>
