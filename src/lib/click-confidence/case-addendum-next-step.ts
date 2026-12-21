@@ -94,10 +94,14 @@ export function caseAddendumNextStep(f: CaseAddendumFacts, now: Date = new Date(
       return open(2, "accounts", `Accounts to confirm the ${gross} name change fee the customer paid.`,
         "Open the fee invoice's payment report and confirm it, or reject it.", f.decidedAt ?? f.statusSince, PAPERS_LATE_DAYS);
     }
+    if (f.fee.invoiceStatus === "draft" && f.fee.feeAmount > 0 && !f.fee.feeWaivedAt) {
+      return open(2, "sales", `Sales to send the customer the ${gross} name change fee link.`,
+        "Use Send payment link in the fee box: check the email and who it goes to, add a CC if needed, then send. The signed copy can come in any order.", f.decidedAt ?? f.statusSince, PAPERS_LATE_DAYS);
+    }
     if (!f.signedCopyIn) {
       const feeBit = feeOk ? "" : ` The ${gross} fee is also still to come.`;
       return open(2, "sales", `Sales to get the customer's signed copy and upload it.${feeBit}`,
-        "Print the PDF for the customer to sign, then upload the scan. Send the fee link from the fee strip.", f.decidedAt ?? f.statusSince, PAPERS_LATE_DAYS);
+        "Print the PDF for the customer to sign, then upload the scan. The fee link is already sent.", f.decidedAt ?? f.statusSince, PAPERS_LATE_DAYS);
     }
     if (fs === "not_raised" || fs === "cancelled") {
       return open(2, "sales", "Sales to raise the name change fee invoice.", "Raise the fee from the fee strip, then send the customer the link.", f.decidedAt ?? f.statusSince, PAPERS_LATE_DAYS);

@@ -34,6 +34,13 @@ describe("caseAddendumNextStep", () => {
     expect(n.waitingOn).toContain("1,180");
     expect(cur(f)).toBe("Fee and signed copy");
   });
+  it("fee invoice raised but not sent: the next step is sending the link", () => {
+    const f = { ...base, status: "approved", fee: { feeAmount: 1000, invoiceStatus: "draft" } };
+    const n = caseAddendumNextStep(f, NOW);
+    expect(n.actor).toBe("sales");
+    expect(n.waitingOn).toContain("send the customer");
+    expect(n.waitingOn).toContain("fee link");
+  });
   it("a reported payment goes to accounts first", () => {
     const f = { ...base, status: "approved", fee: { feeAmount: 1000, invoiceStatus: "sent", reported: true } };
     expect(caseAddendumNextStep(f, NOW).actor).toBe("accounts");

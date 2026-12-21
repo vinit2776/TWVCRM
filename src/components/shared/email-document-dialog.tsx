@@ -37,6 +37,17 @@ interface EmailDocumentDialogProps {
   onSuccess?: () => void;
   /** What sending does, shown at the top so the dialog doubles as the check before the send. */
   facts?: ClickAction;
+  /** What the customer will receive, shown before the recipients so the sender can check it. */
+  preview?: EmailPreview;
+}
+
+export interface EmailPreview {
+  subject: string;
+  /** Short lines of what the email says, as label/value rows. */
+  lines: { label: string; value: string }[];
+  attachment?: string;
+  /** One sentence about a button or link in the email. */
+  note?: string;
 }
 
 function initialRecipients(leadEmail?: string, defaultCc?: string[]): string[] {
@@ -56,6 +67,7 @@ export function EmailDocumentDialog({
   onGeneratePDF,
   onSuccess,
   facts,
+  preview,
 }: EmailDocumentDialogProps) {
   const [recipients, setRecipients] = useState<string[]>(
     initialRecipients(leadEmail, defaultCc)
@@ -222,6 +234,19 @@ export function EmailDocumentDialog({
           <p className="text-sm text-muted-foreground">{documentNumber}</p>
         </DialogHeader>
         {facts && <ActionFactsStrip action={facts} />}
+        {preview && !depositLinkError && (
+          <div className="space-y-1.5 rounded-md border bg-slate-50 p-3 text-sm">
+            <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">What the customer receives</p>
+            <p className="font-medium">{preview.subject}</p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+              {preview.lines.map((l) => (
+                <div key={l.label} className="contents"><dt className="text-muted-foreground">{l.label}</dt><dd>{l.value}</dd></div>
+              ))}
+            </dl>
+            {preview.attachment && <p className="text-xs"><span className="text-muted-foreground">Attached: </span>{preview.attachment}</p>}
+            {preview.note && <p className="text-muted-foreground text-xs">{preview.note}</p>}
+          </div>
+        )}
 
         {/* ── Deposit link failure warning ── */}
         {depositLinkError ? (
@@ -268,7 +293,7 @@ export function EmailDocumentDialog({
           <div className="space-y-4">
             {/* Recipients */}
             <div className="space-y-2">
-              <Label>Recipients</Label>
+              <Label>Send to</Label>
 
               {recipients.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -299,7 +324,7 @@ export function EmailDocumentDialog({
 
               <div className="flex gap-2">
                 <Input
-                  placeholder="Add CC recipient..."
+                  placeholder="Add a CC (optional)..."
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                   onKeyDown={handleKeyDown}
