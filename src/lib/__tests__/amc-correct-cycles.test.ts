@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCorrectCycles, correctionBlocker, planCorrection, spreadVisits } from "@/lib/procurement/amc-correct-cycles";
+import { canCorrectCycles, correctionBlocker, firstFittingKeep, keepChoices, planAnyCorrection, planCorrection, spreadVisits, spreadVisitsOver, touchedCycles } from "@/lib/procurement/amc-correct-cycles";
 
 describe("canCorrectCycles", () => {
   it("allows admin, manager and office admin only", () => {
@@ -48,21 +48,88 @@ describe("spreadVisits", () => {
 });
 
 describe("correctionBlocker", () => {
-  const ok = { terminated: false, poStatus: "ordered", openingCycles: 0, serviceReports: 0, bills: 0, visitReports: 0, visitsUsed: 1, newVisits: 4 };
-  it("is clear for an untouched contract", () => {
+  const ok = { terminated: false, poStatus: "ordered", touched: 0, totalCycles: 4, splitAfter: null, bills: 0, visitsUsed: 1, newVisits: 4 };
+  it("is clear for an untouched contract and for a running one", () => {
     expect(correctionBlocker(ok)).toBeNull();
+    expect(correctionBlocker({ ...ok, touched: 2 })).toBeNull();
   });
-  it("blocks each thing that ties a cycle down", () => {
+  it("blocks a terminated or unordered contract", () => {
     expect(correctionBlocker({ ...ok, terminated: true })).toContain("terminated");
     expect(correctionBlocker({ ...ok, poStatus: "pending" })).toContain("ordered");
-    expect(correctionBlocker({ ...ok, openingCycles: 1 })).toContain("settled before");
-    expect(correctionBlocker({ ...ok, serviceReports: 1 })).toContain("service report");
-    expect(correctionBlocker({ ...ok, visitReports: 1 })).toContain("visit report");
+  });
+  it("blocks a contract whose every cycle already has something filed", () => {
+    expect(correctionBlocker({ ...ok, touched: 4 })).toContain("Every cycle");
+    expect(correctionBlocker({ ...ok, touched: 3 })).toBeNull();
+  });
+  it("blocks an invoice with no report to anchor it", () => {
     expect(correctionBlocker({ ...ok, bills: 1 })).toContain("invoice");
+    expect(correctionBlocker({ ...ok, bills: 1, touched: 1 })).toBeNull();
+  });
+  it("blocks a second change once the new cycles have something filed", () => {
+    expect(correctionBlocker({ ...ok, splitAfter: 2, touched: 3 })).toContain("already changed once");
+    expect(correctionBlocker({ ...ok, splitAfter: 2, touched: 2 })).toBeNull();
   });
   it("keeps visits at or above what is used", () => {
     expect(correctionBlocker({ ...ok, newVisits: 0, visitsUsed: 1 })).toContain("already used");
     expect(correctionBlocker({ ...ok, newVisits: 1, visitsUsed: 1 })).toBeNull();
     expect(correctionBlocker({ ...ok, newVisits: null })).toBeNull();
+  });
+});
+
+describe("running contracts", () => {
+  // Oct 2026 to Sep 2028, quarterly at 15,000: 8 quarters, 120,000.
+  const po = { amc_start_date: "2026-10-01", amc_end_date: "2028-09-30", billing_cycle: "quarterly", unit_cost_per_cycle: 15000 };
+
+  it("touchedCycles is the highest opening or report cycle", () => {
+    expect(touchedCycles(0, [])).toBe(0);
+    expect(touchedCycles(1, [2, 3])).toBe(3);
+  });
+
+  it("offers start points from the last filed cycle to the one before the end", () => {
+    expect(keepChoices(po, 0)).toEqual([]);
+    expect(keepChoices(po, 1)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("keeps the first cycles and re-splits the rest, total unchanged", () => {
+    const r = planAnyCorrection(po, { cycle: "half_yearly", touched: 1, keep: 2 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.plan.mode).toBe("running");
+    expect(r.plan.rows.map((x) => [x.n, x.cycle, x.amount, x.kept])).toEqual([
+      [1, "quarterly", 15000, true],
+      [2, "quarterly", 15000, true],
+      [3, "half_yearly", 30000, false],
+      [4, "half_yearly", 30000, false],
+      [5, "half_yearly", 30000, false],
+    ]);
+    expect(r.plan.rows.reduce((a, x) => a + x.amount, 0)).toBe(120000);
+    expect(r.plan.rows[2].from).toBe("2027-04-01");
+    expect(r.plan.rows[4].to).toBe("2028-09-30");
+  });
+
+  it("refuses a start point where the new cycle does not line up", () => {
+    const r = planAnyCorrection(po, { cycle: "half_yearly", touched: 1, keep: 1 });
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toContain("do not split into whole");
+  });
+
+  it("refuses to move a cycle that has something filed", () => {
+    expect(planAnyCorrection(po, { cycle: "monthly", touched: 3, keep: 2 }).ok).toBe(false);
+  });
+
+  it("finds the first start point that fits", () => {
+    expect(firstFittingKeep(po, 1, "half_yearly")).toBe(2);
+    expect(firstFittingKeep(po, 3, "half_yearly")).toBe(4);
+    expect(firstFittingKeep(po, 1, "monthly")).toBe(1);
+  });
+
+  it("re-splits the whole contract when nothing is filed", () => {
+    const r = planAnyCorrection(po, { cycle: "yearly", touched: 0, keep: null });
+    expect(r.ok && r.plan.mode).toBe("whole");
+    expect(r.ok && r.plan.newCost).toBe(60000);
+  });
+
+  it("spreads visits by cycle length over uneven cycles", () => {
+    expect(spreadVisitsOver(8, [{ cycle: "quarterly" }, { cycle: "quarterly" }, { cycle: "half_yearly" }, { cycle: "half_yearly" }, { cycle: "half_yearly" }])).toEqual([1, 1, 2, 2, 2]);
   });
 });

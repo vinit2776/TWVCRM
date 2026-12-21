@@ -1,13 +1,14 @@
 import { BILLING_CYCLE_MONTHS, type ServicePoBillingCycle } from "@/lib/constants";
 import { cyclesBetween } from "@/lib/procurement/amc-billing";
 import { cycleSchedule } from "@/lib/procurement/amc-running";
+import { fullContractValue, isSplit, planRunningCorrection, poSchedule, type PlanRow, type SchedulePo } from "@/lib/procurement/amc-schedule";
 
 /**
  * Correcting the payment cycle and visits of an AMC that was set up before the two were split.
  *
- * Only a contract with nothing reported against it can be re-split: a report, a visit report or
- * an invoice belongs to a cycle of the old schedule, and the cycle numbers would move under it.
- * The contract total never changes; the cost per cycle is the total divided by the new count.
+ * A cycle that already has a report, a visit report, an invoice or an opening entry stays exactly as
+ * it is. A contract with none of these is re-split whole; otherwise the cycles after the last filed
+ * one are re-split from a chosen start point. The contract total never changes.
  */
 
 export const CORRECT_CYCLES_ROLES = ["admin", "manager", "office_admin"] as const;
@@ -71,12 +72,14 @@ export function spreadVisits(visits: number, cycle: ServicePoBillingCycle, count
 export interface BlockerFacts {
   terminated: boolean;
   poStatus: string;
-  openingCycles: number;
-  serviceReports: number;
+  /** The highest cycle number with an opening entry or a service report; 0 when nothing is filed. */
+  touched: number;
+  /** Cycles in the contract as it stands. */
+  totalCycles: number;
+  /** Cycles that kept the old payment cycle after an earlier change; null when never changed. */
+  splitAfter: number | null;
   /** Invoices on the contract that are not withdrawn. */
   bills: number;
-  /** Visits already logged with a report file. */
-  visitReports: number;
   visitsUsed: number;
   newVisits: number | null;
 }
@@ -85,18 +88,97 @@ export interface BlockerFacts {
 export function correctionBlocker(f: BlockerFacts): string | null {
   if (f.terminated) return "This contract was terminated, so it cannot be changed.";
   if (f.poStatus !== "ordered") return "Only a contract that is ordered can be corrected.";
-  if (f.openingCycles > 0) {
-    return "Some cycles of this contract were settled before it was entered here. Correcting a running contract is not available yet.";
+  if (f.splitAfter != null && f.touched > f.splitAfter) {
+    return "This contract was already changed once, and its new cycles have a report. A contract can be changed once.";
   }
-  if (f.serviceReports > 0) {
-    return "A service report is already filed against this contract's cycles, so its cycles cannot be re-split. Correcting a running contract is not available yet.";
+  if (f.splitAfter == null && f.touched > 0 && f.touched >= f.totalCycles) {
+    return "Every cycle of this contract already has something filed, so there is nothing left to change.";
   }
-  if (f.visitReports > 0) {
-    return "A visit report is already in, and it counts towards a cycle of the current schedule. Correcting a running contract is not available yet.";
-  }
-  if (f.bills > 0) return "An invoice is already filed against this contract, so its cycles cannot be re-split.";
+  if (f.touched === 0 && f.bills > 0) return "An invoice is already filed against this contract without a report, so its cycles cannot be re-split.";
   if (f.newVisits != null && f.newVisits < f.visitsUsed) {
     return `Visits cannot go below the ${f.visitsUsed} already used.`;
   }
   return null;
+}
+
+/** Highest cycle number that has an opening entry or a service report. */
+export function touchedCycles(openingCycles: number, reportCycles: number[]): number {
+  return Math.max(0, openingCycles, ...reportCycles);
+}
+
+/** Where the new cycles may start: after this many cycles stay as they are. Empty when the whole contract is re-split. */
+export function keepChoices(po: SchedulePo, touched: number): number[] {
+  if (touched === 0) return [];
+  const max = isSplit(po) ? (po.cycle_split_after as number) : poSchedule(po).length - 1;
+  const out: number[] = [];
+  for (let k = touched; k <= max; k++) out.push(k);
+  return out;
+}
+
+/** The first start point at or after `from` where `cycle` splits the rest of the contract cleanly. */
+export function firstFittingKeep(po: SchedulePo, touched: number, cycle: ServicePoBillingCycle, from?: number): number | null {
+  const choices = keepChoices(po, touched).filter((k) => k >= (from ?? 0));
+  return choices.find((k) => planRunningCorrection(po, { cycle, keep: k }).ok) ?? null;
+}
+
+export interface AnyPlan {
+  mode: "whole" | "running";
+  keep: number;
+  rows: PlanRow[];
+  /** Cost of each new cycle, and how many new cycles there are. */
+  newCost: number;
+  newCount: number;
+  keptCost: number | null;
+  keptCycle: ServicePoBillingCycle | null;
+  total: number;
+}
+
+/** The plan for either case, so the dialog and the server agree. */
+export function planAnyCorrection(
+  po: SchedulePo,
+  a: { cycle: ServicePoBillingCycle; touched: number; keep: number | null }
+): { ok: true; plan: AnyPlan } | { ok: false; error: string } {
+  const total = fullContractValue(po);
+  if (total == null) return { ok: false, error: "This contract has no dates or cost to split." };
+  if (a.touched === 0) {
+    const start = po.amc_start_date ?? po.service_start_date;
+    const p = planCorrection({ start, end: po.amc_end_date, cycle: a.cycle, total });
+    if (!p.ok) return p;
+    return {
+      ok: true,
+      plan: {
+        mode: "whole",
+        keep: 0,
+        rows: p.rows.map((r) => ({ ...r, cycle: a.cycle, kept: false })),
+        newCost: p.perCycle,
+        newCount: p.count,
+        keptCost: null,
+        keptCycle: null,
+        total,
+      },
+    };
+  }
+  if (a.keep == null) return { ok: false, error: "Choose where the new cycles start." };
+  if (a.keep < a.touched) return { ok: false, error: "Cycles that already have something filed cannot be changed." };
+  const r = planRunningCorrection(po, { cycle: a.cycle, keep: a.keep });
+  if (!r.ok) return r;
+  return {
+    ok: true,
+    plan: { mode: "running", keep: r.keep, rows: r.rows, newCost: r.newCost, newCount: r.newCount, keptCost: r.keptCost, keptCycle: r.keptCycle, total },
+  };
+}
+
+/** Visits spread over uneven cycles by their length in months. */
+export function spreadVisitsOver(visits: number, rows: Array<{ cycle: ServicePoBillingCycle }>): number[] {
+  const months = rows.reduce((sum, r) => sum + (BILLING_CYCLE_MONTHS[r.cycle] ?? 12), 0);
+  if (!rows.length || visits < 0 || months <= 0) return [];
+  let acc = 0;
+  let prev = 0;
+  return rows.map((r) => {
+    acc += BILLING_CYCLE_MONTHS[r.cycle] ?? 12;
+    const upto = Math.round((visits * acc) / months);
+    const d = upto - prev;
+    prev = upto;
+    return d;
+  });
 }

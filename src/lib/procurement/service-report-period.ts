@@ -1,23 +1,14 @@
-import type { ServicePoBillingCycle } from "@/lib/constants";
-import { cycleSchedule } from "@/lib/procurement/amc-running";
+import { poSchedule, type SchedulePo } from "@/lib/procurement/amc-schedule";
 import { formatDate } from "@/lib/utils";
 
-export interface ServiceReportPo {
-  amc_start_date?: string | null;
-  amc_end_date?: string | null;
-  service_start_date?: string | null;
-  billing_cycle?: string | null;
-}
+export type ServiceReportPo = SchedulePo;
 
 /**
  * The dates of a contract's billing cycle, so a service report never needs them typed in.
  * Null when the PO has no dates or the cycle number is past the end of the schedule.
  */
 export function cycleSpan(po: ServiceReportPo, cycleNumber: number): { from: string; to: string } | null {
-  const start = po.amc_start_date ?? po.service_start_date ?? null;
-  const end = po.amc_end_date ?? null;
-  if (!start || !end || !po.billing_cycle) return null;
-  const hit = cycleSchedule(start, end, po.billing_cycle as ServicePoBillingCycle).find((c) => c.n === cycleNumber);
+  const hit = poSchedule(po).find((c) => c.n === cycleNumber);
   return hit ? { from: hit.from, to: hit.to } : null;
 }
 

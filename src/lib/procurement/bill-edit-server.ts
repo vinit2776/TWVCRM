@@ -1,3 +1,4 @@
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
 import { queryEntityDef } from "@/lib/queries/registry";
@@ -40,14 +41,14 @@ export async function checkBillAmountAgainstPo(
 
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("po_type, total_ordered_amount, unit_cost_per_cycle, tolerance_percent")
+    .select("po_type, total_ordered_amount, unit_cost_per_cycle, previous_unit_cost_per_cycle, tolerance_percent")
     .eq("id", bill.po_id)
     .single();
   if (!po) return { ok: true, outcome: { kind: "ok" } };
 
   const isService = po.po_type === "service";
   const ceiling = isService && po.unit_cost_per_cycle
-    ? Number(po.unit_cost_per_cycle)
+    ? maxCycleCost(po)
     : Number(po.total_ordered_amount ?? 0);
 
   let priorInvoiced = 0;

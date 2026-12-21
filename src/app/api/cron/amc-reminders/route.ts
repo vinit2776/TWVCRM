@@ -46,7 +46,7 @@ async function handler(request: NextRequest) {
   const { data: poRows, error } = await admin
     .from("purchase_orders")
     .select(`
-      id, po_number, po_type, status, amc_terminated_at, billing_cycle, cycle_count, opening_cycles,
+      id, po_number, po_type, status, amc_terminated_at, billing_cycle, cycle_count, opening_cycles, unit_cost_per_cycle, cycle_split_after, previous_billing_cycle, previous_unit_cost_per_cycle,
       amc_start_date, amc_end_date, service_start_date, amc_visits_covered,
       purchase_requests(expenditure_type),
       po_service_reports(id, created_at),

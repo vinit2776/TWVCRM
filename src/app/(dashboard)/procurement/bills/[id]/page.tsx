@@ -1,4 +1,5 @@
 "use client";
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 
 import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { BillAmcPanel, type BillAmcPo } from "@/components/procurement/bill-amc-panel";
@@ -571,9 +572,9 @@ export default function VendorBillDetailPage() {
   });
   const userCanEdit = canEditBill({ role: currentUserRole, userId: user?.id, createdBy: bill.created_by });
   const onHold = bill.payment_hold_status === "on_hold";
-  const poRow = bill.purchase_orders as { po_type?: string; total_ordered_amount?: number | null; unit_cost_per_cycle?: number | null } | null;
+  const poRow = bill.purchase_orders as { po_type?: string; total_ordered_amount?: number | null; unit_cost_per_cycle?: number | null; previous_unit_cost_per_cycle?: number | null } | null;
   const poValue = poRow
-    ? Number(poRow.po_type === "service" && poRow.unit_cost_per_cycle ? poRow.unit_cost_per_cycle : poRow.total_ordered_amount ?? 0) || null
+    ? Number(poRow.po_type === "service" && poRow.unit_cost_per_cycle ? maxCycleCost(poRow) : poRow.total_ordered_amount ?? 0) || null
     : null;
   const amountOverPo = poValue !== null && Number(bill.total_amount) > poValue + 0.01;
 
