@@ -133,7 +133,8 @@ export function summariseByIssue(
 /** Puts an approval or rejection on the ticket's timeline and tells the requester. Never throws. */
 export async function recordSpendDecision(
   pr: { facility_issue_id: string; requested_by: string; pr_number: string; total_estimated_amount: number },
-  decision: { approved: boolean; poRequired: boolean; reason: string | null; decidedBy: string }
+  /** decidedBy null with an actorLabel: decided by the system (the 14-day approval expiry). */
+  decision: { approved: boolean; poRequired: boolean; reason: string | null; decidedBy: string | null; actorLabel?: string }
 ) {
   try {
     const admin = createAdminClient();
@@ -145,6 +146,7 @@ export async function recordSpendDecision(
       issueId: pr.facility_issue_id,
       eventType: decision.approved ? "spend_approved" : "spend_rejected",
       actorId: decision.decidedBy,
+      ...(decision.actorLabel ? { actorLabel: decision.actorLabel } : {}),
       message,
     });
     await createNotificationsForUsers([pr.requested_by], {

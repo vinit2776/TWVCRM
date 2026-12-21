@@ -15,10 +15,12 @@ const TAKES_CLIENT = [
   "lib/procurement/bill-deductions-server.ts",
   "lib/procurement/billing-accounts-server.ts",
   "lib/procurement/terminate-open-bills-server.ts",
+  "lib/electricity-reject.ts",
+  "lib/approval-expiry-run.ts",
 ];
 
 const WRITE = /\b([\w$]+(?:\(\))?)\s*\.from\(\s*["'](?:vendor_bills|vendor_bill_payments|vendor_bill_tds)["']\s*\)\s*\.(?:insert|update|upsert|delete)\b/g;
-const HELPER_CALL = /(?<!function )\b(?:createVendorBill|tryAutoApproveBill|tryAutoApproveAmcBill|addBillDeduction|linkBillToAccount|withdrawOpenBillsOfTerminatedAmc|autoApproveCapturedBill)\(\s*([\w$]+(?:\(\))?)/g;
+const HELPER_CALL = /(?<!function )\b(?:createVendorBill|tryAutoApproveBill|tryAutoApproveAmcBill|addBillDeduction|linkBillToAccount|withdrawOpenBillsOfTerminatedAmc|autoApproveCapturedBill|rejectElectricityBill|runApprovalExpiry)\(\s*([\w$]+(?:\(\))?)/g;
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

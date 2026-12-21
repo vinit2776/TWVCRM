@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/server";
-import { logAudit } from "@/lib/audit";
 import { SETTLEMENT_APPROVE_ROLES } from "@/lib/exit-settlement";
-import { loadSettlementForAction, notifyRoles, requireRole } from "@/lib/exit-settlement-server";
+import { loadSettlementForAction, requireRole, returnExitSettlement } from "@/lib/exit-settlement-server";
 
 const schema = z.object({ reason: z.string().trim().min(1, "A reason is required") });
 
@@ -19,22 +18,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const admin = createAdminClient();
   const loaded = await loadSettlementForAction(admin, id);
   if (!loaded) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  const { settlement, contractNumber, customer } = loaded;
-
-  const { data: updated, error } = await admin
-    .from("exit_settlements")
-    .update({ status: "returned", returned_by: me.id, returned_at: new Date().toISOString(), return_reason: parsed.data.reason, updated_at: new Date().toISOString() })
-    .eq("id", id).eq("status", "pending_approval").select("id");
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!updated || updated.length === 0) return NextResponse.json({ error: "Only a settlement awaiting approval can be returned." }, { status: 409 });
-
-  logAudit(admin, {
-    entityType: "contract", entityId: settlement.contract_id, action: "exit_returned", performedBy: me.id,
-    changes: { status: { old: "pending_approval", new: "returned" }, reason: { old: null, new: parsed.data.reason } },
-  });
-  await notifyRoles(admin, [], [settlement.cleared_by], {
-    title: `Exit returned for changes: ${customer} (${contractNumber})`,
-    body: parsed.data.reason, url: `/contracts/${settlement.contract_id}/exit`, contractId: settlement.contract_id,
-  });
+  let returned: boolean;
+  try {
+    returned = await returnExitSettlement(admin, loaded, { actorId: me.id, auditBy: me.id, reason: parsed.data.reason });
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not return the settlement" }, { status: 500 });
+  }
+  if (!returned) return NextResponse.json({ error: "Only a settlement awaiting approval can be returned." }, { status: 409 });
   return NextResponse.json({ ok: true });
 }
