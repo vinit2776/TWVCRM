@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Clock, AlertTriangle, CircleSlash, Info } from "lucide-react";
 import { ACTOR_LABELS, type NextStep } from "@/lib/click-confidence/next-step";
@@ -19,7 +19,8 @@ function LineLink({ next }: { next: NextStep }) {
   );
 }
 
-export function NextStepBar({ next }: { next: NextStep }) {
+/** `actions`: the buttons that do the next step, placed in the bar so nobody has to hunt for them. */
+export function NextStepBar({ next, actions }: { next: NextStep; actions?: ReactNode }) {
   if (next.info) {
     return (
       <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 flex items-start gap-2">
@@ -100,6 +101,7 @@ export function NextStepBar({ next }: { next: NextStep }) {
         <div className={`rounded-md border ${cell} p-2 space-y-1.5`}>
           <p className={`text-[10px] uppercase tracking-wide ${label} opacity-80`}>How to move it on</p>
           <p>{next.youCan}</p>
+          {actions}
           {next.action?.href && (
             <Link
               href={next.action.href}
