@@ -2197,7 +2197,7 @@ export default function ProposalDetailPage({
 
       {/* Deposit Email Preview Dialog */}
       <Dialog open={depositEmailOpen} onOpenChange={setDepositEmailOpen}>
-        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-y-auto flex flex-col">
+        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Mail className="h-5 w-5 text-primary" />
@@ -2207,20 +2207,20 @@ export default function ProposalDetailPage({
               {proposal.proposal_number} — Refundable deposit ₹{Number(proposal.security_deposit_amount || 0).toLocaleString("en-IN")}
             </p>
           </DialogHeader>
-          <ActionFactsStrip action={PROPOSAL_ACTIONS.depositEmail} />
+          {/* Everything between the title and the buttons scrolls, so the buttons stay on screen
+              on a phone or a short laptop screen. */}
+          <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1">
+            <ActionFactsStrip action={PROPOSAL_ACTIONS.depositEmail} />
 
-          {depositEmailLoading && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              <span className="ml-2 text-sm text-muted-foreground">Loading preview…</span>
-            </div>
-          )}
+            {depositEmailLoading && (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                <span className="ml-2 text-sm text-muted-foreground">Loading preview…</span>
+              </div>
+            )}
 
-          {depositEmailPreview && (
-            <div className="flex-1 flex flex-col gap-3">
-              {/* Phones: the whole dialog scrolls as one page. Wider screens: only this part scrolls and
-                  the buttons stay pinned; if the window is very short the dialog itself scrolls too. */}
-              <div className="flex flex-col gap-3 sm:flex-1 sm:min-h-[10rem] sm:overflow-y-auto sm:pr-1">
+            {depositEmailPreview && (
+              <div className="flex flex-col gap-3">
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="space-y-0.5">
                     <p className="font-medium text-muted-foreground">To</p>
@@ -2311,30 +2311,32 @@ export default function ProposalDetailPage({
                   />
                 </div>
               </div>
+            )}
+          </div>
 
-              <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
-                <Button variant="outline" onClick={() => setDepositEmailOpen(false)} disabled={depositEmailSending || depositDownloading}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={handleDownloadDepositRequest}
-                  disabled={depositEmailSending || depositDownloading}
-                  title="Creates the payment link, marks the deposit as requested and downloads a PDF to share manually — no email is sent"
-                >
-                  {depositDownloading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-                  {depositDownloading ? "Preparing…" : "Download"}
-                </Button>
-                <Button
-                  onClick={handleSendDepositEmail}
-                  disabled={depositEmailSending || depositDownloading || !depositEmailPreview.to.length}
-                  className="bg-primary hover:bg-primary/90"
-                >
-                  {depositEmailSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  <Send className="mr-2 h-4 w-4" />
-                  {depositEmailSending ? "Sending…" : "Send Now"}
-                </Button>
-              </div>
+          {depositEmailPreview && (
+            <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
+              <Button variant="outline" onClick={() => setDepositEmailOpen(false)} disabled={depositEmailSending || depositDownloading}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={handleDownloadDepositRequest}
+                disabled={depositEmailSending || depositDownloading}
+                title="Creates the payment link, marks the deposit as requested and downloads a PDF to share manually — no email is sent"
+              >
+                {depositDownloading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                {depositDownloading ? "Preparing…" : "Download"}
+              </Button>
+              <Button
+                onClick={handleSendDepositEmail}
+                disabled={depositEmailSending || depositDownloading || !depositEmailPreview.to.length}
+                className="bg-primary hover:bg-primary/90"
+              >
+                {depositEmailSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Send className="mr-2 h-4 w-4" />
+                {depositEmailSending ? "Sending…" : "Send Now"}
+              </Button>
             </div>
           )}
         </DialogContent>
@@ -2342,7 +2344,7 @@ export default function ProposalDetailPage({
 
       {/* GST Invoice Preview Dialog */}
       <Dialog open={gstDialogOpen} onOpenChange={setGstDialogOpen}>
-        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-y-auto flex flex-col">
+        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Mail className="h-5 w-5 text-primary" />
@@ -2357,53 +2359,53 @@ export default function ProposalDetailPage({
               )}
             </p>
           </DialogHeader>
-          <ActionFactsStrip action={PROPOSAL_ACTIONS.sendProforma} />
+          {/* Everything between the title and the buttons scrolls, so the buttons stay on screen
+              on a phone or a short laptop screen. */}
+          <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1">
+            <ActionFactsStrip action={PROPOSAL_ACTIONS.sendProforma} />
 
-          <div className="flex items-end gap-2">
-            <div className="flex-1 space-y-1.5">
-              <Label htmlFor="gst-date">Occupation Start Date</Label>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="gst-date">Occupation Start Date</Label>
+                <Input
+                  id="gst-date"
+                  type="date"
+                  value={gstDate}
+                  onChange={(e) => { setGstDate(e.target.value); setGstPreview(null); }}
+                />
+                <p className="text-xs text-muted-foreground">The invoice is prorated from this date to month-end.</p>
+              </div>
+              <Button
+                variant="outline"
+                onClick={refreshGstPreview}
+                disabled={gstPreviewLoading || !gstDate}
+              >
+                {gstPreviewLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {gstPreview ? "Refresh Preview" : "Generate Preview"}
+              </Button>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="gst-cc">CC (comma-separated)</Label>
               <Input
-                id="gst-date"
-                type="date"
-                value={gstDate}
-                onChange={(e) => { setGstDate(e.target.value); setGstPreview(null); }}
+                id="gst-cc"
+                type="text"
+                placeholder="accounts@customer.com, cfo@customer.com"
+                value={gstCc}
+                onChange={(e) => setGstCc(e.target.value)}
               />
-              <p className="text-xs text-muted-foreground">The invoice is prorated from this date to month-end.</p>
+              <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
             </div>
-            <Button
-              variant="outline"
-              onClick={refreshGstPreview}
-              disabled={gstPreviewLoading || !gstDate}
-            >
-              {gstPreviewLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {gstPreview ? "Refresh Preview" : "Generate Preview"}
-            </Button>
-          </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="gst-cc">CC (comma-separated)</Label>
-            <Input
-              id="gst-cc"
-              type="text"
-              placeholder="accounts@customer.com, cfo@customer.com"
-              value={gstCc}
-              onChange={(e) => setGstCc(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
-          </div>
+            {gstPreviewLoading && !gstPreview && (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                <span className="ml-2 text-sm text-muted-foreground">Calculating…</span>
+              </div>
+            )}
 
-          {gstPreviewLoading && !gstPreview && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              <span className="ml-2 text-sm text-muted-foreground">Calculating…</span>
-            </div>
-          )}
-
-          {gstPreview && (
-            <div className="flex-1 flex flex-col gap-3">
-              {/* Phones: the whole dialog scrolls as one page. Wider screens: only this part scrolls and
-                  the buttons stay pinned; if the window is very short the dialog itself scrolls too. */}
-              <div className="flex flex-col gap-3 sm:flex-1 sm:min-h-[10rem] sm:overflow-y-auto sm:pr-1">
+            {gstPreview && (
+              <div className="flex flex-col gap-3">
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
                   <div className="rounded-md border bg-muted/30 px-3 py-2">
                     <p className="text-muted-foreground">Invoice No.</p>
@@ -2505,21 +2507,23 @@ export default function ProposalDetailPage({
                   />
                 </div>
               </div>
+            )}
+          </div>
 
-              <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
-                <Button variant="outline" onClick={() => setGstDialogOpen(false)} disabled={gstSending}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={handleSendGstInvoice}
-                  disabled={gstSending || !gstPreview.to.length}
-                  className="bg-primary hover:bg-primary/90"
-                >
-                  {gstSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  <Send className="mr-2 h-4 w-4" />
-                  {gstSending ? "Sending…" : gstIsRevise ? "Resend Invoice" : "Send Invoice"}
-                </Button>
-              </div>
+          {gstPreview && (
+            <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
+              <Button variant="outline" onClick={() => setGstDialogOpen(false)} disabled={gstSending}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleSendGstInvoice}
+                disabled={gstSending || !gstPreview.to.length}
+                className="bg-primary hover:bg-primary/90"
+              >
+                {gstSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Send className="mr-2 h-4 w-4" />
+                {gstSending ? "Sending…" : gstIsRevise ? "Resend Invoice" : "Send Invoice"}
+              </Button>
             </div>
           )}
         </DialogContent>
