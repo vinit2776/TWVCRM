@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate } from "@/lib/utils";
 import { showReceipt } from "@/components/procurement/what-happens";
-import { unlockLine, unlockProgress } from "@/lib/procurement/amc-visit-reports";
+import { unlockLine } from "@/lib/procurement/amc-visit-reports";
 
 export interface VendorUpload {
   id: string;
@@ -69,11 +69,8 @@ export function VendorUploadsReview({ onChanged }: { onChanged: () => void | Pro
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { toast.error(typeof json.error === "string" ? json.error : "Could not save"); return; }
       if (open.mode === "accept") {
-        const d = json.data as { cycle: number; required: number; have: number; unlocked: boolean };
-        showReceipt(
-          d.unlocked ? "Visit and report saved. The cycle invoice can now be uploaded." : `Visit and report saved. ${unlockLine(unlockProgress(d.required, d.have), "cycle")}`,
-          poId
-        );
+        const d = json.data as { cycle: number; unlocked_now: boolean };
+        showReceipt(`Visit and report saved. ${unlockLine(d.unlocked_now, "cycle")}`, poId);
       } else {
         toast.success("Upload rejected");
       }

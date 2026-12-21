@@ -138,6 +138,9 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
   const caseSource = watch("case_source");
   const billingMode = watch("billing_mode");
   const entityType = watch("client_entity_type");
+  // Once an agreement is signed (or out for signature) the name and entity type are fixed by it: the API refuses a change, so
+  // the fields are locked here and the note points to the addendum.
+  const identityLocked = !!existingId && [caseData?.agreement?.status, caseData?.ll_agreement?.status].some((st) => st === "executed" || st === "signing");
   const representedByDesignation = watch("represented_by_designation");
   const representedByIdType = watch("represented_by_id_type");
   const purpose = watch("purpose");
@@ -345,6 +348,7 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
               <Label htmlFor="client_entity_type">Entity Type *</Label>
               <Select
                 value={entityType ?? ""}
+                disabled={identityLocked}
                 onValueChange={(val) =>
                   setValue("client_entity_type", val as CreateCaseInput["client_entity_type"], { shouldValidate: true })
                 }
@@ -367,6 +371,9 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
                   <p className="text-xs text-muted-foreground">Required. Decides which KYC documents apply.</p>
                 )
               )}
+              {identityLocked && (
+                <p className="text-xs text-muted-foreground">Fixed by the signed agreement. To change it, use Change name or entity on the case page.</p>
+              )}
             </div>
           </div>
         </CardContent>
@@ -381,13 +388,14 @@ export function CaseForm({ caseData, onSubmit, onCancel }: CaseFormProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label>Client Name *</Label>
-              <Input {...register("client_name")} placeholder="Full name" />
+              <Input {...register("client_name")} placeholder="Full name" readOnly={identityLocked} />
               {errors.client_name && <p className="text-sm text-red-500">{errors.client_name.message}</p>}
+              {identityLocked && <p className="text-xs text-muted-foreground">Fixed by the signed agreement. Use Change name or entity on the case page.</p>}
             </div>
             {showCompanyFields && (
               <div className="space-y-2">
                 <Label>Company Name</Label>
-                <Input {...register("client_company_name")} />
+                <Input {...register("client_company_name")} readOnly={identityLocked} />
               </div>
             )}
             <div className="space-y-2">

@@ -5,6 +5,7 @@ import { ButtonTip } from "@/components/procurement/button-tip";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
+import { AmcCycleVisitSummary } from "@/components/procurement/amc-cycle-visit-summary";
 import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, receiptHref, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { PoCorrectMenu } from "@/components/procurement/po-correct-menu";
@@ -23,6 +24,8 @@ import {
   XCircle, Edit3, Save, ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CorrectCyclesDialog } from "@/components/procurement/correct-cycles-dialog";
+import { canCorrectCycles } from "@/lib/procurement/amc-correct-cycles";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -79,6 +82,7 @@ type ActionType =
   | "edit_invoice"
   | "approve_advance"
   | "reject_advance"
+  | "request_advance_again"
   | "terminate_amc"
   | "email_po";
 
@@ -255,6 +259,7 @@ export default function PurchaseOrderDetailPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLog[]>([]);
 
   const [actionDialog, setActionDialog] = useState<ActionType | null>(null);
+  const [advanceRejectReason, setAdvanceRejectReason] = useState("");
   const [fixReport, setFixReport] = useState<{ id: string; invoicePending: boolean } | null>(null);
 
   // Mark Ordered
@@ -291,6 +296,7 @@ export default function PurchaseOrderDetailPage() {
   const [invDueDate, setInvDueDate] = useState("");
   const [invAmount, setInvAmount] = useState("");
   const [preApprovedOpen, setPreApprovedOpen] = useState(false);
+  const [correctCyclesOpen, setCorrectCyclesOpen] = useState(false);
   const [invFile, setInvFile] = useState<File | null>(null);
   // Account numbers read off the chosen invoice; the sequence drops a slow read of a replaced file.
   const [invRead, setInvRead] = useState<{ reading: boolean; numbers: string[] }>({ reading: false, numbers: [] });
@@ -450,6 +456,7 @@ export default function PurchaseOrderDetailPage() {
         partial_cancel: "Order closed short — undelivered qty released back to PR",
         approve_advance: "Advance payment approved — accounts can now process payment",
         reject_advance: "Advance payment rejected",
+        request_advance_again: "Advance sent back for approval",
         terminate_amc: "AMC terminated — events history preserved",
       };
       toast.success(msgs[action] ?? "Done");
@@ -1306,9 +1313,16 @@ export default function PurchaseOrderDetailPage() {
         <Card className="relative overflow-hidden">
           <span aria-hidden className={`absolute inset-y-0 left-0 w-1 ${accent.bar}`} />
           <CardHeader className="pb-3">
-            <div className="flex items-center gap-2">
-              <ClipboardList className="h-4 w-4 text-muted-foreground" />
-              <CardTitle className="text-base">Service Contract</CardTitle>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="h-4 w-4 text-muted-foreground" />
+                <CardTitle className="text-base">Service Contract</CardTitle>
+              </div>
+              {isAmcPo && !!po.billing_cycle && !po.amc_terminated_at && canCorrectCycles(currentUserRole) && (
+                <Button variant="outline" size="sm" onClick={() => setCorrectCyclesOpen(true)}>
+                  Correct payment cycle and visits
+                </Button>
+              )}
             </div>
           </CardHeader>
           <CardContent>
@@ -1326,11 +1340,11 @@ export default function PurchaseOrderDetailPage() {
                 <p className="font-medium">{po.service_start_date ? formatDate(po.service_start_date) : "—"}</p>
               </div>
               <div>
-                <p className="text-muted-foreground mb-0.5">Billing Cycle</p>
+                <p className="text-muted-foreground mb-0.5">Payment Cycle</p>
                 <p className="font-medium">{po.billing_cycle ? BILLING_CYCLE_LABELS[po.billing_cycle] : "—"}</p>
               </div>
               <div>
-                <p className="text-muted-foreground mb-0.5">Total Cycles</p>
+                <p className="text-muted-foreground mb-0.5">Payment Cycles</p>
                 <p className="font-medium">{po.cycle_count ?? "—"}</p>
               </div>
               <div>
@@ -1349,6 +1363,15 @@ export default function PurchaseOrderDetailPage() {
                 <p className="text-muted-foreground mb-0.5">Invoices Filed</p>
                 <p className="font-medium">{(po.vendor_bills ?? []).filter((b) => b.service_report_id).length} / {po.cycle_count ?? "?"}</p>
               </div>
+              {isAmcPo && po.billing_cycle && (po.cycle_count ?? 0) > 0 && (
+                <div className="col-span-full">
+                  <AmcCycleVisitSummary
+                    cycles={(po.cycle_count ?? 0) + (po.opening_cycles ?? 0)}
+                    visits={po.amc_visits_covered ?? null}
+                    unit={CYCLE_UNIT_LABEL[po.billing_cycle]}
+                  />
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -1786,12 +1809,16 @@ export default function PurchaseOrderDetailPage() {
                 <CreditCard className="h-4 w-4 text-muted-foreground" />
                 <CardTitle className="text-base">Advance Payment</CardTitle>
               </div>
-              <Badge
-                variant="secondary"
-                className={PO_ADVANCE_STATUS_COLORS[po.advance_status ?? "not_required"]}
-              >
-                {PO_ADVANCE_STATUS_LABELS[po.advance_status ?? "not_required"]}
-              </Badge>
+              {po.advance_status === "pending" && po.advance_approval_status === "rejected" ? (
+                <Badge variant="secondary" className="bg-red-100 text-red-700">Rejected</Badge>
+              ) : (
+                <Badge
+                  variant="secondary"
+                  className={PO_ADVANCE_STATUS_COLORS[po.advance_status ?? "not_required"]}
+                >
+                  {PO_ADVANCE_STATUS_LABELS[po.advance_status ?? "not_required"]}
+                </Badge>
+              )}
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -1843,9 +1870,30 @@ export default function PurchaseOrderDetailPage() {
               const approvalStatus = po.advance_approval_status ?? "pending_review";
               const needsApproval = approvalStatus === "pending_review";
               const isApproved = approvalStatus === "approved";
+              const isRejected = approvalStatus === "rejected";
               const isAdmin = !userLoading && currentUserRole === "admin";
+              const mayAskAgain =
+                ["admin", "manager", "office_admin"].includes(currentUserRole ?? "") || (!!user?.id && po.ordered_by === user.id);
               return (
                 <div className="pt-1 flex flex-wrap items-center gap-2">
+                  {isRejected && (
+                    <div className="w-full rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                      <p className="font-medium">
+                        Advance rejected{po.advance_rejected_at ? ` on ${formatDate(po.advance_rejected_at)}` : ""}
+                      </p>
+                      <p className="text-xs">{po.advance_rejection_reason || "No reason was recorded."}</p>
+                    </div>
+                  )}
+                  {isRejected && mayAskAgain && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => performAction("request_advance_again")}
+                      disabled={actionLoading}
+                    >
+                      Ask for the advance again
+                    </Button>
+                  )}
                   {needsApproval && isAdmin && (
                     <>
                       <Button
@@ -2075,6 +2123,17 @@ export default function PurchaseOrderDetailPage() {
         onSaved={fetchPo}
       />
 
+      {isAmcPo && po.billing_cycle && (
+        <CorrectCyclesDialog
+          open={correctCyclesOpen}
+          onOpenChange={setCorrectCyclesOpen}
+          po={{ ...po, billing_cycle: po.billing_cycle, total_ordered_amount: Number(po.total_ordered_amount) }}
+          reportCount={(po.po_service_reports ?? []).length}
+          billCount={(po.vendor_bills ?? []).filter((b) => b.approval_status !== "withdrawn").length}
+          onSaved={fetchPo}
+        />
+      )}
+
       {/* ── Mark as Ordered dialog ───────────────────────────────────────── */}
       <Dialog open={actionDialog === "mark_ordered"} onOpenChange={() => setActionDialog(null)}>
         <DialogContent>
@@ -2130,14 +2189,20 @@ export default function PurchaseOrderDetailPage() {
           </DialogHeader>
           <p className="text-sm text-muted-foreground py-2">
             Reject the advance of <strong>{formatCurrency(po.advance_amount ?? 0)}</strong> for <strong>{po.po_number}</strong>?
-            This advance will not appear in Acc Payables.
+            This advance will not appear in Acc Payables. Whoever raised the PO is told why and can ask again.
           </p>
+          <Textarea
+            value={advanceRejectReason}
+            onChange={(e) => setAdvanceRejectReason(e.target.value)}
+            placeholder="Reason (required)"
+            rows={2}
+          />
           <DialogFooter>
             <Button variant="outline" onClick={() => setActionDialog(null)}>Cancel</Button>
             <Button
               variant="destructive"
-              onClick={() => performAction("reject_advance")}
-              disabled={actionLoading}
+              onClick={() => performAction("reject_advance", { reason: advanceRejectReason.trim() })}
+              disabled={actionLoading || !advanceRejectReason.trim()}
             >
               {actionLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
               <XCircle className="h-4 w-4 mr-1" /> Reject Advance

@@ -244,7 +244,7 @@ export function deviceSafeName(name: string): string {
 }
 
 /** Settings a firmware may not have (for example no keypad): if refused, send the rest without them. */
-const OPTIONAL_USER_PARAMS = ["self-enrollment-enable", "by-pass-finger"];
+const OPTIONAL_USER_PARAMS = ["self-enrollment-enable", "by-pass-finger", "user-group"];
 
 export async function provisionUser(device: CosecDevice, params: ProvisionUserParams): Promise<void> {
   const p: Record<string, string | number> = {
@@ -276,6 +276,9 @@ export async function provisionUser(device: CosecDevice, params: ProvisionUserPa
   for (let i = 0; i < OPTIONAL_USER_PARAMS.length; i++) {
     const refused = text.match(/Invalid Command\s*(?:"|&quot;)([\w-]+)=/i)?.[1];
     if (!refused || !OPTIONAL_USER_PARAMS.includes(refused) || !(refused in p)) break;
+    // Group 0 is the door's default, so leaving it out changes nothing. A real group (an access
+    // profile's time window) must not be dropped silently, so that refusal still surfaces.
+    if (refused === "user-group" && Number(p[refused]) !== 0) break;
     delete p[refused];
     text = await cosecGet(device, "users", p);
   }

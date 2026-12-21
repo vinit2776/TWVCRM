@@ -2899,6 +2899,10 @@ export interface PurchaseOrder {
   advance_notes?: string | null;
   advance_status?: PoAdvanceStatus;
   advance_approval_status?: "pending_review" | "approved" | "rejected" | null;
+  /** Why the advance was rejected, shown on the PO; cleared when it is asked for again. */
+  advance_rejection_reason?: string | null;
+  advance_rejected_at?: string | null;
+  advance_rejected_by?: string | null;
   advance_processed_by?: string | null;
   advance_processed_at?: string | null;
   advance_payment_date?: string | null;

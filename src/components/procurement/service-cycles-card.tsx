@@ -184,7 +184,7 @@ export function ServiceCyclesCard({
       case "log_report":
         return {
           title: `Next step: upload the visit report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
-          body: "One upload records the visit and its report. The invoice for this cycle unlocks once every visit due in it has a report.",
+          body: `One upload records the visit and its report. One visit report is enough to open this ${unit}'s invoice. Reports for its other visits can follow.`,
           action: (
             <ButtonTip action="report">
               <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
@@ -196,7 +196,7 @@ export function ServiceCyclesCard({
       case "upload_invoice":
         return {
           title: `Next step: upload the invoice for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
-          body: `The service report is in. Upload the vendor invoice${unitCostPerCycle ? ` — up to ${formatCurrency(unitCostPerCycle)} for this ${unit}` : ""}.`,
+          body: `A visit report is in, so you do not need to wait for the other visits. Upload the vendor invoice${unitCostPerCycle ? ` — up to ${formatCurrency(unitCostPerCycle)} for this ${unit}` : ""}.`,
           action: (
             <Button size="sm" onClick={onUploadInvoice}>
               <Receipt className="h-4 w-4 mr-1" /> Upload invoice
@@ -345,7 +345,14 @@ export function ServiceCyclesCard({
                           </div>
                         </div>
                       ) : (
-                        <span className="text-xs text-amber-700">Invoice due</span>
+                        <div className="space-y-1">
+                          <span className="text-xs text-amber-700">Invoice due</span>
+                          {next.kind === "upload_invoice" && next.cycle === sr.cycle_number && (
+                            <button type="button" className="flex items-center gap-1 text-xs text-primary hover:underline" onClick={onUploadInvoice}>
+                              <Receipt className="h-3 w-3" /> Upload invoice
+                            </button>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-xs">
@@ -405,7 +412,7 @@ export function ServiceCyclesCard({
 
         <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
           <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-          One invoice per {unit}. A rejected invoice is corrected on its own row rather than uploaded again.
+          One invoice per {unit}, uploaded once any visit report in it is in. A rejected invoice is corrected on its own row rather than uploaded again.
         </p>
       </CardContent>
       <Dialog open={!!tieBill} onOpenChange={(o) => { if (!o) { setTieBill(null); setTieReportId(""); } }}>

@@ -162,6 +162,22 @@ export const HELP_CONTENT: HelpContentData = {
         "This section highlights the latest features and improvements added to The WorkVilla CRM. Check here when you hear about a new feature — each update is explained in plain language with simple steps to get started.",
       workflows: [
         {
+          title: "🛠️ AMC: correct the payment cycle and visits (December 2026)",
+          steps: [
+            { step: 1, title: "What it is", description: "If an AMC was set up with the wrong payment cycle (for example yearly instead of half-yearly) or the wrong number of visits, an admin, manager or office admin can now correct it." },
+            { step: 2, title: "How to use it", description: "Open the AMC's purchase order and click 'Correct payment cycle and visits' on the Service Contract card. Pick the new payment cycle, check the preview of the new cycles, give a reason and click Apply correction.", hint: "The contract total stays the same. The cost per cycle is recalculated." },
+            { step: 3, title: "When you can't", description: "Only a contract with no service report, visit report or invoice yet can be corrected this way. The button explains what is in the way. Running contracts will follow." },
+          ],
+        },
+        {
+          title: "🛠️ AMC: payment cycle and service visits are separate (December 2026)",
+          steps: [
+            { step: 1, title: "What changed", description: "An AMC can be paid half-yearly and still have 4 visits a year. The invoice for a payment cycle opens after any ONE visit report in that cycle. You no longer wait for every visit before uploading the invoice." },
+            { step: 2, title: "What you do", description: "Upload each visit's report from AMC Contracts as before. The first report in a payment cycle opens that cycle's invoice, and the invoice can be uploaded straight away. Reports for the other visits can follow; they are listed under 'Visit reports to add' and never hold up payment.", hint: "A payment cycle with no visit in it (for example 4 visits a year paid monthly) still needs one report, as before." },
+            { step: 3, title: "Setting it up", description: "When you create an AMC, 'Payment Frequency' is how often the vendor invoices and 'Service visits covered' is how often the vendor comes. A line under them shows how the visits fall across the payments." },
+          ],
+        },
+        {
           title: "🚪 Exits & Deposit Refunds (December 2026)",
           steps: [
             { step: 1, title: "What it is", description: "Every customer exit now runs through the same six steps, ending in the deposit refund: 1 Complete the exit, 2 Sales clearance, 3 Floor inspection & claims, 4 Manager verifies claims, 5 Accounts invoices the claims and settles dues, 6 Refund. Steps 2 and 3 run at the same time." },

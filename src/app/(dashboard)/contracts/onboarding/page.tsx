@@ -66,6 +66,7 @@ import { ContractDepositAdjustmentsSection } from "@/components/contracts/contra
 import { ContractServiceUsageSection } from "@/components/contracts/contract-service-usage-section";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useLeegalityEnabled } from "@/hooks/use-leegality-enabled";
+import { canStartESigning } from "@/lib/click-confidence/contract-actions";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
 import { prepareUpload, UploadTooLargeError } from "@/lib/uploads/upload-gate";
 import { generateStampReference } from "@/lib/company-stamp";
@@ -210,7 +211,9 @@ function ContractOnboardingWizard() {
 
   const { user: currentUser } = useCurrentUser();
   const userRole = currentUser?.role ?? null;
-  const { enabled: leegalityEnabled } = useLeegalityEnabled();
+  const { enabled: leegalityEnabled, loading: leegalityLoading } = useLeegalityEnabled();
+  // While e-signing is switched off (or for roles the sign route refuses), its buttons are not offered.
+  const canOfferESigning = canStartESigning(userRole) && leegalityEnabled && !leegalityLoading;
 
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12>(1);
   // Bumped when the People & Access panel changes so the detail sections reload.
@@ -2166,20 +2169,20 @@ function ContractOnboardingWizard() {
                         an already-signed copy.
                       </p>
                       <div className="flex flex-wrap gap-2">
+                        {(!!fullContract.leegality_document_id || canOfferESigning) && (
                         <Button
                           type="button"
                           onClick={handleInitiateSigning}
                           disabled={
                             signSending ||
                             !!fullContract.leegality_document_id ||
-                            !leegalityEnabled ||
                             ["rejected", "terminated", "completed"].includes(fullContract.status)
                           }
-                          title={leegalityEnabled ? undefined : "E-signing is turned off — see Settings → E-Signing. Use company stamp or upload a manually signed document instead."}
                         >
                           {signSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                           {fullContract.leegality_document_id ? "Already sent for e-Signing" : "Send for e-Signing"}
                         </Button>
+                        )}
                         {userRole === "admin" && (
                           <Button type="button" variant="outline" onClick={handleOpenStampPreview} disabled={stamping || !!fullContract.signed_document_id}>
                             {stamping && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -2405,7 +2408,7 @@ function ContractOnboardingWizard() {
                           </Button>
                         )}
 
-                        {(fullContract.leegality_status === "EXPIRED" || fullContract.leegality_status === "CANCELLED") && (
+                        {canOfferESigning && (fullContract.leegality_status === "EXPIRED" || fullContract.leegality_status === "CANCELLED") && (
                           <Button
                             type="button"
                             size="sm"

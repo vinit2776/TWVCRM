@@ -3,13 +3,13 @@
 import { Info } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { CLICK_SIZE_DOT, CLICK_SIZE_LABELS, type ClickAction } from "@/lib/click-confidence/actions";
+import { CLICK_SIZE_DOT, clickSizeLabel, type ClickAction } from "@/lib/click-confidence/actions";
 
 export function SizeDot({ action, className = "" }: { action: ClickAction; className?: string }) {
   return (
     <span
       aria-hidden
-      title={CLICK_SIZE_LABELS[action.size]}
+      title={clickSizeLabel(action)}
       className={`inline-block h-2 w-2 rounded-full flex-shrink-0 ${CLICK_SIZE_DOT[action.size]} ${className}`}
     />
   );
@@ -21,7 +21,7 @@ export function ActionFacts({ action, showFinishes = false }: { action: ClickAct
     <dl className="space-y-1.5 text-left">
       <div className="flex items-center gap-1.5 text-[11px] font-medium">
         <SizeDot action={action} />
-        <span>{CLICK_SIZE_LABELS[action.size]}</span>
+        <span>{clickSizeLabel(action)}</span>
       </div>
       <Fact label="What happens" text={action.does} />
       <Fact label="Who is told" text={action.whoIsTold} />
@@ -41,7 +41,7 @@ export function ActionFactsStrip({ action }: { action: ClickAction }) {
     <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
       <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium">
         <SizeDot action={action} />
-        <span>{CLICK_SIZE_LABELS[action.size]}</span>
+        <span>{clickSizeLabel(action)}</span>
       </div>
       <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
         <Fact label="What happens" text={action.does} />
@@ -67,9 +67,18 @@ function Fact({ label, text, strong = false }: { label: string; text: string; st
  * on a computer; on a touch screen a small (i) next to the button opens the same
  * text on tap. The button is passed as the child and behaves exactly as before.
  */
-export function ActionTip({ action, children }: { action: ClickAction; children: React.ReactElement }) {
+export function ActionTip({
+  action,
+  children,
+  block = false,
+}: {
+  action: ClickAction;
+  children: React.ReactElement;
+  /** For a full-width button: the wrapper fills the row instead of shrinking it. */
+  block?: boolean;
+}) {
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className={block ? "flex w-full items-center gap-1" : "inline-flex items-center gap-1"}>
       <TooltipProvider delayDuration={200}>
         <Tooltip>
           <TooltipTrigger asChild>{children}</TooltipTrigger>

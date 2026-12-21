@@ -19,6 +19,7 @@ import {
   PO_ADVANCE_PAYMENT_MODE_LABELS,
 } from "@/lib/constants";
 import { formatCurrency, preventEnterSubmit } from "@/lib/utils";
+import { AmcCycleVisitSummary } from "@/components/procurement/amc-cycle-visit-summary";
 import { cyclesBetween, contractTotal, cycleFromUnit, CYCLE_COST_LABEL, CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import type { ProcurementVendor, FacilityAsset, Company } from "@/types";
 
@@ -606,8 +607,8 @@ function NewServicePOForm() {
                       </SelectContent>
                     </Select>
                     <p className="text-xs text-muted-foreground">
-                      How often the vendor invoices. Each cycle needs its own service
-                      report and invoice before it can be paid.
+                      How often the vendor invoices. This is separate from how often the vendor visits.
+                      Each payment cycle needs one visit report before its invoice can be paid.
                     </p>
                   </div>
                   {amcBillingCycle !== "yearly" && (
@@ -661,6 +662,14 @@ function NewServicePOForm() {
                     </Select>
                   </div>
                 </div>
+                {isAmc && (amcUnlimited || !!amcVisitsCovered) && (
+                  <AmcCycleVisitSummary
+                    cycles={amcCycleCount}
+                    visits={amcUnlimited ? null : parseInt(amcVisitsCovered)}
+                    unit={CYCLE_UNIT_LABEL[amcBillingCycle]}
+                  />
+                )}
+
                 {unitCostNum > 0 && (
                   <div className="rounded-lg border border-blue-200 bg-blue-50/50 px-3 py-2.5 text-sm text-blue-800 space-y-1">
                     {amcCycleCount > 1 && (
@@ -709,7 +718,7 @@ function NewServicePOForm() {
                     </div>
                   )}
                   <div className="space-y-1.5">
-                    <Label>Service Visits / Calls Covered</Label>
+                    <Label>Service visits covered (how often the vendor comes)</Label>
                     <div className="flex items-center gap-3">
                       <Input
                         type="number"

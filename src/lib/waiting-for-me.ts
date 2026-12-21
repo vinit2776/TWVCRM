@@ -291,7 +291,7 @@ export async function loadWaitingForMe(
             .limit(100),
         (rows) => rows.map((r) => mk("po_advance", "PO advance", r.id, `${str(r.po_number, "PO")} — advance needs approval`, inr(r.advance_amount), `/procurement/orders/${r.id}`, r.created_at, false, {
         approve: patch(`/api/procurement/orders/${r.id}`, { action: "approve_advance" }),
-        reject: { request: patch(`/api/procurement/orders/${r.id}`, { action: "reject_advance" }), label: "Reject", reasonKeys: [], minLength: 0 },
+        reject: { request: patch(`/api/procurement/orders/${r.id}`, { action: "reject_advance" }), label: "Reject", reasonKeys: ["reason"], minLength: 1 },
       }, undefined, {
         purpose: join(r.advance_notes) ?? join(r.notes),
         requested_by: nameOf(r.orderer),
@@ -340,12 +340,15 @@ export async function loadWaitingForMe(
           .select("id, landlord_bill_number, landlord_bill_date, landlord_total_amount, bill_month, bill_year, created_at, locations(name), creator:users!electricity_bills_created_by_fkey(full_name)")
           .eq("bill_side", "landlord")
           .eq("status", "draft")
+          // A rejected draft waits for its creator, not for an approver.
+          .is("rejected_at", null)
           .order("created_at", { ascending: true })
           .limit(100),
       (rows) =>
         rows.map((r) =>
           mk("electricity_bill", "Electricity bill", r.id, `${str(r.landlord_bill_number, "Landlord bill")} — approval needed`, `${str(one(r.locations)?.name as string, "Location")} · ${r.bill_month}/${r.bill_year} · ${inr(r.landlord_total_amount)}`, "/procurement/electricity", r.created_at, false, {
             approve: post(`/api/electricity-bills/${r.id}/approve`),
+            reject: { request: post(`/api/electricity-bills/${r.id}/reject`), label: "Reject", reasonKeys: ["reason"], minLength: 1 },
           }, undefined, {
             requested_by: nameOf(r.creator),
             amount: num(r.landlord_total_amount),

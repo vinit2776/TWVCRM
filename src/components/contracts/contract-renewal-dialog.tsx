@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { RENEWAL_NOTE_MAX_LENGTH } from "@/lib/renewal-note";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { CONTRACT_ACTIONS } from "@/lib/click-confidence/contract-actions";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -244,6 +246,7 @@ export function ContractRenewalDialog({
             </button>
           </DialogDescription>
         </DialogHeader>
+        <ActionFactsStrip action={CONTRACT_ACTIONS.renew} />
 
         {/* Inline walkthrough guide */}
         {showGuide && (
@@ -608,6 +611,7 @@ export function DeclineRenewalDialog({
             This does not terminate the contract.
           </DialogDescription>
         </DialogHeader>
+        <ActionFactsStrip action={CONTRACT_ACTIONS.decline} />
 
         <div className="space-y-2">
           <Label htmlFor="decline-reason">
