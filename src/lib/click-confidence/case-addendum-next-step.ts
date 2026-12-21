@@ -19,7 +19,7 @@ import { formatCurrency } from "@/lib/utils";
 import { feeGate, feeState, feeWithGst, type FeeFacts } from "@/lib/addendum/case-addendum";
 import {
   ACTOR_LABELS, dayWord, daysSince,
-  type Actor, type NextStep, type NextStepAction, type TrackerStep,
+  type Actor, type NextStep, type TrackerStep,
 } from "@/lib/click-confidence/next-step";
 
 export interface CaseAddendumFacts {
@@ -41,8 +41,6 @@ const APPROVE_LATE_DAYS = 2;
 const PAPERS_LATE_DAYS = 7;
 const APPLY_LATE_DAYS = 2;
 
-export const CASE_ADDENDUM_ANCHOR = "#changes-to-the-client";
-
 export function caseAddendumNextStep(f: CaseAddendumFacts, now: Date = new Date()): NextStep {
   const flowLabel = `Addendum ${f.ref}`;
   const s = f.status;
@@ -55,7 +53,6 @@ export function caseAddendumNextStep(f: CaseAddendumFacts, now: Date = new Date(
   const papersDone = f.signedCopyIn && feeOk;
   const done = [submitted, approved, papersDone, sealed, applied];
   const left = done.filter((d) => !d).length;
-  const link: NextStepAction = { label: "Open the addendum", href: CASE_ADDENDUM_ANCHOR };
 
   const steps = (current: number): TrackerStep[] =>
     LABELS.map((label, i) => ({ label, status: done[i] ? "done" : i === current ? "current" : "pending" }));
@@ -68,7 +65,7 @@ export function caseAddendumNextStep(f: CaseAddendumFacts, now: Date = new Date(
   const open = (current: number, actor: Actor, waitingOn: string, youCan: string, since: string | null | undefined, lateAfterDays: number | null): NextStep => {
     const days = daysSince(since, now);
     return {
-      flowLabel, steps: steps(current), finished: false, actor, waitingOn, youCan, action: link, finishes: FINISH,
+      flowLabel, steps: steps(current), finished: false, actor, waitingOn, youCan, finishes: FINISH,
       stepsLeft: left, since: since ?? null,
       late: lateAfterDays !== null && days !== null && days > lateAfterDays,
       ageText: days === null ? null : `Waiting ${dayWord(days)} on ${ACTOR_LABELS[actor]}`,
