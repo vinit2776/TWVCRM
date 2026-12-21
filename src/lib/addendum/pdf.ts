@@ -70,7 +70,13 @@ export function buildAddendumPdf(input: AddendumPdfInput): Buffer {
   doc.setFontSize(10);
   doc.setTextColor(80, 80, 80);
   doc.text(`Ref: ${input.reference}`, marginLeft, ctx.y);
-  doc.text(input.subject ?? `To the Membership Agreement, Contract ${input.contractNumber}`, pageWidth - marginRight, ctx.y, { align: "right" });
+  if (input.subject) {
+    // A longer subject (a Virtual Office addendum names two agreements) would run into the Ref on one line, so it gets its own.
+    ctx.y += 5;
+    doc.text(input.subject, marginLeft, ctx.y);
+  } else {
+    doc.text(`To the Membership Agreement, Contract ${input.contractNumber}`, pageWidth - marginRight, ctx.y, { align: "right" });
+  }
   ctx.y += 10;
 
   /** Wrapped paragraph with bold party names; left aligned like the agreement. */
