@@ -130,6 +130,9 @@ import { useLeegalityEnabled } from "@/hooks/use-leegality-enabled";
 import { commitmentDifferences } from "@/lib/contract-commitment";
 import type { Contract, ContractSpaceAllocation } from "@/types";
 import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { ActionTip, ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { useActionCheck } from "@/components/click-confidence/action-check";
+import { CONTRACT_ACTIONS, canStartESigning } from "@/lib/click-confidence/contract-actions";
 import { contractNextStep, type ActivationBlocker } from "@/lib/click-confidence/contract-next-step";
 
 export default function ContractDetailPage({
@@ -228,6 +231,7 @@ export default function ContractDetailPage({
     if (exitStartKind(contract.status) && (EXIT_START_ROLES as readonly string[]).includes(userRole)) setStartExitOpen(true);
   }, [startExitAsked, contract, exitLoading, exitView, userRole, router, id]);
   const canManage = canManageContracts(userRole);
+  const { confirm: confirmClick, dialog: clickCheckDialog } = useActionCheck();
   // Bumped when the People & Access panel changes something so the voucher and
   // door-access detail sections below it reload their own data.
   const [accessVersion, setAccessVersion] = useState(0);
@@ -1325,10 +1329,16 @@ export default function ContractDetailPage({
         <div className="flex flex-1 min-w-0 flex-wrap gap-2 sm:justify-end">
           {/* Status-based action buttons */}
           {/* Send for e-Signing — available on any pre-terminal status while signing hasn't started */}
-          {!contract.leegality_document_id &&
+          {!contract.leegality_document_id && canStartESigning(userRole) &&
             !["rejected", "terminated", "completed"].includes(contract.status) && (
+              <ActionTip action={CONTRACT_ACTIONS.sendForSigning}>
               <Button
-                onClick={handleInitiateSigning}
+                onClick={() => confirmClick({
+                  action: CONTRACT_ACTIONS.sendForSigning,
+                  confirmLabel: `Send ${contract.contract_number} for signing`,
+                  subject: contract.contract_number,
+                  run: handleInitiateSigning,
+                })}
                 disabled={initiatingSigning || !leegalityEnabled || clauseGate.blocked}
                 title={clauseGate.reason ?? (leegalityEnabled ? undefined : "E-signing is turned off — see Settings → E-Signing. Use company stamp or upload a manually signed document instead.")}
               >
@@ -1339,6 +1349,7 @@ export default function ContractDetailPage({
                 )}
                 Send for e-Signing
               </Button>
+              </ActionTip>
             )}
 
           {/* Manual/offline alternative to e-Signing — admin applies TWV's own
@@ -1386,10 +1397,12 @@ export default function ContractDetailPage({
           )}
 
           {canManage && contract.status === "draft" && !contract.signed_document && (
+            <ActionTip action={CONTRACT_ACTIONS.sendAgreement}>
             <Button variant="outline" onClick={handleOpenEmailDialog} disabled={statusUpdating || clauseGate.blocked} title={clauseGate.reason ?? undefined}>
               <Send className="mr-2 h-4 w-4" />
               Send Agreement
             </Button>
+            </ActionTip>
           )}
           {/* A draft with a signed agreement already attached (e.g. uploaded
               off-band before Send Agreement was ever clicked) has no other
@@ -1397,10 +1410,17 @@ export default function ContractDetailPage({
               is unset. Let an admin or manager jump straight to Accepted so
               Activate becomes reachable. */}
           {contract.status === "draft" && contract.signed_document && ["admin", "manager"].includes(userRole ?? "") && (
-            <Button variant="outline" onClick={() => handleStatusUpdate("accepted")} disabled={statusUpdating}>
+            <ActionTip action={CONTRACT_ACTIONS.accept}>
+            <Button variant="outline" onClick={() => confirmClick({
+                action: CONTRACT_ACTIONS.accept,
+                confirmLabel: `Accept ${contract.contract_number}`,
+                subject: contract.contract_number,
+                run: () => handleStatusUpdate("accepted"),
+              })} disabled={statusUpdating}>
               {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
               Mark Accepted (Signed)
             </Button>
+            </ActionTip>
           )}
           {canManage && contract.status === "sent" && (
             <>
@@ -1408,26 +1428,54 @@ export default function ContractDetailPage({
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Eye className="mr-2 h-4 w-4" />}
                 Mark Viewed
               </Button>
-              <Button variant="outline" onClick={() => handleStatusUpdate("accepted")} disabled={statusUpdating}>
+              <ActionTip action={CONTRACT_ACTIONS.accept}>
+              <Button variant="outline" onClick={() => confirmClick({
+                action: CONTRACT_ACTIONS.accept,
+                confirmLabel: `Accept ${contract.contract_number}`,
+                subject: contract.contract_number,
+                run: () => handleStatusUpdate("accepted"),
+              })} disabled={statusUpdating}>
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
                 Accept
               </Button>
-              <Button variant="destructive" onClick={() => handleStatusUpdate("rejected")} disabled={statusUpdating}>
+              </ActionTip>
+              <ActionTip action={CONTRACT_ACTIONS.reject}>
+              <Button variant="destructive" onClick={() => confirmClick({
+                action: CONTRACT_ACTIONS.reject,
+                confirmLabel: `Reject ${contract.contract_number}`,
+                subject: contract.contract_number,
+                run: () => handleStatusUpdate("rejected"),
+              })} disabled={statusUpdating}>
                 <XCircle className="mr-2 h-4 w-4" />
                 Reject
               </Button>
+              </ActionTip>
             </>
           )}
           {canManage && contract.status === "viewed" && (
             <>
-              <Button variant="outline" onClick={() => handleStatusUpdate("accepted")} disabled={statusUpdating}>
+              <ActionTip action={CONTRACT_ACTIONS.accept}>
+              <Button variant="outline" onClick={() => confirmClick({
+                action: CONTRACT_ACTIONS.accept,
+                confirmLabel: `Accept ${contract.contract_number}`,
+                subject: contract.contract_number,
+                run: () => handleStatusUpdate("accepted"),
+              })} disabled={statusUpdating}>
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
                 Accept
               </Button>
-              <Button variant="destructive" onClick={() => handleStatusUpdate("rejected")} disabled={statusUpdating}>
+              </ActionTip>
+              <ActionTip action={CONTRACT_ACTIONS.reject}>
+              <Button variant="destructive" onClick={() => confirmClick({
+                action: CONTRACT_ACTIONS.reject,
+                confirmLabel: `Reject ${contract.contract_number}`,
+                subject: contract.contract_number,
+                run: () => handleStatusUpdate("rejected"),
+              })} disabled={statusUpdating}>
                 <XCircle className="mr-2 h-4 w-4" />
                 Reject
               </Button>
+              </ActionTip>
             </>
           )}
           {contract.status === "accepted" && (() => {
@@ -1445,15 +1493,22 @@ export default function ContractDetailPage({
             const canLinkInvoice = ["admin", "accounts"].includes(userRole ?? "");
 
             return canActivate ? (canManage && (
+              <ActionTip action={CONTRACT_ACTIONS.activate}>
               <Button
                 variant="outline"
-                onClick={() => hasDeferred ? setDeferredActivateOpen(true) : attemptActivation()}
+                onClick={() => hasDeferred ? setDeferredActivateOpen(true) : confirmClick({
+                  action: CONTRACT_ACTIONS.activate,
+                  confirmLabel: `Activate ${contract.contract_number}`,
+                  subject: contract.contract_number,
+                  run: () => attemptActivation(),
+                })}
                 disabled={statusUpdating}
                 className={hasDeferred ? "border-amber-400 text-amber-800 hover:bg-amber-50" : ""}
               >
                 {statusUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
                 Activate{hasDeferred ? " (KYC Pending)" : ""}
               </Button>
+              </ActionTip>
             )) : (
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
@@ -1585,16 +1640,26 @@ export default function ContractDetailPage({
                           placeholder="Reason (e.g., Legacy contract migration)"
                           className="w-full text-sm border rounded px-3 py-1.5"
                         />
+                        <ActionTip action={CONTRACT_ACTIONS.activateOverride}>
                         <Button
                           size="sm"
                           variant="outline"
                           className="border-amber-400 text-amber-800 hover:bg-amber-100"
                           disabled={!overrideReason.trim() || statusUpdating}
-                          onClick={() => attemptActivation(overrideReason.trim())}
+                          onClick={() => {
+                            const reason = overrideReason.trim();
+                            confirmClick({
+                              action: CONTRACT_ACTIONS.activateOverride,
+                              confirmLabel: `Activate ${contract.contract_number} without the payment check`,
+                              subject: `${contract.contract_number} · Reason: ${reason}`,
+                              run: () => attemptActivation(reason),
+                            });
+                          }}
                         >
                           {statusUpdating ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
                           Activate with Override
                         </Button>
+                        </ActionTip>
                       </div>
                     )}
                   </div>
@@ -1618,18 +1683,27 @@ export default function ContractDetailPage({
                   Open exit
                 </Link>
               </Button>
-            ) : (
-              <Button variant={exitStartKind(contract.status) === "release" ? "outline" : "destructive"} onClick={() => setStartExitOpen(true)}>
+            ) : exitStartKind(contract.status) === "release" ? (
+              <Button variant="outline" onClick={() => setStartExitOpen(true)}>
                 <XCircle className="mr-2 h-4 w-4" />
-                {exitStartKind(contract.status) === "release" ? "Release deposit" : "Start exit"}
+                Release deposit
               </Button>
+            ) : (
+              <ActionTip action={CONTRACT_ACTIONS.startExit}>
+              <Button variant="destructive" onClick={() => setStartExitOpen(true)}>
+                <XCircle className="mr-2 h-4 w-4" />
+                Start exit
+              </Button>
+              </ActionTip>
             )
           )}
           {canWithdrawContract(contract, userRole) && (
+            <ActionTip action={CONTRACT_ACTIONS.withdraw}>
             <Button variant="outline" className="text-destructive hover:text-destructive" onClick={() => setTerminateOpen(true)}>
               <XCircle className="mr-2 h-4 w-4" />
               Withdraw
             </Button>
+            </ActionTip>
           )}
           {/* Email button for sent/viewed/accepted/rejected — hidden once stamped,
               since the email dialog always sends a freshly generated (unstamped)
@@ -2544,6 +2618,8 @@ export default function ContractDetailPage({
                       </p>
                     )}
                     <div className="flex gap-2">
+                      <div className="flex-1 min-w-0">
+                      <ActionTip action={CONTRACT_ACTIONS.renew} block>
                       <Button
                         size="sm"
                         className="flex-1"
@@ -2554,7 +2630,11 @@ export default function ContractDetailPage({
                         <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                         Renew
                       </Button>
+                      </ActionTip>
+                      </div>
                       {contract.status === "active" && (
+                        <div className="flex-1 min-w-0">
+                        <ActionTip action={CONTRACT_ACTIONS.extend} block>
                         <Button
                           size="sm"
                           variant="outline"
@@ -2564,7 +2644,10 @@ export default function ContractDetailPage({
                           <CalendarPlus className="mr-1.5 h-3.5 w-3.5" />
                           Extend
                         </Button>
+                        </ActionTip>
+                        </div>
                       )}
+                      <ActionTip action={CONTRACT_ACTIONS.decline}>
                       <Button
                         size="sm"
                         variant="outline"
@@ -2574,6 +2657,7 @@ export default function ContractDetailPage({
                         <XCircle className="mr-1.5 h-3.5 w-3.5" />
                         Decline
                       </Button>
+                      </ActionTip>
                     </div>
                   </div>
                   );
@@ -3181,6 +3265,7 @@ export default function ContractDetailPage({
               {kycStatus.deferred > 1 ? "they are" : "it is"} collected.
             </DialogDescription>
           </DialogHeader>
+          <ActionFactsStrip action={CONTRACT_ACTIONS.activate} />
           <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
             <p className="font-semibold mb-1">Deferred documents must still be collected.</p>
             <p className="text-xs">
@@ -3337,6 +3422,7 @@ export default function ContractDetailPage({
                 : `Are you sure you want to terminate contract ${contract.contract_number}? This action cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
+          {isWithdrawal && <ActionFactsStrip action={CONTRACT_ACTIONS.withdraw} />}
           {isWithdrawal && (withdrawMoneyReceived || withdrawSigningPending) && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800 space-y-1.5">
               {withdrawMoneyReceived && (
@@ -3621,7 +3707,9 @@ export default function ContractDetailPage({
         contractIsRenewal={!!(contract.is_renewal && contract.parent_contract_id)}
         onGeneratePDF={handleGeneratePDFForEmail}
         onSuccess={handleEmailSent}
+        facts={contract.status === "draft" ? CONTRACT_ACTIONS.sendAgreement : undefined}
       />
+      {clickCheckDialog}
 
       {/* Renewal Dialog */}
       <ContractRenewalDialog
