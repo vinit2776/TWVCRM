@@ -720,7 +720,7 @@ export default function CosecAccessPage() {
                       {canIssuePin && (
                         <Button size="sm" variant="outline" className="text-xs h-7 gap-1"
                           onClick={() => handleIssuePin(e)} disabled={isPinLoading}
-                          title="Generate & SMS a fallback access PIN to the member">
+                          title="Generate a fallback access PIN and email it to the member">
                           {isPinLoading
                             ? <Loader2 size={12} className="animate-spin" />
                             : <KeyRound size={12} />}

@@ -62,7 +62,7 @@ export const BILLING_ACTIONS: Record<BillingActionKey, ClickAction> = {
     button: "Finalize",
     size: "tells",
     does: "Locks the draft so its lines can't change. Nothing is emailed.",
-    whoIsTold: "The customer gets a WhatsApp or SMS that their statement is ready, if a mobile number is on file.",
+    whoIsTold: "The customer gets a WhatsApp that their statement is ready, if a mobile number is on file. No SMS and no email.",
     undo: "An admin or manager can revert it to draft. The message can't be called back.",
     next: "Send the proforma with Review & send.",
     finishes: FINISHES_PAID,
