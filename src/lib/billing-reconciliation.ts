@@ -88,6 +88,7 @@ import { computeGstAndRounding } from "@/lib/gst-math";
 import { computeSettlement, type SettlementPayment } from "@/lib/settlement";
 import { leadName } from "@/lib/invoice-party";
 import { todayIst } from "@/lib/receivables";
+import { getRentGaps } from "@/lib/unbilled-queue";
 
 const BILLABLE_STATUSES = ["active", "renewal_in_progress"] as const;
 // A renewal child sitting in one of these statuses hasn't activated yet —
@@ -104,7 +105,8 @@ export type ReconciliationCellType =
   | "moratorium"
   | "terminated"
   | "renewed_out"
-  | "not_started";
+  | "not_started"
+  | "missed";
 
 export interface ReconciliationCell {
   type: ReconciliationCellType;
@@ -125,6 +127,14 @@ export interface CarriedForward {
   count: number;
 }
 
+/** Rent months before the window that were never invoiced at all. */
+export interface NeverBilled {
+  /** Estimated rent for those months (what the generator would have charged). */
+  amount: number;
+  /** Month labels, e.g. ["Oct 2026"]. */
+  months: string[];
+}
+
 export interface ReconciliationContractRow {
   id: string;
   contractNumber: string;
@@ -141,6 +151,7 @@ export interface ReconciliationContractRow {
   parentContractId: string | null;
   parentContractNumber: string | null;
   carriedForward: CarriedForward;
+  neverBilled: NeverBilled;
   cells: ReconciliationCell[];
   rowTotalAmount: number;
   rowTotalOwed: number;
@@ -163,6 +174,7 @@ export interface ReconciliationGroup {
   locationName: string;
   contracts: ReconciliationContractRow[];
   carriedForwardTotal: MonthlyTotal;
+  neverBilledTotal: number;
   monthlyTotals: MonthlyTotal[];
   totalAmount: number;
   totalOwed: number;
@@ -171,7 +183,7 @@ export interface ReconciliationGroup {
 export interface ReconciliationReport {
   months: MonthColumn[];
   groups: ReconciliationGroup[];
-  overall: { carriedForwardTotal: MonthlyTotal; monthlyTotals: MonthlyTotal[]; totalAmount: number; totalOwed: number };
+  overall: { carriedForwardTotal: MonthlyTotal; neverBilledTotal: number; monthlyTotals: MonthlyTotal[]; totalAmount: number; totalOwed: number };
 }
 
 const emptyCell = (type: ReconciliationCellType): ReconciliationCell => ({
@@ -228,7 +240,13 @@ interface StatementRow {
 
 export async function buildBillingReconciliationReport(
   supabase: SupabaseClient,
-  opts: { months?: number } = {}
+  opts: {
+    months?: number;
+    /** Client for the rent-gap lookup. It reads waivers, add-ons and the whole
+     *  renewal chain, so the routes pass the service client after their own
+     *  role check — same as Billing → Unbilled. Defaults to `supabase`. */
+    gapClient?: SupabaseClient;
+  } = {}
 ): Promise<ReconciliationReport> {
   const monthCount = opts.months ?? 12;
   const today = todayIst();
@@ -262,9 +280,24 @@ export async function buildBillingReconciliationReport(
     .not("contract_id", "is", null)
     .returns<StatementRow[]>();
 
+  // ── 2b. Rent months never invoiced at all ───────────────────────────────
+  // A month with no statement has nothing to be "unpaid", so neither the
+  // window nor Carried Fwd could ever show it — TWV-C-0123's October 2026 sat
+  // invisible here for two months. Same detector as Billing → Unbilled; months
+  // before CRM rent billing began are left out (billed outside the CRM).
+  const gapRows = (await getRentGaps(opts.gapClient ?? supabase)).filter(
+    (g) => !g.beforeCrmBilling && g.gapMonth,
+  );
+  const gapsByContract = new Map<string, Array<{ month: string; amount: number; label: string }>>();
+  for (const g of gapRows) {
+    const list = gapsByContract.get(g.contractId) ?? [];
+    list.push({ month: g.gapMonth as string, amount: g.amount ?? 0, label: g.periodLabel.replace(/ · gap$/, "") });
+    gapsByContract.set(g.contractId, list);
+  }
+
   const unpaidContractIds = [...new Set((unpaidAnywhere ?? []).map((r) => r.contract_id))];
   const baseContractIds = new Set((baseContracts ?? []).map((c) => c.id));
-  const extraContractIds = unpaidContractIds.filter((id) => !baseContractIds.has(id));
+  const extraContractIds = [...new Set([...unpaidContractIds, ...gapsByContract.keys()])].filter((id) => !baseContractIds.has(id));
 
   let extraContracts: ContractRow[] = [];
   if (extraContractIds.length > 0) {
@@ -281,7 +314,7 @@ export async function buildBillingReconciliationReport(
     return {
       months,
       groups: [],
-      overall: { carriedForwardTotal: { amount: 0, owed: 0 }, monthlyTotals: months.map(() => ({ amount: 0, owed: 0 })), totalAmount: 0, totalOwed: 0 },
+      overall: { carriedForwardTotal: { amount: 0, owed: 0 }, neverBilledTotal: 0, monthlyTotals: months.map(() => ({ amount: 0, owed: 0 })), totalAmount: 0, totalOwed: 0 },
     };
   }
 
@@ -407,6 +440,16 @@ export async function buildBillingReconciliationReport(
         return cell;
       }
 
+      // No statement, and the detector says this month's run has passed —
+      // missed, not merely "not yet due".
+      const gap = gapsByContract.get(c.id)?.find((g) => monthKey(g.month) === wKey);
+      if (gap) {
+        const cell = emptyCell("missed");
+        cell.amount = gap.amount;
+        cell.owed = gap.amount;
+        return cell;
+      }
+
       const reason = moratoriumByContractMonth.get(c.id)?.get(wKey);
       if (reason) {
         const cell = emptyCell("moratorium");
@@ -473,6 +516,14 @@ export async function buildBillingReconciliationReport(
       { amount: 0, collected: 0, owed: 0, count: 0 }
     );
 
+    const preWindowGaps = (gapsByContract.get(c.id) ?? [])
+      .filter((g) => g.month < windowFirst)
+      .sort((a, b) => a.month.localeCompare(b.month));
+    const neverBilled: NeverBilled = {
+      amount: preWindowGaps.reduce((s, g) => s + g.amount, 0),
+      months: preWindowGaps.map((g) => g.label),
+    };
+
     const rowTotalAmount = carriedForward.amount + cells.reduce((s, cell) => s + cell.amount, 0);
     const rowTotalOwed = carriedForward.owed + cells.reduce((s, cell) => s + cell.owed, 0);
 
@@ -492,6 +543,7 @@ export async function buildBillingReconciliationReport(
       parentContractId: c.parent_contract_id,
       parentContractNumber: c.parent_contract_id ? parentById.get(c.parent_contract_id)?.contract_number ?? null : null,
       carriedForward,
+      neverBilled,
       cells,
       rowTotalAmount,
       rowTotalOwed,
@@ -524,6 +576,7 @@ export async function buildBillingReconciliationReport(
         locationName,
         contracts: groupRows,
         carriedForwardTotal,
+        neverBilledTotal: groupRows.reduce((s, r) => s + r.neverBilled.amount, 0),
         monthlyTotals,
         totalAmount: groupRows.reduce((s, r) => s + r.rowTotalAmount, 0),
         totalOwed: groupRows.reduce((s, r) => s + r.rowTotalOwed, 0),
@@ -546,6 +599,7 @@ export async function buildBillingReconciliationReport(
     groups,
     overall: {
       carriedForwardTotal: overallCarriedForwardTotal,
+      neverBilledTotal: groups.reduce((s, g) => s + g.neverBilledTotal, 0),
       monthlyTotals: overallMonthlyTotals,
       totalAmount: groups.reduce((s, g) => s + g.totalAmount, 0),
       totalOwed: groups.reduce((s, g) => s + g.totalOwed, 0),

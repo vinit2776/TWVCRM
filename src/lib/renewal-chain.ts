@@ -65,7 +65,7 @@ export async function fetchProrataCoverageByProposal(
 
   const { data } = await supabase
     .from("billing_statements")
-    .select("proposal_id, statement_type, period_start, period_end, prepaid_month, prepaid_year, voided_at")
+    .select("proposal_id, statement_type, status, period_start, period_end, prepaid_month, prepaid_year, voided_at")
     .in("proposal_id", ids)
     .is("contract_id", null)
     .is("voided_at", null)

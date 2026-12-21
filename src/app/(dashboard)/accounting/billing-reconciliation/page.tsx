@@ -34,12 +34,14 @@ const CELL_STYLE: Record<ReconciliationCellType, string> = {
   terminated: "bg-slate-50 border-slate-200 text-slate-400",
   not_started: "bg-slate-50 border-slate-200 text-slate-400",
   renewed_out: "bg-blue-50 border-blue-200 text-blue-700",
+  missed: "bg-red-100 border-red-400 border-dashed text-red-800",
 };
 
 const LEGEND: Array<{ type: ReconciliationCellType; label: string }> = [
   { type: "paid", label: "Collected in full" },
   { type: "partial", label: "Partially collected" },
   { type: "unpaid", label: "Invoiced, uncollected" },
+  { type: "missed", label: "Never invoiced — raise from the contract or Billing → Unbilled" },
   { type: "future", label: "Not yet due" },
   { type: "projected", label: "Beyond tenure — projected w/ escalation" },
   { type: "moratorium", label: "Moratorium / not billed" },
@@ -87,6 +89,7 @@ function Cell({ cell }: { cell: ReconciliationCell }) {
     cell.type === "paid" ? "Collected in full" :
     cell.type === "partial" ? `Collected ${formatCurrency(cell.collected)}` :
     cell.type === "unpaid" ? "Overdue · uncollected" :
+    cell.type === "missed" ? "Never invoiced · est." :
     cell.type === "projected" ? "Proj. · pending renewal" : "Not yet due";
   return (
     <div className={`${base} ${CELL_STYLE[cell.type]}`}>
@@ -131,9 +134,19 @@ function ContractRow({ row }: { row: ReconciliationContractRow }) {
       <td className="sticky left-[338px] z-10 bg-white border-r px-1.5 py-1.5 align-top min-w-[140px] shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]">
         {row.carriedForward.amount > 0 ? (
           <TotalCell amount={row.carriedForward.amount} owed={row.carriedForward.owed} />
-        ) : (
+        ) : row.neverBilled.amount > 0 ? null : (
           <div className="px-2 py-1 text-right text-xs text-muted-foreground">—</div>
         )}
+        {row.neverBilled.amount > 0 ? (
+          <Link
+            href={`/contracts/${row.id}`}
+            title="Rent months with no invoice at all, estimated at the contract's rate. Raise them from the contract's Invoices card."
+            className={`mt-1 block rounded-md border px-2 py-1 text-right ${CELL_STYLE.missed}`}
+          >
+            <div className="text-sm font-semibold tabular-nums">{formatCurrency(row.neverBilled.amount)}</div>
+            <div className="text-[10px]">Never invoiced: {row.neverBilled.months.join(", ")}</div>
+          </Link>
+        ) : null}
       </td>
       {row.cells.map((cell, i) => (
         <td key={i} className="px-1.5 py-1.5 align-top">
@@ -243,7 +256,8 @@ export default function BillingReconciliationPage() {
           <h1 className="text-2xl font-bold tracking-tight">Recurring Contract Billing Reconciliation</h1>
           <p className="text-muted-foreground text-sm max-w-2xl">
             One row per contract, one column per month — what should be billed, what was invoiced, and what&apos;s been collected, grouped by center.
-            Any unpaid balance older than the 12-month window shows in <strong>Carried Fwd</strong> instead of quietly scrolling out of view.
+            Any unpaid balance older than the 12-month window shows in <strong>Carried Fwd</strong> instead of quietly scrolling out of view,
+            and so does any earlier month that was <strong>never invoiced</strong> at all.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -290,7 +304,7 @@ export default function BillingReconciliationPage() {
                     <th className="sticky left-0 z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[128px]">Contract</th>
                     <th className="sticky left-[128px] z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[210px]">Company</th>
                     <th
-                      title="Unpaid/partial balance from before this 12-month window"
+                      title="Unpaid/partial balance, and months never invoiced, from before this 12-month window"
                       className="sticky left-[338px] z-20 bg-slate-50 border-r px-1.5 py-2 text-right text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[140px] shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]"
                     >
                       Carried Fwd
@@ -318,6 +332,9 @@ export default function BillingReconciliationPage() {
                         </td>
                         <td className="sticky left-[338px] z-10 bg-slate-50/70 px-1.5 py-1 shadow-[4px_0_8px_-6px_rgba(0,0,0,0.1)]">
                           <TotalCell amount={group.carriedForwardTotal.amount} owed={group.carriedForwardTotal.owed} />
+                          {group.neverBilledTotal > 0 ? (
+                            <div className="px-2 text-right text-[10px] font-medium text-red-700">{formatCurrency(group.neverBilledTotal)} never invoiced</div>
+                          ) : null}
                         </td>
                         {group.monthlyTotals.map((t, i) => (
                           <td key={i} className="px-1.5 py-1"><TotalCell amount={t.amount} owed={t.owed} /></td>
@@ -334,6 +351,7 @@ export default function BillingReconciliationPage() {
                       <div className="min-w-[140px] px-2 py-1 text-right">
                         <div className="text-sm font-semibold tabular-nums">{formatCurrency(report.overall.carriedForwardTotal.amount)}</div>
                         {report.overall.carriedForwardTotal.owed > 0 ? <div className="text-[10px] font-medium text-red-300">{formatCurrency(report.overall.carriedForwardTotal.owed)} due</div> : null}
+                        {report.overall.neverBilledTotal > 0 ? <div className="text-[10px] font-medium text-red-300">{formatCurrency(report.overall.neverBilledTotal)} never invoiced</div> : null}
                       </div>
                     </td>
                     {report.overall.monthlyTotals.map((t, i) => (

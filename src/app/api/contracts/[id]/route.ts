@@ -833,7 +833,7 @@ export async function PATCH(
       const chain = await renewalChainContractIds(admin, id);
       const { data: existing } = await admin
         .from("billing_statements")
-        .select("contract_id, billed_on_behalf_of_contract_id, statement_type, period_start, period_end, prepaid_month, prepaid_year, voided_at")
+        .select("contract_id, billed_on_behalf_of_contract_id, statement_type, status, period_start, period_end, prepaid_month, prepaid_year, voided_at")
         .in("contract_id", chain);
       const prorata = oldContract.proposal_id
         ? (await fetchProrataCoverageByProposal(admin, [oldContract.proposal_id as string])).get(oldContract.proposal_id as string) ?? []
