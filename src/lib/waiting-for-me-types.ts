@@ -8,7 +8,7 @@ export const LATE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 /** One request the approvals page can send to decide an item without leaving the list. */
 export interface DecisionRequest {
-  method: "PATCH" | "POST";
+  method: "PATCH" | "POST" | "DELETE";
   url: string;
   body?: Record<string, unknown>;
 }
@@ -85,6 +85,17 @@ export interface WaitingItem {
    * sent as `reason` (required). Admin only.
    */
   cancel?: DecisionRequest;
+  /**
+   * When the expiry clock started (ISO): the kind's own "sent for approval"
+   * column, falling back to created_at. Restarts when a request is resubmitted.
+   */
+  clock_at?: string;
+  /** clock_at + 14 days. Null for kinds that never lapse, and while pinned. */
+  expires_at?: string | null;
+  /** Kinds with their own short deadline (comps, voucher replacements, OTP waivers) never lapse after 14 days. */
+  never_expires?: boolean;
+  /** Someone pinned this so it will not lapse. */
+  pinned?: { by_name: string; at: string; note?: string | null } | null;
 }
 
 export type ApprovalPriority = "urgent" | "week" | "routine" | "old";
@@ -145,6 +156,8 @@ export interface WaitingForMe {
    * but not waiting for anyone, so never counted, badged or chased.
    */
   on_hold?: WaitingItem[];
+  /** app_settings.approval_expiry_enabled: while false, the countdown is shown but nothing lapses. */
+  expiry_enabled?: boolean;
 }
 
 export function isLate(item: Pick<WaitingItem, "created_at" | "late_after_ms">, now = Date.now()): boolean {

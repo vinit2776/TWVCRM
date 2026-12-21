@@ -4,6 +4,7 @@ import Link from "next/link";
 import { formatCurrency } from "@/lib/utils";
 import type { ApprovalPriority, WaitingItem } from "@/lib/waiting-for-me-types";
 import { DecisionBar, Facts, KindPill, Lines, NoReasonNote, Warning, dueLabel, headline, reference } from "./approval-parts";
+import { ExpiryPill, PinControl } from "./expiry-parts";
 
 /**
  * Phone layout: one card per request carrying everything needed to decide —
@@ -15,7 +16,10 @@ export function ApprovalCard({ item, priority }: { item: WaitingItem; priority: 
     <div className={`space-y-2.5 rounded-xl border bg-card p-3 ${priority === "urgent" ? "border-l-4 border-l-red-600" : ""}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <KindPill label={item.label} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <KindPill label={item.label} />
+            <ExpiryPill item={item} />
+          </div>
           <Link href={item.link} className="mt-1 block text-[14.5px] font-semibold leading-snug hover:underline">
             {headline(item)}
           </Link>
@@ -33,6 +37,9 @@ export function ApprovalCard({ item, priority }: { item: WaitingItem; priority: 
       <Warning item={item} />
       <NoReasonNote item={item} />
       <DecisionBar item={item} compact />
+      <div className="flex justify-end">
+        <PinControl item={item} compact />
+      </div>
     </div>
   );
 }
