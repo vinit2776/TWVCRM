@@ -79,6 +79,18 @@ export async function POST(
   const additionalCc: string[] = Array.isArray(body.cc) ? (body.cc as string[]).filter(Boolean) : [];
   const toOverride: string[] = Array.isArray(body.to) ? (body.to as string[]).filter(Boolean) : [];
 
+  // preview: the email exactly as this send would build it, with no side
+  // effect at all (no link, PDF, email, hand-off or status change). GST Direct
+  // sends get their own preview in a later change.
+  if (body.preview === true) {
+    if (billingMode === "gst_direct") {
+      return NextResponse.json({ preview: null, previewUnavailable: "A preview isn't available for GST Direct sends yet." });
+    }
+    const result = await dispatchProforma(adminSupabase, id, dbUserId, additionalCc, toOverride, { preview: true });
+    if (!result.success) return NextResponse.json({ error: result.error || "Preview failed" }, { status: 500 });
+    return NextResponse.json({ preview: result.preview ?? null });
+  }
+
   // GST Direct, no invoice issued yet: hand to accounts (v2) instead of the
   // legacy CRM dispatch. A statement that already has a handoff_state is with
   // accounts already — never overwrite a later state like ready_to_send. A

@@ -90,6 +90,18 @@ export async function POST(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const lead = contract?.lead as any;
   const billingMode = (contract?.billing_mode as string | null) || "proforma_first";
+
+  // preview: what the customer will get, built by the same dispatcher, before
+  // the old link is cancelled or anything is sent.
+  if (body.preview === true) {
+    // Same split as the send below: only a GST Direct bill with an invoice number takes the GST email.
+    if (billingMode === "gst_direct" && stmt.gst_invoice_number) {
+      return NextResponse.json({ preview: null, previewUnavailable: "A preview isn't available for GST invoice resends yet." });
+    }
+    const result = await dispatchProforma(admin, id, dbUser.id, additionalCc, toOverride, { preview: true, previewNewLink: true });
+    if (!result.success) return NextResponse.json({ error: result.error || "Preview failed" }, { status: 500 });
+    return NextResponse.json({ preview: result.preview ?? null });
+  }
   // Defensive rupee-rounding — total_amount should already be a whole rupee
   // (computeGstAndRounding always rounds it), but this guards against any
   // stale/unrounded value ever landing on the row.
