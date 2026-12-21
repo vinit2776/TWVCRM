@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileText, Loader2, Mail, Replace, Stamp, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -284,6 +284,7 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
   const [stamping, setStamping] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [pdfKey, setPdfKey] = useState(0);
+  const [sendTick, setSendTick] = useState(0);
   const dirty = text !== a.current_text;
   const open = findPlaceholders(text);
   const careOfBad = careOfInText(text, a.params);
@@ -291,14 +292,15 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
   useEffect(() => { setText(a.current_text); }, [a.current_text]);
   useEffect(() => { fetch(url).then((r) => r.ok ? r.json() : null).then((j) => j && setDetail(j.data)); }, [url, a.status, a.fee.state]);
 
-  async function act(body: Record<string, unknown>, ok: string) {
+  async function act(body: Record<string, unknown>, ok: string): Promise<boolean> {
     setBusy(true);
     try {
       const res = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) return void toast.error(j.error ?? "That did not work. Try again.");
+      if (!res.ok) { toast.error(j.error ?? "That did not work. Try again."); return false; }
       if (j.warning) toast.warning(j.warning); else toast.success(ok);
       setSendingBack(false); setWithdrawing(false); setNote(""); setPdfKey((k) => k + 1); onChanged();
+      return true;
     } finally { setBusy(false); }
   }
   async function uploadSigned(file: File) {
@@ -313,14 +315,52 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
 
   const editable = isEditable(a.status) && canAuthorCaseAddendum(userRole);
   const status = a.status;
+  const canAuthor = canAuthorCaseAddendum(userRole);
+  const feeUnsent = a.fee.invoice?.status === "draft" && a.fee.state !== "paid" && a.fee.state !== "waived";
+  const submitBlock = open.length > 0 ? `Fill in ${open.join(", ")} first.` : careOfBad ? CARE_OF_MESSAGE : null;
+  async function saveAndSubmit() {
+    if (dirty && !(await act({ action: "save", text }, "Saved as a new revision"))) return;
+    await act({ action: "submit" }, "Submitted for approval");
+  }
+  // The button for the step the bar names, so the person whose turn it is does not have to look for it.
+  let barActions: ReactNode = null;
+  if ((status === "draft" || status === "changes_requested") && canAuthor) {
+    barActions = (
+      <div className="space-y-1">
+        <Button size="sm" disabled={busy || !!submitBlock} onClick={saveAndSubmit}>{dirty ? "Save and submit for approval" : "Submit for approval"}</Button>
+        {submitBlock && <p className="text-xs text-amber-800">{submitBlock}</p>}
+        {!submitBlock && <p className="text-muted-foreground text-xs">Nothing goes to the customer yet. An approver reads it first.</p>}
+      </div>
+    );
+  } else if (status === "pending_approval" && canApproveCaseAddendum(userRole)) {
+    barActions = (
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={() => act({ action: "approve" }, "Approved. The fee invoice is raised. Print the PDF for the customer to sign.")}>Approve</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => { setSendingBack(true); document.getElementById(`approve-box-${a.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>Send back</Button>
+      </div>
+    );
+  } else if (status === "approved" && canAuthor && feeUnsent) {
+    barActions = <Button size="sm" onClick={() => setSendTick((t) => t + 1)}>Send payment link</Button>;
+  } else if (status === "approved" && canAuthor && !a.signed_document_id) {
+    barActions = (
+      <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-white px-3 py-1.5 text-sm">
+        <Upload className="h-4 w-4" />Upload customer-signed PDF
+        <input type="file" accept="application/pdf" className="hidden" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadSigned(f); e.target.value = ""; }} />
+      </label>
+    );
+  } else if (status === "signed" && canSealCaseAddendum(userRole)) {
+    barActions = <Button size="sm" onClick={() => setStamping(true)}><Stamp className="mr-1 h-4 w-4" />Stamp &amp; seal</Button>;
+  } else if (status === "sealed" && canSealCaseAddendum(userRole) && a.fee.gateOpen) {
+    barActions = <Button size="sm" disabled={busy} onClick={() => act({ action: "apply" }, "Applied. Future invoices use the new details.")}>Apply the change</Button>;
+  }
   const live = !["applied", "withdrawn"].includes(status);
 
   return (
     <div className="space-y-3 border-t p-3">
-      {live && <NextStepBar next={a.next} />}
+      {live && <NextStepBar next={a.next} actions={barActions} />}
       {a.decision_note && status === "changes_requested" && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">Sent back: {a.decision_note}</div>}
 
-      <FeeStrip caseId={caseId} addendumNumber={a.addendum_number} status={status} fee={a.fee} userRole={userRole} act={act} busy={busy} onChanged={onChanged} />
+      <FeeStrip sendTick={sendTick} caseId={caseId} addendumNumber={a.addendum_number} status={status} fee={a.fee} userRole={userRole} act={act} busy={busy} onChanged={onChanged} />
 
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="space-y-2">
@@ -352,7 +392,7 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
       </div>
 
       {status === "pending_approval" && (canApproveCaseAddendum(userRole) ? (
-        <div className="space-y-2 rounded-md border bg-slate-50 p-3">
+        <div id={`approve-box-${a.id}`} className="space-y-2 rounded-md border bg-slate-50 p-3">
           <p className="text-sm">Read the wording, then approve it or send it back. Approving locks the text and raises the fee invoice.</p>
           <p className="text-muted-foreground text-xs">A sales rep or an admin can approve their own draft. A manager needs someone else to approve it.</p>
           {sendingBack && <Input placeholder="What should change?" value={note} onChange={(e) => setNote(e.target.value)} />}
@@ -415,9 +455,9 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
 }
 
 /** The name change fee: where it stands, and the actions that move it on. Payment itself follows the usual invoice path. */
-function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, onChanged }: {
-  caseId: string; addendumNumber: number; status: AddendumStatus; fee: FeeView; userRole: string | null;
-  act: (body: Record<string, unknown>, ok: string) => Promise<void>; busy: boolean; onChanged: () => void;
+function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act, busy, onChanged }: {
+  sendTick: number; caseId: string; addendumNumber: number; status: AddendumStatus; fee: FeeView; userRole: string | null;
+  act: (body: Record<string, unknown>, ok: string) => Promise<boolean>; busy: boolean; onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState(String(fee.amount));
@@ -434,6 +474,7 @@ function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, on
   const amountNum = Number(amount);
 
   useEffect(() => { setAmount(String(fee.amount)); }, [fee.amount]);
+  useEffect(() => { if (sendTick > 0) setSendOpen(true); }, [sendTick]);
   useEffect(() => {
     if (!sendOpen || billsTo) return;
     fetch(`/api/cases/${caseId}/adhoc-invoices`).then((r) => r.ok ? r.json() : null).then((j) => j && setBillsTo({ email: j.data.billsTo?.email ?? null, phone: j.data.billsTo?.phone ?? null }));
@@ -462,6 +503,7 @@ function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, on
         </div>
         {!closed && (
           <div className="flex flex-wrap gap-2">
+            {unsent && !editing && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Change amount</Button>}
             {open && canAuthor && <Button size="sm" variant={unsent ? "default" : "outline"} onClick={() => setSendOpen(true)}><Mail className="mr-1 h-4 w-4" />{invoice?.status === "draft" ? "Send payment link" : "Resend link"}</Button>}
             {open && fee.statementId && <Button size="sm" variant="outline" onClick={() => setReportOpen(true)}>Report paid</Button>}
             {["approved", "signed", "sealed"].includes(status) && canAuthor && (fee.state === "not_raised" || fee.state === "cancelled") && fee.amount > 0 && (
@@ -489,8 +531,12 @@ function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, on
       {editing && (
         <div className="flex flex-wrap items-center gap-2">
           <Input type="number" min={0} step="1" className="h-8 w-32" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          <span className="text-muted-foreground text-xs">before GST</span>
-          <Button size="sm" disabled={busy || !Number.isFinite(amountNum) || amountNum < 0} onClick={async () => { await act({ action: "set_fee", amount: amountNum }, "Fee changed"); setEditing(false); }}>Save fee</Button>
+          <span className="text-muted-foreground text-xs">
+            before GST
+            {Number.isFinite(amountNum) && amountNum >= 0 && ` + ${CASE_ADDENDUM_FEE_GST_PERCENT}% GST ${formatCurrency(feeWithGst(amountNum) - Math.round(amountNum * 100) / 100)} = `}
+            {Number.isFinite(amountNum) && amountNum >= 0 && <strong className="text-foreground">{formatCurrency(feeWithGst(amountNum))}</strong>}
+          </span>
+          <Button size="sm" disabled={busy || !Number.isFinite(amountNum) || amountNum < 0 || (!!invoice && amountNum === 0)} onClick={async () => { await act({ action: "set_fee", amount: amountNum }, "Fee changed. The invoice and its GST are updated."); setEditing(false); }}>Save fee</Button>
           <Button size="sm" variant="outline" onClick={() => { setEditing(false); setAmount(String(fee.amount)); }}>Cancel</Button>
         </div>
       )}
@@ -528,7 +574,7 @@ function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, on
               { label: "Reference", value: invoice.invoice_number ?? "" },
             ],
             attachment: `Proforma invoice ${invoice.invoice_number ?? ""} (PDF)`,
-            note: "The email carries a Pay online button (Razorpay) and our bank transfer details. The first address is the To, any others are copied.",
+            note: "The email carries a Pay online button (Razorpay) and our bank transfer details. Wrong amount? Close this and use Change amount; the GST updates with it.",
           }}
         />
       )}

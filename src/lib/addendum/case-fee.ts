@@ -84,6 +84,33 @@ export async function raiseFeeInvoice(admin: SupabaseClient, a: AddendumFeeRow, 
   return { ok: true, invoiceId: invoice.id as string, invoiceNumber: (invoice.invoice_number as string | null) ?? null, existing: false };
 }
 
+export type ReviseFeeResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Changes the amount on a fee invoice that has not gone out yet: the line, subtotal, GST and total are recalculated together so the
+ * invoice never shows an old GST. Once it is sent (a payment link exists or a statement was made) the amount is fixed, so the customer
+ * is never asked to pay a figure that no longer matches.
+ */
+export async function reviseFeeInvoice(admin: SupabaseClient, invoiceId: string, feeAmount: number, actorId: string): Promise<ReviseFeeResult> {
+  const { data: invoice } = await admin
+    .from("proforma_invoices").select("id, invoice_number, status, items, subtotal, total_amount, razorpay_link_id").eq("id", invoiceId).maybeSingle();
+  if (!invoice) return { ok: false, error: "The fee invoice was not found." };
+  if (invoice.status !== "draft" || invoice.razorpay_link_id) return { ok: false, error: "The invoice has already been sent. Waive the fee or withdraw the addendum to start again." };
+  const { data: statement } = await admin.from("billing_statements").select("id").eq("invoice_id", invoiceId).maybeSingle();
+  if (statement) return { ok: false, error: "The invoice has already been sent. Waive the fee or withdraw the addendum to start again." };
+
+  const subtotal = Math.round(feeAmount * 100) / 100;
+  const taxAmount = Math.round(subtotal * CASE_ADDENDUM_FEE_GST_PERCENT) / 100;
+  const total = adhocInvoiceTotal(subtotal, taxAmount);
+  const items = Array.isArray(invoice.items) && invoice.items.length
+    ? [{ ...(invoice.items[0] as Record<string, unknown>), unit_price: subtotal, total: subtotal }, ...invoice.items.slice(1)]
+    : [];
+  const { error } = await admin.from("proforma_invoices").update({ items, subtotal, tax_amount: taxAmount, total_amount: total }).eq("id", invoiceId);
+  if (error) return { ok: false, error: `Could not change the invoice: ${error.message}` };
+  logAudit(admin, { entityType: "invoice", entityId: invoiceId, action: "update", performedBy: actorId, changes: { subtotal: { old: invoice.subtotal, new: subtotal }, total_amount: { old: invoice.total_amount, new: total } } });
+  return { ok: true };
+}
+
 export type CancelFeeResult = { ok: true; cancelled: boolean } | { ok: false; error: string };
 
 /**

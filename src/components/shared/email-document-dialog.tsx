@@ -324,7 +324,7 @@ export function EmailDocumentDialog({
 
               <div className="flex gap-2">
                 <Input
-                  placeholder="Add a CC (optional)..."
+                  placeholder={recipients.length === 0 ? "Customer's email address (To)..." : "Add a CC (optional)..."}
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                   onKeyDown={handleKeyDown}
@@ -334,6 +334,9 @@ export function EmailDocumentDialog({
                   <Plus className="h-4 w-4" />
                 </Button>
               </div>
+              {recipients.length === 0 && (
+                <p className="text-xs text-amber-700">No email is on file for the customer. Type the address the invoice should go to.</p>
+              )}
               <p className="text-xs text-muted-foreground">
                 First recipient is <strong>To</strong>. Additional recipients are added as <strong>CC</strong>.
               </p>
