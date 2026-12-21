@@ -1,6 +1,5 @@
-import type { ServicePoBillingCycle } from "@/lib/constants";
 import { countsTowardVisits } from "@/lib/amc-lifecycle";
-import { cycleSchedule } from "@/lib/procurement/amc-running";
+import { poSchedule } from "@/lib/procurement/amc-schedule";
 import type { ServiceReportPo } from "@/lib/procurement/service-report-period";
 
 /**
@@ -18,10 +17,7 @@ export interface CycleOfDatePo extends ServiceReportPo {
 
 /** The cycle a visit date falls in, or null when it is outside the contract term. */
 export function cycleOfDate(po: CycleOfDatePo, date: string): { n: number; from: string; to: string } | null {
-  const start = po.amc_start_date ?? po.service_start_date ?? null;
-  const end = po.amc_end_date ?? null;
-  if (!start || !end || !po.billing_cycle) return null;
-  return cycleSchedule(start, end, po.billing_cycle as ServicePoBillingCycle).find((c) => date >= c.from && date <= c.to) ?? null;
+  return poSchedule(po).find((c) => date >= c.from && date <= c.to) ?? null;
 }
 
 export interface VisitReportEvent {

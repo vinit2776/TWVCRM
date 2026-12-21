@@ -1,3 +1,4 @@
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 import { invoiceCheckRecordSchema } from "@/lib/procurement/invoice-check";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { DEAD_BILL_STATUSES_FILTER, isDeadBillStatus } from "@/lib/constants";
@@ -295,7 +296,7 @@ export async function POST(request: NextRequest) {
   if (parsed.data.po_id) {
     const { data: po } = await supabase
       .from("purchase_orders")
-      .select("id, company_id, po_type, total_ordered_amount, status, unit_cost_per_cycle, cycle_count, advance_status, advance_amount, tolerance_percent")
+      .select("id, company_id, po_type, total_ordered_amount, status, unit_cost_per_cycle, previous_unit_cost_per_cycle, cycle_count, advance_status, advance_amount, tolerance_percent")
       .eq("id", parsed.data.po_id)
       .single();
 
@@ -416,7 +417,7 @@ export async function POST(request: NextRequest) {
 
     // Amount must not exceed ceiling (per cycle for service POs, full PO value for goods)
     const ceiling = po.po_type === "service" && po.unit_cost_per_cycle
-      ? Number(po.unit_cost_per_cycle)
+      ? maxCycleCost(po)
       : poTotalAmount;
     if (tolerancePercent === 0 && ceiling !== null && ceiling > 0 && parsed.data.total_amount > ceiling) {
       return NextResponse.json({

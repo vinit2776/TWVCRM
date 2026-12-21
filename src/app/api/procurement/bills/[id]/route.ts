@@ -210,7 +210,7 @@ export async function GET(
     .from("vendor_bills")
     .select(
       `*, procurement_vendors(id, name, contact_name, contact_phone),
-       purchase_orders(id, po_number, status, po_type, tolerance_percent, total_ordered_amount, unit_cost_per_cycle, advance_status, advance_amount, advance_payment_mode, advance_payment_reference, advance_payment_date),
+       purchase_orders(id, po_number, status, po_type, tolerance_percent, total_ordered_amount, unit_cost_per_cycle, previous_unit_cost_per_cycle, advance_status, advance_amount, advance_payment_mode, advance_payment_reference, advance_payment_date),
        approver:users!vendor_bills_approved_by_fkey(id, full_name),
        vendor_bill_payments(id, amount, payment_mode, payment_reference, payment_date, notes, created_at, reversed_at, reversal_reason, recorder:users!vendor_bill_payments_recorded_by_fkey(id, full_name)),
        vendor_bill_batch_changes(id, changed_at, old_batch_type, new_batch_type, old_batch_date, new_batch_date, reason, changer:users!vendor_bill_batch_changes_changed_by_fkey(id, full_name)),
@@ -1116,7 +1116,7 @@ export async function PATCH(
     case "link_service_report": {
       const [{ data: linkPo }, { data: linkReport }, { count: billsOnReport }] = await Promise.all([
         bill.po_id
-          ? supabase.from("purchase_orders").select("po_type, status, unit_cost_per_cycle, amc_terminated_at").eq("id", bill.po_id).single()
+          ? supabase.from("purchase_orders").select("po_type, status, unit_cost_per_cycle, previous_unit_cost_per_cycle, amc_terminated_at").eq("id", bill.po_id).single()
           : Promise.resolve({ data: null }),
         supabase.from("po_service_reports").select("id, po_id").eq("id", parsed.data.service_report_id).maybeSingle(),
         supabase.from("vendor_bills").select("id", { count: "exact", head: true }).eq("service_report_id", parsed.data.service_report_id).not("approval_status", "in", DEAD_BILL_STATUSES_FILTER),

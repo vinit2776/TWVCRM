@@ -162,6 +162,14 @@ export const HELP_CONTENT: HelpContentData = {
         "This section highlights the latest features and improvements added to The WorkVilla CRM. Check here when you hear about a new feature — each update is explained in plain language with simple steps to get started.",
       workflows: [
         {
+          title: "🛠️ AMC: change the payment cycle of a running contract (December 2026)",
+          steps: [
+            { step: 1, title: "What changed", description: "An AMC that already has reports or invoices can now change its payment cycle part-way, for example from quarterly to half-yearly. Cycles that already have a report, a visit report, an invoice or an opening entry stay exactly as they are. The rest of the contract is split again from a start point you choose, and the contract total never changes." },
+            { step: 2, title: "How to use it", description: "Open the AMC's purchase order and click 'Correct payment cycle and visits' on the Service Contract card. Pick the new payment cycle, check the start point and the preview table, give a reason and apply. Admin, manager and office admin can do this." },
+            { step: 3, title: "Limits", description: "Only whole cycles are offered, so a cycle that does not divide the remaining months is greyed out. A contract can be changed once; if the new cycles already have a report it cannot be changed again. Invoices for the cycles that stay keep their old amount." },
+          ],
+        },
+        {
           title: "🛠️ AMC: correct the payment cycle and visits (December 2026)",
           steps: [
             { step: 1, title: "What it is", description: "If an AMC was set up with the wrong payment cycle (for example yearly instead of half-yearly) or the wrong number of visits, an admin, manager or office admin can now correct it." },

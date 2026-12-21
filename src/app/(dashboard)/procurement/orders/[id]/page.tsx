@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CorrectCyclesDialog } from "@/components/procurement/correct-cycles-dialog";
+import { isSplit, poSchedule } from "@/lib/procurement/amc-schedule";
 import { canCorrectCycles } from "@/lib/procurement/amc-correct-cycles";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -901,6 +902,7 @@ export default function PurchaseOrderDetailPage() {
           cycleCount={po.cycle_count ?? null}
           openingCycles={po.opening_cycles ?? 0}
           unitCostPerCycle={po.unit_cost_per_cycle ?? null}
+          schedule={poSchedule(po)}
           reports={(po.po_service_reports as PoServiceReport[] | undefined) ?? []}
           bills={(po.vendor_bills ?? []) as CycleBill[]}
           onRecordReport={() => {
@@ -1368,7 +1370,7 @@ export default function PurchaseOrderDetailPage() {
                   <AmcCycleVisitSummary
                     cycles={(po.cycle_count ?? 0) + (po.opening_cycles ?? 0)}
                     visits={po.amc_visits_covered ?? null}
-                    unit={CYCLE_UNIT_LABEL[po.billing_cycle]}
+                    unit={isSplit(po) ? "cycle" : CYCLE_UNIT_LABEL[po.billing_cycle]}
                   />
                 </div>
               )}
@@ -2128,7 +2130,7 @@ export default function PurchaseOrderDetailPage() {
           open={correctCyclesOpen}
           onOpenChange={setCorrectCyclesOpen}
           po={{ ...po, billing_cycle: po.billing_cycle, total_ordered_amount: Number(po.total_ordered_amount) }}
-          reportCount={(po.po_service_reports ?? []).length}
+          reportCycles={(po.po_service_reports ?? []).map((r: { cycle_number: number }) => Number(r.cycle_number))}
           billCount={(po.vendor_bills ?? []).filter((b) => b.approval_status !== "withdrawn").length}
           onSaved={fetchPo}
         />

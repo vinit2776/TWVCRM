@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
   // Validate PO exists and is a service PO
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle, amc_terminated_at, amc_visits_covered, cycle_count, opening_cycles")
+    .select("id, po_type, status, amc_start_date, amc_end_date, service_start_date, billing_cycle, unit_cost_per_cycle, cycle_split_after, previous_billing_cycle, previous_unit_cost_per_cycle, amc_terminated_at, amc_visits_covered, cycle_count, opening_cycles")
     .eq("id", parsed.data.po_id)
     .single();
 

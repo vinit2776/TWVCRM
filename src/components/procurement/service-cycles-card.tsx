@@ -13,6 +13,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { CYCLE_UNIT_LABEL, partitionBillsByCycle, serviceNextStep } from "@/lib/procurement/amc-billing";
 import type { ServicePoBillingCycle } from "@/lib/constants";
 import type { PoServiceReport } from "@/types";
+import type { ScheduleCycle } from "@/lib/procurement/amc-schedule";
 import { ButtonTip } from "@/components/procurement/button-tip";
 import { reportEditState } from "@/lib/procurement/service-report-edit";
 import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
@@ -38,6 +39,8 @@ interface Props {
   /** Cycles billed and settled before the contract was entered here. */
   openingCycles?: number;
   unitCostPerCycle: number | null;
+  /** The contract's cycles in order. When a running contract changed its payment cycle, each cycle keeps its own unit and amount. */
+  schedule?: ScheduleCycle[];
   reports: PoServiceReport[];
   bills: CycleBill[];
   onRecordReport: () => void;
@@ -102,7 +105,7 @@ function lifecycleStep(next: ReturnType<typeof serviceNextStep>, bills: CycleBil
  * as several invoices on the same contract.
  */
 export function ServiceCyclesCard({
-  accentBar, status, terminated, billingCycle, cycleCount, openingCycles = 0, unitCostPerCycle,
+  accentBar, status, terminated, billingCycle, cycleCount, openingCycles = 0, unitCostPerCycle, schedule = [],
   reports, bills: allBills, onRecordReport, onUploadInvoice, onEditInvoice, canTie, onFixReport, onChanged,
 }: Props) {
   // A withdrawn invoice is out of play, so its cycle reads as un-invoiced again.
@@ -110,8 +113,15 @@ export function ServiceCyclesCard({
   const [tieBill, setTieBill] = useState<CycleBill | null>(null);
   const [tieReportId, setTieReportId] = useState("");
   const [tying, setTying] = useState(false);
-  const unit = billingCycle ? CYCLE_UNIT_LABEL[billingCycle] : "cycle";
+  // A contract that changed its payment cycle part-way has two kinds of cycle, so the heading says "cycle".
+  const mixed = new Set(schedule.map((c) => c.cycle)).size > 1;
+  const unit = mixed ? "cycle" : billingCycle ? CYCLE_UNIT_LABEL[billingCycle] : "cycle";
   const Unit = unit.charAt(0).toUpperCase() + unit.slice(1);
+  const unitOf = (n: number) => {
+    const c = schedule.find((x) => x.n === n);
+    const u = c ? CYCLE_UNIT_LABEL[c.cycle] : unit;
+    return u.charAt(0).toUpperCase() + u.slice(1);
+  };
   // `cycleCount` is only what is left to bill here; labels speak of the whole contract.
   const total = (cycleCount ?? 0) + openingCycles;
   const sorted = [...reports].sort((a, b) => a.cycle_number - b.cycle_number);
@@ -142,7 +152,7 @@ export function ServiceCyclesCard({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { toast.error(typeof json.error === "string" ? json.error : "Couldn't tie the invoice"); return; }
-      toast.success(`${tieBill.bill_number} tied to ${unit} ${sorted.find((r) => r.id === tieReportId)?.cycle_number ?? ""}`);
+      toast.success(`${tieBill.bill_number} tied to ${unitOf(sorted.find((r) => r.id === tieReportId)?.cycle_number ?? 0).toLowerCase()} ${sorted.find((r) => r.id === tieReportId)?.cycle_number ?? ""}`);
       setTieBill(null);
       setTieReportId("");
       onChanged?.();
@@ -183,8 +193,8 @@ export function ServiceCyclesCard({
         return { title: "This contract was terminated", body: "No further reports or invoices can be added.", action: null };
       case "log_report":
         return {
-          title: `Next step: upload the visit report for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
-          body: `One upload records the visit and its report. One visit report is enough to open this ${unit}'s invoice. Reports for its other visits can follow.`,
+          title: `Next step: upload the visit report for ${unitOf(next.cycle).toLowerCase()} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
+          body: `One upload records the visit and its report. One visit report is enough to open this ${unitOf(next.cycle).toLowerCase()}'s invoice. Reports for its other visits can follow.`,
           action: (
             <ButtonTip action="report">
               <Button size="sm" className="bg-teal-600 hover:bg-teal-700" onClick={onRecordReport}>
@@ -195,8 +205,8 @@ export function ServiceCyclesCard({
         };
       case "upload_invoice":
         return {
-          title: `Next step: upload the invoice for ${unit} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
-          body: `A visit report is in, so you do not need to wait for the other visits. Upload the vendor invoice${unitCostPerCycle ? ` — up to ${formatCurrency(unitCostPerCycle)} for this ${unit}` : ""}.`,
+          title: `Next step: upload the invoice for ${unitOf(next.cycle).toLowerCase()} ${next.cycle}${total > 1 ? ` of ${total}` : ""}`,
+          body: `A visit report is in, so you do not need to wait for the other visits. Upload the vendor invoice${(schedule.find((c) => c.n === next.cycle)?.amount ?? unitCostPerCycle) ? ` — up to ${formatCurrency((schedule.find((c) => c.n === next.cycle)?.amount ?? unitCostPerCycle) as number)} for this ${unitOf(next.cycle).toLowerCase()}` : ""}.`,
           action: (
             <Button size="sm" onClick={onUploadInvoice}>
               <Receipt className="h-4 w-4 mr-1" /> Upload invoice
@@ -252,9 +262,9 @@ export function ServiceCyclesCard({
             {chips.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {chips.map((ch) => (
-                  <span key={ch.n} title={`${Unit} ${ch.n}: ${ch.text}`}
+                  <span key={ch.n} title={`${unitOf(ch.n)} ${ch.n}: ${ch.text}`}
                     className={`text-xs px-2.5 py-1 rounded-md border ${CHIP_CLASS[ch.state]}`}>
-                    {chips.length <= 4 ? `${Unit} ${ch.n} · ${ch.text}` : `${Unit.charAt(0)}${ch.n}`}
+                    {chips.length <= 4 ? `${unitOf(ch.n)} ${ch.n} · ${ch.text}` : `${unitOf(ch.n).charAt(0)}${ch.n}`}
                   </span>
                 ))}
               </div>
@@ -299,7 +309,7 @@ export function ServiceCyclesCard({
                 return (
                   <tr key={sr.id} className="border-b align-top">
                     <td className="px-3 py-2.5">
-                      <p className="font-medium">{Unit} {sr.cycle_number}</p>
+                      <p className="font-medium">{unitOf(sr.cycle_number)} {sr.cycle_number}</p>
                       <p className="text-xs text-muted-foreground">{formatDate(sr.period_from)} – {formatDate(sr.period_to)}</p>
                     </td>
                     <td className="px-3 py-2.5">
@@ -366,7 +376,7 @@ export function ServiceCyclesCard({
               {showUpcoming && !terminated && (
                 <tr className="text-muted-foreground">
                   <td className="px-3 py-2.5">
-                    <p className="font-medium">{Unit} {upcomingCycle}</p>
+                    <p className="font-medium">{unitOf(upcomingCycle)} {upcomingCycle}</p>
                   </td>
                   <td className="px-3 py-2.5 text-xs">{next.kind === "log_report" ? "Due" : "Not yet due"}</td>
                   <td className="px-3 py-2.5 text-xs">
@@ -434,7 +444,7 @@ export function ServiceCyclesCard({
                 <SelectContent>
                   {tieTargets.map((r) => (
                     <SelectItem key={r.id} value={r.id}>
-                      {Unit} {r.cycle_number} ({formatDate(r.period_from)} – {formatDate(r.period_to)})
+                      {unitOf(r.cycle_number)} {r.cycle_number} ({formatDate(r.period_from)} – {formatDate(r.period_to)})
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -58,7 +58,7 @@ export async function GET(
       .select(`
         id, po_number, status, po_type, created_at, total_ordered_amount,
         expected_delivery_date, actual_delivery_date, notes,
-        billing_cycle, cycle_count, unit_cost_per_cycle, opening_cycles,
+        billing_cycle, cycle_count, unit_cost_per_cycle, previous_unit_cost_per_cycle, cycle_split_after, previous_billing_cycle, opening_cycles,
         amc_coverage_type, amc_start_date, amc_end_date, amc_visits_covered, amc_visits_used,
         amc_status, amc_terminated_at, amc_termination_reason,
         amc_contact_name, amc_helpline_number, amc_contact_email,

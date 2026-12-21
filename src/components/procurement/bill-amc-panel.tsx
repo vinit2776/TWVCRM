@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { BILLING_CYCLE_LABELS, type ServicePoBillingCycle } from "@/lib/constants";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
-import { cycleSchedule } from "@/lib/procurement/amc-running";
+import { fullContractValue, isSplit, poSchedule } from "@/lib/procurement/amc-schedule";
 
 export interface BillAmcPo {
   id: string;
@@ -14,6 +14,9 @@ export interface BillAmcPo {
   billing_cycle: ServicePoBillingCycle | null;
   cycle_count: number | null;
   unit_cost_per_cycle: number | null;
+  cycle_split_after?: number | null;
+  previous_billing_cycle?: string | null;
+  previous_unit_cost_per_cycle?: number | null;
   opening_cycles?: number | null;
   amc_coverage_type?: string | null;
   amc_start_date?: string | null;
@@ -62,17 +65,17 @@ const Fact = ({ k, children }: { k: string; children: React.ReactNode }) => (
  */
 export function BillAmcPanel({ po, thisBill, bills, reports, visitsLogged }: Props) {
   const cycle = po.billing_cycle;
-  const unit = cycle ? CYCLE_UNIT_LABEL[cycle] : "cycle";
+  const unit = cycle && !isSplit(po) ? CYCLE_UNIT_LABEL[cycle] : "cycle";
   const opening = po.opening_cycles ?? 0;
   const total = (po.cycle_count ?? 0) + opening;
-  const perCycle = po.unit_cost_per_cycle ?? null;
-  const schedule = po.amc_start_date && po.amc_end_date && cycle ? cycleSchedule(po.amc_start_date, po.amc_end_date, cycle) : [];
+  const schedule = poSchedule(po);
   const assets = (po.purchase_order_items ?? []).map((i) => i.linked_asset).filter((a): a is NonNullable<typeof a> => !!a);
   const reportOfThisBill = thisBill.service_report_id ? reports.find((r) => r.id === thisBill.service_report_id) : null;
   const billCycle = reportOfThisBill?.cycle_number ?? null;
   const serviced = opening + reports.length;
   const invoiced = opening + bills.filter((b) => b.service_report_id).length;
   const paid = opening + bills.filter((b) => b.service_report_id && b.payment_status === "paid").length;
+  const perCycle = (billCycle ? schedule.find((c) => c.n === billCycle)?.amount : null) ?? po.unit_cost_per_cycle ?? null;
   const amountOff = perCycle != null && Math.abs(Number(thisBill.total_amount) - perCycle) > 1;
   const reportFor = (n: number) => reports.find((r) => r.cycle_number === n);
   const billFor = (reportId: string | undefined) => (reportId ? bills.find((b) => b.service_report_id === reportId) : undefined);
@@ -105,10 +108,10 @@ export function BillAmcPanel({ po, thisBill, bills, reports, visitsLogged }: Pro
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <Fact k="Period">{po.amc_start_date && po.amc_end_date ? `${formatDate(po.amc_start_date)} – ${formatDate(po.amc_end_date)}` : "—"}</Fact>
           <Fact k="Covers">{po.amc_coverage_type === "labour_only" ? "Labour only" : po.amc_coverage_type === "comprehensive" ? "Labour + parts" : "—"}</Fact>
-          <Fact k="Billing">{cycle ? BILLING_CYCLE_LABELS[cycle] : "—"}{perCycle != null && ` · ${formatCurrency(perCycle)} each`}</Fact>
+          <Fact k="Billing">{cycle ? (isSplit(po) ? `${BILLING_CYCLE_LABELS[cycle]} from cycle ${(po.cycle_split_after ?? 0) + 1}` : BILLING_CYCLE_LABELS[cycle]) : "—"}{perCycle != null && ` · ${formatCurrency(perCycle)} each`}</Fact>
           <Fact k="Cycles">{serviced} serviced · {invoiced} invoiced · {paid} paid · of {total}</Fact>
           <Fact k="Visits">{visitsLogged}{po.amc_visits_covered != null ? ` of ${po.amc_visits_covered}` : ""} logged</Fact>
-          <Fact k="Contract value">{perCycle != null && total > 0 ? `${formatCurrency(perCycle * total)} before GST` : "—"}</Fact>
+          <Fact k="Contract value">{fullContractValue(po) != null ? `${formatCurrency(fullContractValue(po) as number)} before GST` : "—"}</Fact>
         </div>
 
         {assets.length > 0 && (

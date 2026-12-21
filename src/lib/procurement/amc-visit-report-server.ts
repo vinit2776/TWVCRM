@@ -37,7 +37,7 @@ export async function recordVisitReport(
 ): Promise<{ data: VisitReportData } | { response: NextResponse }> {
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_visits_covered, amc_visits_used, amc_start_date, amc_end_date, service_start_date, billing_cycle, cycle_count, opening_cycles, amc_terminated_at")
+    .select("id, po_type, status, amc_visits_covered, amc_visits_used, amc_start_date, amc_end_date, service_start_date, billing_cycle, unit_cost_per_cycle, cycle_split_after, previous_billing_cycle, previous_unit_cost_per_cycle, cycle_count, opening_cycles, amc_terminated_at")
     .eq("id", poId)
     .single();
   if (!po) return { response: NextResponse.json({ error: "PO not found" }, { status: 404 }) };
