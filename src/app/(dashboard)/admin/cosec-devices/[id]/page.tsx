@@ -22,6 +22,9 @@ import { accessState } from "@/lib/access-state";
 import { EnrollmentHistory } from "@/components/cosec/enrollment-history";
 import { EnrollOnDoorDialog } from "@/components/cosec/enroll-on-door-dialog";
 import { DoorCheckPanel } from "@/components/cosec/door-check-panel";
+import { OpenDoorDialog } from "@/components/cosec/open-door-dialog";
+import { opensAllLocations, isGrantedRole } from "@/lib/door-open";
+import { useCurrentUser } from "@/providers/current-user-provider";
 
 const CosecDeviceChart = dynamic(
   () => import("@/components/admin/cosec-device-chart"),
@@ -141,13 +144,14 @@ export default function CosecDeviceDetailPage() {
   const router = useRouter();
   const supabase = createClient();
 
+  const { user: me } = useCurrentUser();
   const [device, setDevice]               = useState<Device | null>(null);
   const [users, setUsers]                 = useState<AccessUser[]>([]);
   const [logs, setLogs]                   = useState<AccessLog[]>([]);
   const [loading, setLoading]             = useState(true);
   const [pinging, setPinging]             = useState(false);
   const [pingResult, setPingResult]       = useState<{ ok: boolean; deviceName?: string; latencyMs?: number; error?: string } | null>(null);
-  const [openingDoor, setOpeningDoor]     = useState(false);
+  const [openDoorDialog, setOpenDoorDialog] = useState(false);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
 
   // Analytics state
@@ -558,15 +562,6 @@ export default function CosecDeviceDetailPage() {
     toast.success(`Reader capability set to ${readerLabel(flags)}`);
   }
 
-  async function handleOpenDoor() {
-    setOpeningDoor(true);
-    try {
-      const res = await fetch("/api/cosec/open-door", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device_id: id }) });
-      const result = await res.json();
-      if (result.ok) toast.success("Door opened"); else toast.error(result.error || "Failed to open door");
-    } finally { setOpeningDoor(false); }
-  }
-
   async function handleBlock(user: AccessUser) {
     setActionLoading(a => ({ ...a, [user.id]: true }));
     try {
@@ -749,9 +744,11 @@ export default function CosecDeviceDetailPage() {
           <Button size="sm" variant="outline" onClick={handlePing} disabled={pinging}>
             {pinging ? <Loader2 size={14} className="animate-spin mr-1" /> : <Wifi size={14} className="mr-1" />}Ping
           </Button>
-          <Button size="sm" variant="outline" onClick={handleOpenDoor} disabled={openingDoor}>
-            {openingDoor ? <Loader2 size={14} className="animate-spin mr-1" /> : <DoorOpen size={14} className="mr-1" />}Open Door
-          </Button>
+          {(opensAllLocations(me?.role) || isGrantedRole(me?.role)) && (
+            <Button size="sm" variant="outline" onClick={() => setOpenDoorDialog(true)}>
+              <DoorOpen size={14} className="mr-1" />Open Door
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={handlePollNow} disabled={polling || skipping} title="Fetch next 100 events from device now, without waiting for the 5-minute cron">
             {polling ? <Loader2 size={14} className="animate-spin mr-1" /> : <Download size={14} className="mr-1" />}Poll Now
           </Button>
@@ -1420,6 +1417,7 @@ export default function CosecDeviceDetailPage() {
           )}
         </TabsContent>
       </Tabs>
+      <OpenDoorDialog open={openDoorDialog} onOpenChange={setOpenDoorDialog} presetDeviceId={id} />
     </div>
   );
 }
