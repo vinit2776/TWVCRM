@@ -49,6 +49,15 @@ const LEGEND: Array<{ type: ReconciliationCellType; label: string }> = [
   { type: "renewed_out", label: "Renewed — continues on new contract" },
 ];
 
+// The three left columns are sticky at fixed offsets (0, 128px, 338px), so
+// their widths must be fixed too. The table is w-max: a long company name
+// used to stretch the Company column past 210px, pushing Carried Fwd under
+// the sticky 12-Mo Total and cutting its amounts off ("₹2,15,"). Inner
+// widths are the column width minus the cell's horizontal padding.
+const COL_CONTRACT = "w-[104px]"; // 128px column, px-3
+const COL_COMPANY = "w-[186px] whitespace-normal break-words"; // 210px column, px-3
+const COL_CARRIED = "w-[168px]"; // 180px column, px-1.5
+
 function monthLabel(month: number, year: number): string {
   return new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
 }
@@ -116,22 +125,27 @@ function TotalCell({ amount, owed }: { amount: number; owed: number }) {
 function ContractRow({ row }: { row: ReconciliationContractRow }) {
   return (
     <tr className="border-b hover:bg-slate-50">
-      <td className="sticky left-0 z-10 bg-white border-r px-3 py-2 align-top min-w-[128px]">
-        <div className="font-mono text-xs font-semibold text-primary">{row.contractNumber}</div>
-        <div className="text-[10px] text-muted-foreground mt-0.5">{row.status}</div>
+      <td className="sticky left-0 z-10 bg-white border-r px-3 py-2 align-top">
+        <div className={COL_CONTRACT}>
+          <div className="font-mono text-xs font-semibold text-primary">{row.contractNumber}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">{row.status}</div>
+        </div>
       </td>
-      <td className="sticky left-[128px] z-10 bg-white border-r px-3 py-2 align-top min-w-[210px]">
-        <Link href={`/contracts/${row.id}`} className="flex items-center gap-1 font-semibold text-sm hover:text-primary hover:underline">
+      <td className="sticky left-[128px] z-10 bg-white border-r px-3 py-2 align-top">
+        <div className={COL_COMPANY}>
+        <Link href={`/contracts/${row.id}`} className="font-semibold text-sm hover:text-primary hover:underline">
           {row.companyName}
-          <ExternalLink className="h-2.5 w-2.5 opacity-50" />
+          <ExternalLink className="ml-1 inline h-2.5 w-2.5 opacity-50" />
         </Link>
         {row.isRenewal && row.parentContractNumber ? (
           <Link href={`/contracts/${row.parentContractId}`} className="mt-1 inline-block rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
             &uarr; renewal of {row.parentContractNumber}
           </Link>
         ) : null}
+        </div>
       </td>
-      <td className="sticky left-[338px] z-10 bg-white border-r px-1.5 py-1.5 align-top min-w-[140px] shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]">
+      <td className="sticky left-[338px] z-10 bg-white border-r px-1.5 py-1.5 align-top shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]">
+        <div className={COL_CARRIED}>
         {row.carriedForward.amount > 0 ? (
           <TotalCell amount={row.carriedForward.amount} owed={row.carriedForward.owed} />
         ) : row.neverBilled.amount > 0 ? null : (
@@ -147,6 +161,7 @@ function ContractRow({ row }: { row: ReconciliationContractRow }) {
             <div className="text-[10px]">Never invoiced: {row.neverBilled.months.join(", ")}</div>
           </Link>
         ) : null}
+        </div>
       </td>
       {row.cells.map((cell, i) => (
         <td key={i} className="px-1.5 py-1.5 align-top">
@@ -301,11 +316,11 @@ export default function BillingReconciliationPage() {
               <table className="border-collapse w-max min-w-full text-sm">
                 <thead>
                   <tr className="border-b bg-slate-50">
-                    <th className="sticky left-0 z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[128px]">Contract</th>
-                    <th className="sticky left-[128px] z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[210px]">Company</th>
+                    <th className="sticky left-0 z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground w-[128px] min-w-[128px]">Contract</th>
+                    <th className="sticky left-[128px] z-20 bg-slate-50 border-r px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground w-[210px] min-w-[210px]">Company</th>
                     <th
                       title="Unpaid/partial balance, and months never invoiced, from before this 12-month window"
-                      className="sticky left-[338px] z-20 bg-slate-50 border-r px-1.5 py-2 text-right text-xs font-semibold uppercase tracking-wide text-muted-foreground min-w-[140px] shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]"
+                      className="sticky left-[338px] z-20 bg-slate-50 border-r px-1.5 py-2 text-right text-xs font-semibold uppercase tracking-wide text-muted-foreground w-[180px] min-w-[180px] shadow-[4px_0_8px_-6px_rgba(0,0,0,0.15)]"
                     >
                       Carried Fwd
                     </th>
