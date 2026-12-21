@@ -6,7 +6,8 @@ import { loadWaitingForMe } from "@/lib/waiting-for-me";
  * GET /api/approvals/waiting
  *
  * Everything waiting on the signed-in admin or manager, limited to what they
- * can act on. Anyone else gets an empty list.
+ * can act on. A sales rep gets only the VO addenda they may approve. Anyone
+ * else gets an empty list.
  */
 export async function GET() {
   const supabase = await createClient();

@@ -22,7 +22,7 @@ export function MobileNav() {
   const pathname = usePathname();
   const { toggleSidebar } = useUiStore();
   const { user } = useCurrentUser();
-  const isApprover = user?.role === "admin" || user?.role === "manager";
+  const isApprover = user?.role === "admin" || user?.role === "manager" || user?.role === "sales_rep";
   const waiting = useWaitingForMe(isApprover);
   const approvalsActive = pathname === "/approvals" || pathname.startsWith("/approvals/");
 

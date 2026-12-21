@@ -5,6 +5,7 @@ import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 import type { WaitingDecision, WaitingForMe, WaitingItem } from "@/lib/waiting-for-me-types";
 import { VOUCHER_REPLACEMENT_LATE_AFTER_MS } from "@/lib/voucher-replacement-approval";
 import { senderMayNotApprove } from "@/lib/exit-settlement";
+import { approvalBlockedReason, caseAddendumReference, canApproveCaseAddendum } from "@/lib/addendum/case-addendum";
 
 /**
  * "What is waiting for me": one list, filtered to what the signed-in person can
@@ -20,7 +21,7 @@ import { senderMayNotApprove } from "@/lib/exit-settlement";
  * is what scopes the list to the viewer.
  */
 
-type Role = "admin" | "manager";
+type Role = "admin" | "manager" | "sales_rep";
 type Row = Record<string, unknown>;
 
 const inr = (n: unknown) => `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
@@ -59,7 +60,9 @@ export async function loadWaitingForMe(
   admin: SupabaseClient,
   user: { id: string; role: string },
 ): Promise<WaitingForMe> {
-  if (user.role !== "admin" && user.role !== "manager") return { items: [], failed_kinds: [] };
+  // A sales rep sees only the one kind they may decide (VO name and entity change addenda); everyone else on this list is admin or manager.
+  const salesRepOnly = user.role === "sales_rep";
+  if (user.role !== "admin" && user.role !== "manager" && !salesRepOnly) return { items: [], failed_kinds: [] };
   const role = user.role as Role;
   const isAdmin = role === "admin";
 
@@ -73,6 +76,7 @@ export async function loadWaitingForMe(
     run: () => PromiseLike<{ data: unknown; error: unknown }>,
     map: (rows: Row[]) => WaitingItem[],
   ) {
+    if (salesRepOnly && key !== "case_addendum") return;
     try {
       const { data, error } = await run();
       if (error) throw error;
@@ -686,6 +690,39 @@ export async function loadWaitingForMe(
               facts: [...fact("Contract", one(r.contracts)?.contract_number as string), ...fact("Addendum", r.addendum_number != null ? `No. ${r.addendum_number}` : "")],
             }),
           ),
+    ),
+  );
+
+  // 17b. VO case addenda (change of name / entity type). A sales rep may approve these, so they get this kind and nothing else.
+  jobs.push(
+    kind(
+      "case_addendum",
+      () =>
+        admin
+          .from("case_addenda")
+          .select("id, case_id, addendum_number, params, reason, fee_amount, created_by, created_at, updated_at, cases(case_number, client_name, client_company_name), creator:users!case_addenda_created_by_fkey(full_name)")
+          .eq("status", "pending_approval")
+          .order("updated_at", { ascending: true })
+          .limit(100),
+      (rows) =>
+        rows
+          .filter((r) => canApproveCaseAddendum(role) && !approvalBlockedReason({ id: user.id, role }, str(r.created_by) || null))
+          .map((r) => {
+            const kase = one(r.cases);
+            const caseNumber = str(kase?.case_number as string, "case");
+            const params = (r.params ?? {}) as { kind?: string; newName?: string };
+            const what = params.kind === "new_entity" ? "VO entity change" : "VO name change";
+            const fee = Number(r.fee_amount ?? 0);
+            return mk("case_addendum", what, r.id, `${what} · ${caseNumber}`, `Addendum ${r.addendum_number ?? ""} · to ${str(params.newName, "new name")}`, `/cases/${r.case_id}`, r.updated_at ?? r.created_at, false, {
+              approve: patch(`/api/cases/${r.case_id}/addenda/${r.id}`, { action: "approve" }),
+              reject: { request: patch(`/api/cases/${r.case_id}/addenda/${r.id}`, { action: "send_back" }), label: "Send back", reasonKeys: ["note"], minLength: 5 },
+            }, undefined, {
+              purpose: join(`From ${str(kase?.client_company_name as string) || str(kase?.client_name as string, "the current name")} to ${str(params.newName, "the new name")}`, r.reason),
+              requested_by: nameOf(r.creator),
+              someone_waiting: true,
+              facts: [...fact("Case", caseAddendumReference(caseNumber, Number(r.addendum_number ?? 0))), ...fact("Name change fee", fee > 0 ? `${inr(fee)} before GST` : "No fee")],
+            });
+          }),
     ),
   );
 
