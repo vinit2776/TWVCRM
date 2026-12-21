@@ -6,6 +6,12 @@ import { logAudit } from "@/lib/audit";
 import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 
 /**
+ * Digio signing is a stub: src/lib/digio.ts returns a mock link and sends
+ * nothing. Set DIGIO_LIVE=true only once it makes real API calls.
+ */
+const DIGIO_CONNECTED = process.env.DIGIO_LIVE === "true";
+
+/**
  * POST: Initiate e-signing via Digio OR handle Digio webhook callback.
  *
  * Body variants:
@@ -62,6 +68,18 @@ async function handleInitiate(
   caseId: string,
   userId?: string
 ) {
+  // Digio is a stub (src/lib/digio.ts returns a mock link and sends nothing),
+  // so this used to mark the agreement "signing" and say "initiated via Digio"
+  // while the client received nothing. Refuse until it is really connected.
+  // Real e-signing runs from the Agreement tab, through Leegality.
+  if (!DIGIO_CONNECTED) return NextResponse.json(
+    {
+      error:
+        "E-signing from this tab isn't connected, so nothing would reach the client. Use the Agreement tab's Initiate E-Stamping & Signing (Leegality) instead.",
+    },
+    { status: 501 },
+  );
+
   // Same rule as execution: no signing link while the case invoice is unpaid.
   const unpaidMessage = await checkVoExecutionPaymentGate(supabase, caseId);
   if (unpaidMessage) {

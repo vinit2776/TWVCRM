@@ -21,17 +21,22 @@ export async function POST(
 
   let recipients: string[];
   let pdfBuffer: Buffer;
+  // The WhatsApp copy goes only when the sender ticks "Also send via WhatsApp".
+  // It used to go whenever a phone was on file, whatever the box said.
+  let sendViaWhatsApp = false;
 
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData();
     recipients = JSON.parse(formData.get("recipients") as string || "[]");
+    sendViaWhatsApp = formData.get("send_via_whatsapp") === "true";
     const pdfFile = formData.get("pdf") as File;
     if (!pdfFile) return NextResponse.json({ error: "PDF file is required" }, { status: 400 });
     pdfBuffer = Buffer.from(await pdfFile.arrayBuffer());
   } else {
     const body = await request.json();
     recipients = body.recipients;
+    sendViaWhatsApp = body.send_via_whatsapp === true;
     pdfBuffer = Buffer.from(body.pdfBase64, "base64");
   }
 
@@ -278,7 +283,7 @@ export async function POST(
     }
 
     // ── WhatsApp invoice document (PDF + payment link) — fire-and-forget ────────
-    if (customerPhone && pdfPublicUrl) {
+    if (sendViaWhatsApp && customerPhone && pdfPublicUrl) {
       messaging.invoiceDocument(
         customerPhone,
         customerName,

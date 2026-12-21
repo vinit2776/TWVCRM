@@ -496,6 +496,11 @@ export async function PATCH(
       );
   }
 
+  if (action === "send_to_client") {
+    const sent = await emailAgreementToClient(currentAgreement);
+    if (!sent.ok) return NextResponse.json({ error: sent.error }, { status: 502 });
+  }
+
   const { data, error } = await supabase
     .from("case_agreements")
     .update(updateData)
@@ -516,18 +521,62 @@ export async function PATCH(
       .eq("id", caseId);
   }
 
-  // Send email to client when agreement is sent to them
-  if (action === "send_to_client" && data) {
+
+  // DLT SMS: Contract Welcome when agreement is executed
+  if (action === "mark_executed" && data) {
     try {
+      const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
+      const clientPhone = String(vars.client_phone || "");
+      const clientName = String(vars.client_name || "Client");
+      const startDate = vars.start_date_formatted
+        ? String(vars.start_date_formatted)
+        : vars.start_date
+          ? new Date(String(vars.start_date)).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
+          : new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" });
+
+      if (clientPhone && body.send_sms !== false) {
+        dltSms.contractWelcome(clientPhone, clientName, startDate, caseId).catch(console.error);
+      }
+    } catch (smsErr) {
+      console.error("Failed to send contract welcome SMS:", smsErr);
+    }
+  }
+
+  // Audit
+  if (dbUser?.id && data) {
+    logAudit(supabase, {
+      entityType: "case_agreement",
+      entityId: agreementId,
+      action: "update",
+      performedBy: dbUser.id,
+      changes: { action: { old: null, new: action }, status: { old: null, new: data.status } },
+    });
+  }
+
+  return NextResponse.json({ data });
+}
+
+/**
+ * Emails the agreement to the client. Called BEFORE the status changes, so a
+ * send that fails (or can't happen, with no client email) leaves the agreement
+ * where it was and tells the user, instead of marking it "sent to client" while
+ * the client got nothing.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function emailAgreementToClient(currentAgreement: any): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
       const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
       const clientEmail = String(vars.client_email || "");
       const clientName = String(vars.client_name || "Client");
-      const agreementNumber = currentAgreement.agreement_number || data.agreement_number || "";
+      const agreementNumber = currentAgreement.agreement_number || "";
       const rateFormatted = String(vars.rate_formatted || vars.rate || "");
       const tenureMonths = String(vars.tenure_months || "");
       const startDateFormatted = String(vars.start_date_formatted || "");
 
-      if (clientEmail) {
+      if (!clientEmail) {
+        return { ok: false, error: "This agreement has no client email, so it can't be sent. Add the client's email to the agreement first." };
+      }
+      {
         const adminSupabase = await createAdminClient();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -560,7 +609,7 @@ export async function PATCH(
           }
         }
 
-        await resend.emails.send({
+        const sent = await resend.emails.send({
           from: EMAIL_FROM,
           replyTo: EMAIL_REPLY_TO,
           to: clientEmail,
@@ -596,43 +645,11 @@ export async function PATCH(
           `,
           attachments: pdfAttachment ? [pdfAttachment] : undefined,
         });
+        if (sent.error) return { ok: false, error: `The email to ${clientEmail} failed: ${sent.error.message}` };
+        return { ok: true };
       }
-    } catch (emailErr) {
-      // Log but don't fail the status update
-      console.error("Failed to send agreement email to client:", emailErr);
-    }
+  } catch (emailErr) {
+    console.error("Failed to send agreement email to client:", emailErr);
+    return { ok: false, error: "The agreement email could not be sent. Nothing was changed; try again." };
   }
-
-  // DLT SMS: Contract Welcome when agreement is executed
-  if (action === "mark_executed" && data) {
-    try {
-      const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
-      const clientPhone = String(vars.client_phone || "");
-      const clientName = String(vars.client_name || "Client");
-      const startDate = vars.start_date_formatted
-        ? String(vars.start_date_formatted)
-        : vars.start_date
-          ? new Date(String(vars.start_date)).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
-          : new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" });
-
-      if (clientPhone && body.send_sms !== false) {
-        dltSms.contractWelcome(clientPhone, clientName, startDate, caseId).catch(console.error);
-      }
-    } catch (smsErr) {
-      console.error("Failed to send contract welcome SMS:", smsErr);
-    }
-  }
-
-  // Audit
-  if (dbUser?.id && data) {
-    logAudit(supabase, {
-      entityType: "case_agreement",
-      entityId: agreementId,
-      action: "update",
-      performedBy: dbUser.id,
-      changes: { action: { old: null, new: action }, status: { old: null, new: data.status } },
-    });
-  }
-
-  return NextResponse.json({ data });
 }

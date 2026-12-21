@@ -270,7 +270,7 @@ export function CaseAgreementTab({ caseId, clauseGate: clauseGateFromCase, caseA
         const err = await res.json();
         throw new Error(err.error || "Failed to initiate signing");
       }
-      toast.success("E-signing initiated via Digio");
+      toast.success("E-signing initiated");
       fetchAgreement();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Signing initiation failed");
