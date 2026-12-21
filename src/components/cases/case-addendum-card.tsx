@@ -503,6 +503,7 @@ function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act
         </div>
         {!closed && (
           <div className="flex flex-wrap gap-2">
+            {unsent && !editing && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Change amount</Button>}
             {open && canAuthor && <Button size="sm" variant={unsent ? "default" : "outline"} onClick={() => setSendOpen(true)}><Mail className="mr-1 h-4 w-4" />{invoice?.status === "draft" ? "Send payment link" : "Resend link"}</Button>}
             {open && fee.statementId && <Button size="sm" variant="outline" onClick={() => setReportOpen(true)}>Report paid</Button>}
             {["approved", "signed", "sealed"].includes(status) && canAuthor && (fee.state === "not_raised" || fee.state === "cancelled") && fee.amount > 0 && (
@@ -517,7 +518,7 @@ function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act
 
       {!closed && !done && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          {!invoice && canAuthor && !editing && ["draft", "changes_requested", "pending_approval", "approved", "signed"].includes(status) && (
+          {(!invoice || unsent) && canAuthor && !editing && ["draft", "changes_requested", "pending_approval", "approved", "signed"].includes(status) && (
             <button className="text-muted-foreground underline" onClick={() => setEditing(true)}>Change the fee</button>
           )}
           {canWaiveCaseAddendumFee(userRole) && !waiving && <button className="text-muted-foreground underline" onClick={() => { setWaiving(true); setOverriding(false); setReason(""); }}>Waive the fee</button>}
@@ -530,8 +531,12 @@ function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act
       {editing && (
         <div className="flex flex-wrap items-center gap-2">
           <Input type="number" min={0} step="1" className="h-8 w-32" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          <span className="text-muted-foreground text-xs">before GST</span>
-          <Button size="sm" disabled={busy || !Number.isFinite(amountNum) || amountNum < 0} onClick={async () => { await act({ action: "set_fee", amount: amountNum }, "Fee changed"); setEditing(false); }}>Save fee</Button>
+          <span className="text-muted-foreground text-xs">
+            before GST
+            {Number.isFinite(amountNum) && amountNum >= 0 && ` + ${CASE_ADDENDUM_FEE_GST_PERCENT}% GST ${formatCurrency(feeWithGst(amountNum) - Math.round(amountNum * 100) / 100)} = `}
+            {Number.isFinite(amountNum) && amountNum >= 0 && <strong className="text-foreground">{formatCurrency(feeWithGst(amountNum))}</strong>}
+          </span>
+          <Button size="sm" disabled={busy || !Number.isFinite(amountNum) || amountNum < 0 || (!!invoice && amountNum === 0)} onClick={async () => { await act({ action: "set_fee", amount: amountNum }, "Fee changed. The invoice and its GST are updated."); setEditing(false); }}>Save fee</Button>
           <Button size="sm" variant="outline" onClick={() => { setEditing(false); setAmount(String(fee.amount)); }}>Cancel</Button>
         </div>
       )}
@@ -569,7 +574,7 @@ function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act
               { label: "Reference", value: invoice.invoice_number ?? "" },
             ],
             attachment: `Proforma invoice ${invoice.invoice_number ?? ""} (PDF)`,
-            note: "The email carries a Pay online button (Razorpay) and our bank transfer details. The first address is the To, any others are copied.",
+            note: "The email carries a Pay online button (Razorpay) and our bank transfer details. Wrong amount? Close this and use Change amount; the GST updates with it.",
           }}
         />
       )}

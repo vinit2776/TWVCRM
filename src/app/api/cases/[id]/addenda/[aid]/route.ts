@@ -8,7 +8,7 @@ import {
   FEE_REASON_MIN, applyCaseChanges, approvalBlockedReason, canAuthorCaseAddendum, canSealCaseAddendum, canWaiveCaseAddendumFee,
   caseAddendumReference, feeGate, snapshotClientFields, type CaseClientFields,
 } from "@/lib/addendum/case-addendum";
-import { cancelFeeInvoice, loadFeeFacts, raiseFeeInvoice } from "@/lib/addendum/case-fee";
+import { cancelFeeInvoice, loadFeeFacts, raiseFeeInvoice, reviseFeeInvoice } from "@/lib/addendum/case-fee";
 import { describeAddendum } from "@/lib/addendum/case-describe";
 import { generateDocumentChecklist } from "@/lib/compliance";
 import type { EntityType, VoPurpose } from "@/types";
@@ -160,7 +160,12 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
     }
     case "set_fee": {
       if (!canAuthorCaseAddendum(actor.role)) return NextResponse.json({ error: "Your role cannot change the fee" }, { status: 403 });
-      if (a.fee_invoice_id) return NextResponse.json({ error: "The fee invoice is already raised. Cancel it before changing the amount." }, { status: 409 });
+      if (a.fee_invoice_id) {
+        if (["applied", "withdrawn", "sealed"].includes(a.status)) return NextResponse.json({ error: "The fee can no longer be changed." }, { status: 409 });
+        if (!(body.amount > 0)) return NextResponse.json({ error: "Waive the fee instead of setting it to 0 once the invoice is raised." }, { status: 409 });
+        const rev = await reviseFeeInvoice(admin, a.fee_invoice_id, body.amount, actor.id);
+        if (!rev.ok) return NextResponse.json({ error: rev.error }, { status: 409 });
+      }
       const res = await patchFee({ fee_amount: body.amount }, ["applied", "withdrawn", "sealed"]);
       if (res.status === 200) audit("fee changed", { fee_amount: { old: Number(a.fee_amount), new: body.amount } });
       return res;
