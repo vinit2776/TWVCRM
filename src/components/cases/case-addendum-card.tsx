@@ -80,6 +80,9 @@ const BADGE: Record<AddendumStatus, string> = {
 };
 const SIGNING_PLACEHOLDER = "[date of signing]";
 
+/** The entity type is stored as a code (pvt_ltd); show it the way the rest of the app does. */
+const showValue = (field: string, v: string | null) => (v && field === "client_entity_type" ? ENTITY_TYPE_LABELS[v] ?? v : v);
+
 function useAddenda(caseId: string, refreshKey: number) {
   const [data, setData] = useState<ListData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -381,7 +384,7 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
           <p className="text-xs text-amber-800">A separate click on purpose, so invoices never change by accident. Invoices dated before {formatDate(a.params.effectiveDate)} keep the old name. The start date, end date, tenure and the fees already paid stay as they are.</p>
           {detail && detail.applyPreview.length > 0 && (
             <table className="w-full text-sm"><thead><tr className="text-muted-foreground text-left text-xs"><th>Field</th><th>Now</th><th>After</th></tr></thead>
-              <tbody>{detail.applyPreview.map((r) => <tr key={r.field}><td>{r.label}</td><td>{r.before ?? "(blank)"}</td><td className="font-medium">{r.after ?? "(cleared)"}</td></tr>)}</tbody></table>
+              <tbody>{detail.applyPreview.map((r) => <tr key={r.field}><td>{r.label}</td><td>{showValue(r.field, r.before) ?? "(blank)"}</td><td className="font-medium">{showValue(r.field, r.after) ?? "(cleared)"}</td></tr>)}</tbody></table>
           )}
           {detail && detail.applyPreview.some((r) => r.after === null) && <p className="text-xs text-red-700">A field shown as cleared belonged to the old party and none was given for the new one. Add it from Edit afterwards.</p>}
           {!a.fee.gateOpen && <p className="flex items-start gap-1 text-xs text-red-700"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{a.fee.gateReason}</p>}
