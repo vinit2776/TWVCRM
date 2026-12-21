@@ -246,6 +246,8 @@ const navSections: NavSection[] = [
       { href: "/admin/cosec-devices",    label: "COSEC Devices",       icon: Fingerprint,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
       { href: "/admin/cosec-access",     label: "Access Enrollments",  icon: ShieldCheck,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
       { href: "/admin/access-profiles",  label: "Access Profiles",     icon: ShieldCheck,   roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
+      { href: "/admin/door-opens",       label: "Door Opens",          icon: DoorOpen,      roles: ["admin", "manager", "it_manager", "it_technician"] },
+      { href: "/admin/door-opening",     label: "Door Opening Access", icon: ShieldCheck,   roles: ["admin"] },
       { href: "/admin/access-analytics", label: "Access Analytics",    icon: BarChart3Icon, roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
       { href: "/admin/live-headcount",   label: "Live Headcount",      icon: Flame,         roles: ["admin", "manager", "fms", "floor_manager", "office_admin"] },
       { href: "/admin/iso-registers",    label: "ISO Registers",       icon: FileText,      roles: ["admin", "manager", "fms", "it_manager", "it_technician"] },
