@@ -33,6 +33,8 @@ import {
   validateCommitmentTerms,
 } from "@/lib/proposal-terms";
 import type { ServiceCatalogItem, Proposal, Location, ProposalAddon } from "@/types";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { PROPOSAL_ACTIONS } from "@/lib/click-confidence/proposal-actions";
 
 interface ServiceQuotaRow {
   service_id: string;
@@ -456,13 +458,7 @@ export function ProposalForm({
         <DialogHeader>
           <DialogTitle>{revise ? `Revise ${initialProposal?.proposal_number ?? "proposal"}` : isEditMode ? "Edit Proposal" : "Create Proposal"}</DialogTitle>
         </DialogHeader>
-        {revise && (
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            This proposal has already been sent, so its terms are locked. Saving creates a new revision as a draft.
-            The original is marked superseded and its payment links are cancelled, so the customer can no longer pay
-            or accept the old terms. Nothing is sent until you send the revision.
-          </div>
-        )}
+        {revise && <ActionFactsStrip action={PROPOSAL_ACTIONS.revise} />}
         <form onSubmit={handleSubmit} onKeyDown={preventEnterSubmit} className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">

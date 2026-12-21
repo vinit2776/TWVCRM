@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { attachPurchasePos } from "@/lib/procurement/amc-asset-receipts";
 import type { AssetForAmc } from "@/lib/procurement/amc-received";
 import { computeAmcCommitted } from "@/lib/procurement/amc-budget";
-import { amcReportState, withVisitProgress } from "@/lib/procurement/amc-report-state";
+import { amcReportState } from "@/lib/procurement/amc-report-state";
 import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
 import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
 import { repairStage } from "@/lib/procurement/amc-repair-bill";
@@ -200,26 +200,19 @@ export async function GET(request: NextRequest) {
       }
     }
   }
-  // Visit reports already in, so a cycle needing several can say how many.
-  const reportEvents = new Map<string, Array<{ asset_id: string | null; event_type: string; event_date: string; report_file_url: string | null }>>();
+  // Visits logged without a report file. They never hold up payment, but are shown on the To do tab.
+  const noReport = new Map<string, number>();
   if (poIds.length) {
     const { data: evs } = await supabase
       .from("amc_service_events")
-      .select("po_id, asset_id, event_type, event_date, report_file_url")
+      .select("po_id, event_type, report_file_url, voided_at")
       .in("po_id", poIds)
       .in("event_type", ["preventive", "annual_service"])
-      .not("report_file_url", "is", null)
+      .is("report_file_url", null)
       .is("voided_at", null);
-    for (const e of evs ?? []) {
-      const list = reportEvents.get(e.po_id) ?? [];
-      list.push(e);
-      reportEvents.set(e.po_id, list);
-    }
+    for (const e of evs ?? []) noReport.set(e.po_id, (noReport.get(e.po_id) ?? 0) + 1);
   }
-  const withProgress = (amcRows as unknown as Array<Record<string, unknown> & { id: string; purchase_order_items?: Array<{ linked_asset_id?: string | null }> }>).map((r) => {
-    const assetIds = Array.from(new Set((r.purchase_order_items ?? []).map((i) => i.linked_asset_id).filter(Boolean) as string[]));
-    return { ...r, report_state: withVisitProgress(r.report_state as never, r as never, reportEvents.get(r.id) ?? [], assetIds) };
-  });
+  const withProgress = (amcRows as unknown as Array<Record<string, unknown> & { id: string }>).map((r) => ({ ...r, visits_without_report: noReport.get(r.id) ?? 0 }));
   const withBreakdowns = withProgress.map((r) => ({ ...r, breakdowns: openBreakdowns.get(r.id) ?? [] }));
 
   const data = hidesAmcAmounts(dbUser.role) ? withBreakdowns.map(withoutAmounts) : withBreakdowns;

@@ -50,6 +50,8 @@ interface AmcRow {
   amc_end_date: string | null;
   amc_visits_covered: number | null;
   amc_visits_used: number;
+  /** Counted visits logged without a report file; they never hold up payment. */
+  visits_without_report?: number;
   amc_contact_name: string | null;
   amc_helpline_number: string | null;
   amc_contact_email: string | null;
@@ -647,6 +649,11 @@ export default function AmcRegisterPage() {
                         </div>
                       )}
                       <VisitsBar used={row.amc_visits_used} covered={row.amc_visits_covered} />
+                      {(row.visits_without_report ?? 0) > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {row.visits_without_report} visit report{row.visits_without_report === 1 ? "" : "s"} still to add. Payment does not wait for {row.visits_without_report === 1 ? "it" : "them"}.
+                        </p>
+                      )}
                       <AmcReportActions
                         row={row}
                         canRecord={canRecord}

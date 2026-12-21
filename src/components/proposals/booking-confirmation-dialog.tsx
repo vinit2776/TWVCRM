@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Proposal, Lead } from "@/types";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { PROPOSAL_ACTIONS } from "@/lib/click-confidence/proposal-actions";
 
 interface BookingConfirmationDialogProps {
   open: boolean;
@@ -129,6 +131,7 @@ export function BookingConfirmationDialog({
             Accept Proposal — {proposal.proposal_number}
           </DialogTitle>
         </DialogHeader>
+        <ActionFactsStrip action={PROPOSAL_ACTIONS.accept} />
 
         <div className="space-y-4 py-2">
           {/* Customer info */}

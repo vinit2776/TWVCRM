@@ -15,6 +15,8 @@ import { Loader2, Plus, X, Mail, AlertTriangle, SendHorizonal } from "lucide-rea
 import { Checkbox } from "@/components/ui/checkbox";
 import { MessageCircle } from "lucide-react";
 import { toast } from "sonner";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import type { ClickAction } from "@/lib/click-confidence/actions";
 
 interface EmailDocumentDialogProps {
   open: boolean;
@@ -33,6 +35,8 @@ interface EmailDocumentDialogProps {
   contractIsRenewal?: boolean;
   onGeneratePDF: () => string | Promise<string>; // Returns base64 string (sync or async)
   onSuccess?: () => void;
+  /** What sending does, shown at the top so the dialog doubles as the check before the send. */
+  facts?: ClickAction;
 }
 
 function initialRecipients(leadEmail?: string, defaultCc?: string[]): string[] {
@@ -51,6 +55,7 @@ export function EmailDocumentDialog({
   contractIsRenewal,
   onGeneratePDF,
   onSuccess,
+  facts,
 }: EmailDocumentDialogProps) {
   const [recipients, setRecipients] = useState<string[]>(
     initialRecipients(leadEmail, defaultCc)
@@ -216,6 +221,7 @@ export function EmailDocumentDialog({
           </DialogTitle>
           <p className="text-sm text-muted-foreground">{documentNumber}</p>
         </DialogHeader>
+        {facts && <ActionFactsStrip action={facts} />}
 
         {/* ── Deposit link failure warning ── */}
         {depositLinkError ? (
