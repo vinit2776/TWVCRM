@@ -32,8 +32,9 @@ export function OpenDoorButton() {
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)} title="Open a door">
-        <DoorOpen className="h-4 w-4 sm:mr-1.5" />
-        <span className="hidden sm:inline">Open a door</span>
+        {/* Label from md up: between 640 and 768px (a phone on its side) it crowded the search box out */}
+        <DoorOpen className="h-4 w-4 md:mr-1.5" />
+        <span className="hidden md:inline">Open a door</span>
       </Button>
       <OpenDoorDialog open={open} onOpenChange={setOpen} />
     </>
