@@ -4,27 +4,13 @@ import { cycleSchedule } from "@/lib/procurement/amc-running";
 import type { ServiceReportPo } from "@/lib/procurement/service-report-period";
 
 /**
- * Visit reports and the billing cycle they unlock.
+ * Visit reports and the payment cycle they unlock.
  *
- * A cycle's invoice is unlocked by one `po_service_reports` row. When a cycle holds more than
- * one visit (4 visits a year billed half-yearly = 2 per cycle), that row is only filed once
- * every visit due in the cycle has its own report. Until then each upload is kept as the
- * visit's own report file on its `amc_service_events` row.
+ * Payment cycle (how often the vendor bills) and service visits (how often the vendor comes) are
+ * separate numbers. A cycle's invoice is unlocked by one `po_service_reports` row, filed as soon
+ * as any one visit in the cycle has a report. The other visits in it still get their own report
+ * on their `amc_service_events` row, but payment does not wait for them.
  */
-
-/**
- * Visits due in each billing cycle. At least one: a contract with fewer visits than cycles
- * (4 visits, billed monthly) still needs a report per cycle, as it always has.
- */
-export function visitsRequiredPerCycle(
-  visitsCovered: number | null | undefined,
-  totalCycles: number | null | undefined
-): number {
-  const visits = Number(visitsCovered ?? 0);
-  const cycles = Number(totalCycles ?? 0);
-  if (visits <= 0 || cycles <= 0 || visits <= cycles) return 1;
-  return Math.ceil(visits / cycles);
-}
 
 export interface CycleOfDatePo extends ServiceReportPo {
   billing_cycle?: string | null;
@@ -46,43 +32,36 @@ export interface VisitReportEvent {
   voided_at?: string | null;
 }
 
-/**
- * Visit reports in a cycle. On a contract covering several assets every asset needs its own
- * visits, so the count is the lowest across assets.
- */
-export function visitReportsInCycle(
-  events: VisitReportEvent[],
-  span: { from: string; to: string },
-  assetIds: string[]
-): number {
-  const inCycle = events.filter(
+/** Visit reports in a cycle, counting any asset. One is enough to unlock the cycle's invoice. */
+export function visitReportsInCycle(events: VisitReportEvent[], span: { from: string; to: string }): number {
+  return events.filter(
     (e) =>
       !e.voided_at &&
       !!e.report_file_url &&
       countsTowardVisits(e.event_type) &&
       e.event_date >= span.from &&
       e.event_date <= span.to
-  );
-  if (assetIds.length > 1) {
-    const counts = assetIds.map((id) => inCycle.filter((e) => e.asset_id === id).length);
-    return Math.min(...counts);
-  }
-  return inCycle.length;
+  ).length;
 }
 
-export interface UnlockProgress {
-  required: number;
-  have: number;
-  met: boolean;
+/** Counted visits with no report file yet. They never hold up payment. */
+export function visitsWithoutReport(events: Array<Pick<VisitReportEvent, "event_type" | "report_file_url" | "voided_at">>): number {
+  return events.filter((e) => !e.voided_at && !e.report_file_url && countsTowardVisits(e.event_type)).length;
 }
 
-export function unlockProgress(required: number, have: number): UnlockProgress {
-  return { required, have, met: have >= required };
+/** Plain words for the receipt after a visit report is saved. */
+export function unlockLine(unlockedNow: boolean, unit: string): string {
+  return unlockedNow
+    ? `A visit report is in, so this ${unit}'s invoice can be uploaded now. Reports for the other visits can follow; payment does not wait for them.`
+    : `This ${unit}'s invoice was already open. Reports for the other visits are kept on their visits.`;
 }
 
-/** Plain words for how far a cycle is from unlocking its invoice. */
-export function unlockLine(p: UnlockProgress, unit: string): string {
-  if (p.met) return `All ${p.required} visit report${p.required > 1 ? "s" : ""} for this ${unit} are in.`;
-  const left = p.required - p.have;
-  return `${p.have} of ${p.required} visit reports are in for this ${unit}. The invoice unlocks after ${left === 1 ? "the last one" : `${left} more`}.`;
+/**
+ * How many visits fall in each payment cycle if the visits are spread evenly: 4 visits over
+ * 2 cycles is [2, 2], 5 over 2 is [2, 3], 4 over 12 is mostly zeros. A cycle with none still
+ * needs one report to be paid, as every cycle always has.
+ */
+export function visitsPerCycle(cycles: number, visits: number): number[] {
+  if (cycles <= 0 || visits < 0) return [];
+  return Array.from({ length: cycles }, (_, i) => Math.floor(((i + 1) * visits) / cycles) - Math.floor((i * visits) / cycles));
 }

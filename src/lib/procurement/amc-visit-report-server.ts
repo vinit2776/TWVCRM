@@ -4,7 +4,7 @@ import { logAudit } from "@/lib/audit";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { logServiceEvent } from "@/lib/procurement/amc-log-event";
 import { serviceDateProblem } from "@/lib/procurement/service-report-period";
-import { cycleOfDate, unlockProgress, visitReportsInCycle, visitsRequiredPerCycle } from "@/lib/procurement/amc-visit-reports";
+import { cycleOfDate } from "@/lib/procurement/amc-visit-reports";
 
 export interface VisitReportInput {
   event_date: string;
@@ -17,15 +17,15 @@ export interface VisitReportInput {
 export interface VisitReportData {
   event_id: string;
   cycle: number;
-  required: number;
-  have: number;
+  /** True when this upload opened the cycle's invoice; false when it was already open. */
+  unlocked_now: boolean;
   unlocked: boolean;
   report_id: string | null;
   at_limit: boolean;
 }
 
 /**
- * Records a visit with its report and, when every visit due in the cycle is reported, files the
+ * Records a visit with its report and, if the payment cycle has none yet, files the
  * cycle report that unlocks its invoice. The caller has checked who may do this. Shared by the
  * upload form and by accepting a vendor's QR upload, so both behave the same.
  */
@@ -71,22 +71,12 @@ export async function recordVisitReport(
   });
   if (!logged.ok) return { response: NextResponse.json({ error: logged.error }, { status: logged.status }) };
 
-  // Where the cycle stands now this visit is in.
-  const [{ data: events }, { data: lines }, { data: existing }] = await Promise.all([
-    supabase
-      .from("amc_service_events")
-      .select("id, asset_id, event_type, event_date, report_file_url, voided_at, service_report_id")
-      .eq("po_id", poId),
-    supabase.from("purchase_order_items").select("linked_asset_id").eq("po_id", poId).not("linked_asset_id", "is", null),
-    supabase.from("po_service_reports").select("id").eq("po_id", poId).eq("cycle_number", cycle.n).maybeSingle(),
-  ]);
-  const assetIds = Array.from(new Set((lines ?? []).map((l) => l.linked_asset_id as string)));
-  const required = visitsRequiredPerCycle(po.amc_visits_covered, (po.cycle_count ?? 0) + (po.opening_cycles ?? 0));
-  const progress = unlockProgress(required, visitReportsInCycle(events ?? [], cycle, assetIds));
+  // The visit just logged carries a report file, so the cycle's invoice unlocks now if it has not already.
+  const { data: existing } = await supabase.from("po_service_reports").select("id").eq("po_id", poId).eq("cycle_number", cycle.n).maybeSingle();
 
   let reportId: string | null = existing?.id ?? null;
   let unlockedNow = false;
-  if (!reportId && progress.met) {
+  if (!reportId) {
     const { data: created, error } = await supabase
       .from("po_service_reports")
       .insert({
@@ -140,8 +130,7 @@ export async function recordVisitReport(
     data: {
       event_id: logged.event.id,
       cycle: cycle.n,
-      required: progress.required,
-      have: progress.have,
+      unlocked_now: unlockedNow,
       unlocked: !!reportId,
       report_id: reportId,
       at_limit: logged.atLimit,
