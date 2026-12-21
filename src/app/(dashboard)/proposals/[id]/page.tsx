@@ -163,6 +163,7 @@ export default function ProposalDetailPage({
   // sharing state would let one dialog inherit the other's half-typed values.
   const [monthlyPayDialogOpen, setMonthlyPayDialogOpen] = useState(false);
   const [reportPiOpen, setReportPiOpen] = useState(false);
+  const [reportDepositOpen, setReportDepositOpen] = useState(false);
   const [monthlyPayAmount, setMonthlyPayAmount] = useState("");
   const [monthlyPayRef, setMonthlyPayRef] = useState("");
   const [monthlyPayMedium, setMonthlyPayMedium] = useState("");
@@ -1721,6 +1722,24 @@ export default function ProposalDetailPage({
                   </ActionTip>
                   </div>
                 )}
+                {/* Everyone else tells accounts the customer says they paid; accounts check the bank and record it. */}
+                {proposal.deposit_payment_status === "pending" &&
+                  !depositPartsActive &&
+                  ["sent", "viewed", "accepted"].includes(proposal.status) &&
+                  !canRecordPayments(currentUser?.role) && (
+                  <div className="mt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full border-teal-300 text-teal-700 hover:bg-teal-50"
+                    title="The customer says they've paid the deposit outside the CRM — accounts will check the bank and record it"
+                    onClick={() => setReportDepositOpen(true)}
+                  >
+                    <BadgeIndianRupee className="mr-2 h-3.5 w-3.5" />
+                    Report paid
+                  </Button>
+                  </div>
+                )}
 
                 {proposal.deposit_razorpay_link_url && proposal.deposit_payment_status !== "paid" && !depositPartsActive && (() => {
                   const linkCreated = proposal.sent_at ? new Date(proposal.sent_at) : new Date();
@@ -2784,6 +2803,19 @@ export default function ProposalDetailPage({
         </DialogContent>
       </Dialog>
 
+      <ReportPaymentDialog
+        open={reportDepositOpen}
+        onOpenChange={setReportDepositOpen}
+        entityType="proposal_deposit"
+        entityId={proposal?.id ?? null}
+        partyLabel={`${proposal?.lead?.company || [proposal?.lead?.first_name, proposal?.lead?.last_name].filter(Boolean).join(" ")} · ${proposal?.proposal_number} · security deposit`}
+        suggestedAmount={
+          proposal
+            ? Number(proposal.security_deposit_amount || 0) - Number(proposal.deposit_credit_amount || 0) + Number(proposal.deposit_exception_amount || 0)
+            : null
+        }
+        onReported={fetchProposal}
+      />
       {/* Record the monthly / pro-rata first invoice payment (bank transfer) */}
       <ReportPaymentDialog
         open={reportPiOpen}
