@@ -327,7 +327,7 @@ export async function dispatchProforma(
   // ── Generate PDF ─────────────────────────────────────────────────────────
   // Skipped in a preview: the PDF has its own preview route, and building one
   // here would also upload it over the stored copy.
-  let pdfBuffer: Buffer = Buffer.alloc(0);
+  let pdfBuffer = Buffer.alloc(0);
   const storagePath = `proforma/${proformaRef.replace(/\//g, "-")}.pdf`;
   if (!isPreview) {
   let razorpayQrBase64: string | undefined;
