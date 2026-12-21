@@ -7,20 +7,23 @@ import { canDecideCover } from "@/lib/procurement/amc-access";
  * What a contract needs from the person looking at the list. One group per contract, most urgent
  * first, so the To do tab reads top to bottom.
  */
-export type TodoGroup = "overdue" | "breakdown" | "invoice" | "due" | "waiting";
+export type TodoGroup = "overdue" | "breakdown" | "invoice" | "due" | "toadd" | "waiting";
 
-export const TODO_ORDER: TodoGroup[] = ["overdue", "breakdown", "invoice", "due", "waiting"];
+export const TODO_ORDER: TodoGroup[] = ["overdue", "breakdown", "invoice", "due", "toadd", "waiting"];
 
 export const TODO_LABEL: Record<TodoGroup, string> = {
   overdue: "Overdue",
   breakdown: "Breakdowns",
   invoice: "Invoice to upload",
   due: "Reports due",
+  toadd: "Visit reports to add, not blocking payment",
   waiting: "Waiting on others",
 };
 
 export interface TodoRow {
   report_state: AmcReportState | null;
+  /** Counted visits logged without a report file. */
+  visits_without_report?: number;
   breakdowns?: Array<{ cover_status?: string | null; repair_bills?: Parameters<typeof repairStage>[0] }>;
 }
 
@@ -42,6 +45,7 @@ export function todoGroup(row: TodoRow, role: string | null | undefined): TodoGr
 
   if (officeWork && (s.invoiceDue || s.bill === "rejected")) return "invoice";
   if (s.next?.started) return "due";
+  if ((row.visits_without_report ?? 0) > 0) return "toadd";
   if (officeWork && (s.bill === "approval" || s.bill === "payment")) return "waiting";
   return null;
 }

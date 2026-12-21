@@ -5,6 +5,7 @@ import { ButtonTip } from "@/components/procurement/button-tip";
 import { ServiceReportDialog } from "@/components/procurement/service-report-dialog";
 import { canRecordServiceReport } from "@/lib/procurement/amc-access";
 import { CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
+import { AmcCycleVisitSummary } from "@/components/procurement/amc-cycle-visit-summary";
 import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, receiptHref, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { PoCorrectMenu } from "@/components/procurement/po-correct-menu";
@@ -1329,11 +1330,11 @@ export default function PurchaseOrderDetailPage() {
                 <p className="font-medium">{po.service_start_date ? formatDate(po.service_start_date) : "—"}</p>
               </div>
               <div>
-                <p className="text-muted-foreground mb-0.5">Billing Cycle</p>
+                <p className="text-muted-foreground mb-0.5">Payment Cycle</p>
                 <p className="font-medium">{po.billing_cycle ? BILLING_CYCLE_LABELS[po.billing_cycle] : "—"}</p>
               </div>
               <div>
-                <p className="text-muted-foreground mb-0.5">Total Cycles</p>
+                <p className="text-muted-foreground mb-0.5">Payment Cycles</p>
                 <p className="font-medium">{po.cycle_count ?? "—"}</p>
               </div>
               <div>
@@ -1352,6 +1353,15 @@ export default function PurchaseOrderDetailPage() {
                 <p className="text-muted-foreground mb-0.5">Invoices Filed</p>
                 <p className="font-medium">{(po.vendor_bills ?? []).filter((b) => b.service_report_id).length} / {po.cycle_count ?? "?"}</p>
               </div>
+              {isAmcPo && po.billing_cycle && (po.cycle_count ?? 0) > 0 && (
+                <div className="col-span-full">
+                  <AmcCycleVisitSummary
+                    cycles={(po.cycle_count ?? 0) + (po.opening_cycles ?? 0)}
+                    visits={po.amc_visits_covered ?? null}
+                    unit={CYCLE_UNIT_LABEL[po.billing_cycle]}
+                  />
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>

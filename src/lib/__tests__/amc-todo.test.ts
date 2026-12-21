@@ -33,6 +33,11 @@ describe("todoGroup", () => {
     expect(todoGroup({ report_state: state() }, "floor_manager")).toBe("due");
     expect(todoGroup({ report_state: state({ next: { cycle: 2, total: 2, from: "a", to: "b", started: false, overdueDays: 0 } }) }, "admin")).toBeNull();
   });
+  it("lists visits without a report after due work and before waiting", () => {
+    expect(todoGroup({ report_state: state({ next: null }), visits_without_report: 1 }, "office_admin")).toBe("toadd");
+    expect(todoGroup({ report_state: state({ next: null }), visits_without_report: 0 }, "office_admin")).toBeNull();
+    expect(todoGroup({ report_state: state({ next: null, bill: "payment" }), visits_without_report: 1 }, "admin")).toBe("toadd");
+  });
   it("waits on others when only approval or payment is left", () => {
     expect(todoGroup({ report_state: state({ next: null, bill: "approval" }) }, "admin")).toBe("waiting");
     expect(todoGroup({ report_state: state({ next: null, bill: "payment" }) }, "admin")).toBe("waiting");
