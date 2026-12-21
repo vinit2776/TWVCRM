@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { depositIsChaseable } from "@/lib/receivables";
+import { depositIsChaseable, depositWasRequested } from "@/lib/receivables";
 
 const LINK = "plink_ABC123";
 
@@ -46,5 +46,25 @@ describe("depositIsChaseable", () => {
     expect(depositIsChaseable("sent")).toBe(false);
     expect(depositIsChaseable(null)).toBe(false);
     expect(depositIsChaseable(undefined)).toBe(false);
+  });
+});
+
+describe("depositWasRequested", () => {
+  it("is false for an accepted deposit nobody asked for (PROP-0222)", () => {
+    expect(depositWasRequested({})).toBe(false);
+    expect(depositWasRequested({ deposit_email_sent_at: null, deposit_reminder_count: 0 })).toBe(false);
+  });
+
+  it("is true once the deposit email went out", () => {
+    expect(depositWasRequested({ deposit_email_sent_at: "2026-12-21T12:50:27Z" })).toBe(true);
+  });
+
+  it("keeps legacy deposits that were chased before the send was recorded", () => {
+    expect(depositWasRequested({ deposit_reminder_count: 3 })).toBe(true);
+  });
+
+  it("is true when parts were started or a payment was reported", () => {
+    expect(depositWasRequested({ in_parts: true })).toBe(true);
+    expect(depositWasRequested({ has_open_report: true })).toBe(true);
   });
 });

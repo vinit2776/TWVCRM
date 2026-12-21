@@ -4,7 +4,7 @@ interface PickableProposal {
   superseded_by?: string | null;
 }
 
-const DEAD = ["rejected", "expired", "superseded"];
+const DEAD = ["rejected", "expired", "superseded", "withdrawn"];
 
 /**
  * If the requested proposal has been replaced by a revision, follow the chain to

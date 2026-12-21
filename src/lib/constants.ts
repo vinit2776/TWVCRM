@@ -246,6 +246,7 @@ export const PROPOSAL_STATUSES = [
   "rejected",
   "expired",
   "superseded",
+  "withdrawn",
 ] as const;
 
 export const PROPOSAL_STATUS_LABELS: Record<string, string> = {
@@ -256,6 +257,7 @@ export const PROPOSAL_STATUS_LABELS: Record<string, string> = {
   rejected: "Rejected",
   expired: "Expired",
   superseded: "Superseded",
+  withdrawn: "Withdrawn",
 };
 
 export const PROPOSAL_STATUS_COLORS: Record<string, string> = {
@@ -266,6 +268,7 @@ export const PROPOSAL_STATUS_COLORS: Record<string, string> = {
   rejected: "bg-red-100 text-red-800",
   expired: "bg-orange-100 text-orange-800",
   superseded: "bg-slate-100 text-slate-600",
+  withdrawn: "bg-zinc-200 text-zinc-700",
 };
 
 // Content edits (line items, pricing, terms) are only allowed in these

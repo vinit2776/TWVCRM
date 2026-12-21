@@ -18,6 +18,7 @@
  */
 
 import { useState, useEffect, useMemo, useCallback, Fragment } from "react";
+import { DepositRequestHistory } from "@/components/proposals/deposit-request-history";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1895,9 +1896,10 @@ function OtherReceivablesCard({ rows, totalCount, canRecordPayment, onRecorded, 
                           size="sm"
                           variant="ghost"
                           onClick={() => setHistoryRow(r)}
-                          title="View reminder history"
+                          title={r.kind === "deposit" ? "See every deposit request and reminder sent to the customer, with the full email" : "View reminder history"}
                         >
                           <History className="h-3.5 w-3.5" />
+                          {r.kind === "deposit" && <span className="ml-1">What was sent</span>}
                         </Button>
                         {r.payment_link_url && (
                           <a
@@ -1973,6 +1975,9 @@ function OtherReminderHistoryDialog({ row, onClose }: {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // A deposit's history (request emails and reminders, with content) is loaded
+    // by DepositRequestHistory instead.
+    if (row.kind === "deposit") return;
     let cancelled = false;
     (async () => {
       try {
@@ -1985,6 +1990,22 @@ function OtherReminderHistoryDialog({ row, onClose }: {
     })();
     return () => { cancelled = true; };
   }, [row.kind, row.id]);
+
+  if (row.kind === "deposit") {
+    return (
+      <Dialog open onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>What was sent — {row.reference}</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Every deposit request and reminder sent to {row.party_name}, newest first. Open one to see the email as the customer got it.
+          </p>
+          <DepositRequestHistory proposalId={row.id} refreshKey={row.id} variant="dialog" />
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

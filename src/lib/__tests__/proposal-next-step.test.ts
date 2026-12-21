@@ -117,6 +117,9 @@ describe("proposalNextStep", () => {
     const sup = proposalNextStep({ ...base, status: "superseded", supersededBy: "p2" }, NOW);
     expect(sup.stopped).toBe(true);
     expect(sup.action?.href).toBe("/proposals/p2");
-    expect(proposalNextStep({ ...base, status: "withdrawn" }, NOW).waitingOn).toBe("Stopped: this proposal is withdrawn. Nothing more happens on it.");
+    const wd = proposalNextStep({ ...base, status: "withdrawn", withdrawalReason: "Duplicate of PROP-0223" }, NOW);
+    expect(wd.stopped).toBe(true);
+    expect(wd.waitingOn).toMatch(/withdrawn \(Duplicate of PROP-0223\).*can't be revived/);
+    expect(proposalNextStep({ ...base, status: "withdrawn", withdrawnRefundDue: 75000 }, NOW).waitingOn).toMatch(/75,000 received on it must be refunded/);
   });
 });
