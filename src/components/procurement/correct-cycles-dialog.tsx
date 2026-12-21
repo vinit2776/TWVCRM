@@ -84,6 +84,7 @@ export function CorrectCyclesDialog({ open, onOpenChange, po, reportCycles, bill
     terminated: !!po.amc_terminated_at,
     poStatus: po.status,
     touched,
+    totalCycles: schedule.length,
     splitAfter: isSplit(po) ? Number(po.cycle_split_after) : null,
     bills: billCount,
     visitsUsed: Number(po.amc_visits_used ?? 0),

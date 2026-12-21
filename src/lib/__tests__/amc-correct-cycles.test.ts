@@ -48,7 +48,7 @@ describe("spreadVisits", () => {
 });
 
 describe("correctionBlocker", () => {
-  const ok = { terminated: false, poStatus: "ordered", touched: 0, splitAfter: null, bills: 0, visitsUsed: 1, newVisits: 4 };
+  const ok = { terminated: false, poStatus: "ordered", touched: 0, totalCycles: 4, splitAfter: null, bills: 0, visitsUsed: 1, newVisits: 4 };
   it("is clear for an untouched contract and for a running one", () => {
     expect(correctionBlocker(ok)).toBeNull();
     expect(correctionBlocker({ ...ok, touched: 2 })).toBeNull();
@@ -56,6 +56,10 @@ describe("correctionBlocker", () => {
   it("blocks a terminated or unordered contract", () => {
     expect(correctionBlocker({ ...ok, terminated: true })).toContain("terminated");
     expect(correctionBlocker({ ...ok, poStatus: "pending" })).toContain("ordered");
+  });
+  it("blocks a contract whose every cycle already has something filed", () => {
+    expect(correctionBlocker({ ...ok, touched: 4 })).toContain("Every cycle");
+    expect(correctionBlocker({ ...ok, touched: 3 })).toBeNull();
   });
   it("blocks an invoice with no report to anchor it", () => {
     expect(correctionBlocker({ ...ok, bills: 1 })).toContain("invoice");

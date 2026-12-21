@@ -74,6 +74,8 @@ export interface BlockerFacts {
   poStatus: string;
   /** The highest cycle number with an opening entry or a service report; 0 when nothing is filed. */
   touched: number;
+  /** Cycles in the contract as it stands. */
+  totalCycles: number;
   /** Cycles that kept the old payment cycle after an earlier change; null when never changed. */
   splitAfter: number | null;
   /** Invoices on the contract that are not withdrawn. */
@@ -88,6 +90,9 @@ export function correctionBlocker(f: BlockerFacts): string | null {
   if (f.poStatus !== "ordered") return "Only a contract that is ordered can be corrected.";
   if (f.splitAfter != null && f.touched > f.splitAfter) {
     return "This contract was already changed once, and its new cycles have a report. A contract can be changed once.";
+  }
+  if (f.splitAfter == null && f.touched > 0 && f.touched >= f.totalCycles) {
+    return "Every cycle of this contract already has something filed, so there is nothing left to change.";
   }
   if (f.touched === 0 && f.bills > 0) return "An invoice is already filed against this contract without a report, so its cycles cannot be re-split.";
   if (f.newVisits != null && f.newVisits < f.visitsUsed) {

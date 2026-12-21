@@ -5,7 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { SERVICE_PO_BILLING_CYCLES } from "@/lib/constants";
 import { CYCLE_ITEM_UNIT } from "@/lib/procurement/amc-billing";
 import { canCorrectCycles, correctionBlocker, planAnyCorrection, touchedCycles } from "@/lib/procurement/amc-correct-cycles";
-import { isSplit } from "@/lib/procurement/amc-schedule";
+import { isSplit, poSchedule } from "@/lib/procurement/amc-schedule";
 
 const schema = z.object({
   billing_cycle: z.enum(SERVICE_PO_BILLING_CYCLES),
@@ -62,6 +62,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     terminated: !!po.amc_terminated_at,
     poStatus: po.status,
     touched,
+    totalCycles: poSchedule(po).length,
     splitAfter: isSplit(po) ? Number(po.cycle_split_after) : null,
     bills: billCount ?? 0,
     visitsUsed: Number(po.amc_visits_used ?? 0),
@@ -97,7 +98,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     lineUpdate = (l) => ({ quantity_ordered: plan.newCount, unit: CYCLE_ITEM_UNIT[input.billing_cycle], unit_price: Math.round((l.total / plan.newCount) * 100) / 100 });
   } else {
-    lineUpdate = (l) => ({ quantity_ordered: 1, unit: "contract", unit_price: l.total });
+    lineUpdate = (l) => ({ quantity_ordered: 1, unit: "lumpsum", unit_price: l.total });
   }
 
   // Lines first, then the contract; if the contract fails the lines go back as they were.
