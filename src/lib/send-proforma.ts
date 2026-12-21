@@ -29,6 +29,7 @@ import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from 
 import { computeGstAndRounding } from "@/lib/gst-math";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
 import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
+import { RAZORPAY_NEW_LINK_NOTE, type SendPreview } from "@/lib/send-preview";
 
 /** Per-call timeout (ms) for outbound HTTP and the Resend SDK send. A single
  *  slow/hung Razorpay or email call must not stall the whole batch loop. */
@@ -65,7 +66,21 @@ export interface DispatchResult {
   /** communications_log row for the email send, if one was attempted — lets the
    *  caller show a post-send confirmation with the exact content that was sent. */
   commLogEntry?: CommunicationLogEntry | null;
+  /** Set only by a preview run: the email exactly as a send would build it. */
+  preview?: SendPreview;
   error?: string;
+}
+
+export interface DispatchOptions {
+  /**
+   * Build the email exactly as a send would and return it as `preview`, with
+   * no side effect: no Razorpay link, no PDF build or upload, no email, no
+   * log, no statement update. The PDF itself is previewed separately by
+   * /proforma-pdf?preview=1, which uses the same PDF generator.
+   */
+  preview?: boolean;
+  /** Preview a send that will make a fresh payment link (reissue-payment-link). */
+  previewNewLink?: boolean;
 }
 
 /**
@@ -86,7 +101,9 @@ export async function dispatchProforma(
   dispatchedBy: string | null = null,
   additionalCc: string[] = [],
   toOverride: string[] = [],
+  opts: DispatchOptions = {},
 ): Promise<DispatchResult> {
+  const isPreview = opts.preview === true;
   // ── Fetch statement with contract + lead (or proposal + lead, for a PI that ──
   // hasn't converted into a contract yet) ─────────────────────────────────────
   const { data: statement, error: fetchErr } = await adminSupabase
@@ -204,8 +221,12 @@ export async function dispatchProforma(
   // ── Create or reuse Razorpay payment link ───────────────────────────────
   let razorpayLinkId: string | null = (statement.razorpay_payment_link_id as string | null) || null;
   let razorpayLinkUrl: string | null = (statement.razorpay_payment_link_url as string | null) || null;
+  // A preview never makes a link. It shows the email with a placeholder link
+  // where the send would make one, and says Razorpay will message the customer.
+  const previewMakesLink = isPreview && rzpEnabled && !!rzpKeyId && !!rzpKeySecret && (opts.previewNewLink === true || !razorpayLinkId);
+  if (previewMakesLink) razorpayLinkUrl = "https://rzp.io/(made-when-you-send)";
 
-  if (!razorpayLinkId) {
+  if (!razorpayLinkId && !isPreview) {
     try {
       if (rzpEnabled && rzpKeyId && rzpKeySecret) {
         const auth = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
@@ -304,6 +325,11 @@ export async function dispatchProforma(
   }
 
   // ── Generate PDF ─────────────────────────────────────────────────────────
+  // Skipped in a preview: the PDF has its own preview route, and building one
+  // here would also upload it over the stored copy.
+  let pdfBuffer = Buffer.alloc(0);
+  const storagePath = `proforma/${proformaRef.replace(/\//g, "-")}.pdf`;
+  if (!isPreview) {
   let razorpayQrBase64: string | undefined;
   const linkExpiry = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
   const razorpayExpiry = linkExpiry.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
@@ -356,16 +382,16 @@ export async function dispatchProforma(
   };
 
   const doc = generateGstInvoicePDF(invoiceData);
-  let pdfBuffer = Buffer.from(doc.output("arraybuffer"));
+  pdfBuffer = Buffer.from(doc.output("arraybuffer"));
   if (supportingDocs.length > 0) {
     pdfBuffer = await mergeSupportingDocuments(adminSupabase, pdfBuffer, supportingDocs, { strict: strictDocs });
   }
 
   // Upload PDF to storage
-  const storagePath = `proforma/${proformaRef.replace(/\//g, "-")}.pdf`;
   await adminSupabase.storage
     .from("crm-documents")
     .upload(storagePath, pdfBuffer, { contentType: "application/pdf", upsert: true });
+  }
 
   // ── Send email ────────────────────────────────────────────────────────────
   const appBaseUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || "https://twv-crm.vercel.app").trim();
@@ -438,6 +464,33 @@ export async function dispatchProforma(
   let emailedSuccessfully = false;
   let emailError: string | null = null;
   const emailSubject = `Proforma Invoice ${proformaRef} — ${partyRef} — The WorkVilla`;
+
+  if (isPreview) {
+    const ccList = additionalCc.filter(Boolean);
+    return {
+      success: true,
+      proformaRef,
+      totalAmount,
+      razorpayLinkUrl: previewMakesLink ? null : razorpayLinkUrl,
+      emailedTo: null,
+      emailSkipped: toList.length === 0,
+      noContact,
+      preview: {
+        ...(toList.length > 0
+          ? {
+              email: {
+                to: toList.join(", "),
+                cc: ccList,
+                subject: emailSubject,
+                html: emailHtml,
+                attachments: [`Proforma-${proformaRef.replace(/\//g, "-")}.pdf`],
+              },
+            }
+          : {}),
+        ...(previewMakesLink ? { razorpay: RAZORPAY_NEW_LINK_NOTE } : {}),
+      },
+    };
+  }
 
   if (toList.length > 0) {
     try {

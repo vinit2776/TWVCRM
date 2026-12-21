@@ -19,7 +19,8 @@
 
 import { useState, useEffect, useMemo, useCallback, Fragment } from "react";
 import { DepositRequestHistory } from "@/components/proposals/deposit-request-history";
-import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
+import { SendPreviewPanel } from "@/components/shared/send-preview-panel";
+import type { SendPreview } from "@/lib/send-preview";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -426,6 +427,41 @@ export default function AccountsReceivablePage() {
   // All addresses on file (primary contact email + lead billing_emails) default
   // checked; user can uncheck one-off for a specific send.
   const [resendRecipients, setResendRecipients] = useState<Set<string>>(new Set());
+  // The proforma email as this resend will build it, from the send route's
+  // own preview mode. GST invoice resends get theirs in a later change.
+  const [resendPreview, setResendPreview] = useState<SendPreview | null>(null);
+  const [resendPreviewError, setResendPreviewError] = useState<string | null>(null);
+  const [resendPreviewLoading, setResendPreviewLoading] = useState(false);
+  const resendPreviewKey = JSON.stringify([resendRow?.id, Array.from(resendRecipients), resendCc, resendNewLink]);
+  useEffect(() => {
+    if (!resendRow || resendRow.gst_invoice_number || resendRecipients.size === 0) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setResendPreviewLoading(true);
+      try {
+        const cc = resendCc.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+        const res = await fetch(
+          `/api/billing-statements/${resendRow.id}/${resendNewLink ? "reissue-payment-link" : "send-proforma"}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ preview: true, to: Array.from(resendRecipients), cc: cc.length ? cc : undefined }),
+          },
+        );
+        const json = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && json?.preview) { setResendPreview(json.preview); setResendPreviewError(null); }
+        else setResendPreviewError(json?.previewUnavailable || json?.error || `HTTP ${res.status}`);
+      } catch {
+        if (!cancelled) setResendPreviewError("network error");
+      } finally {
+        if (!cancelled) setResendPreviewLoading(false);
+      }
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+    // resendPreviewKey stands in for the row, recipients, CC and link choice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resendPreviewKey]);
 
   // History drawer state — also opened from the Paid tab (PaidStatementsPanel),
   // so the shape is the minimal subset both callers can supply. Fetching and
@@ -801,6 +837,8 @@ export default function AccountsReceivablePage() {
 
   const openResendDialog = (row: ReceivableRow) => {
     setResendRow(row);
+    setResendPreview(null);
+    setResendPreviewError(null);
     setResendCc("");
     setResendNewLink(false);
     setResendRecipients(new Set(candidateRecipients(partyOf(row).lead)));
@@ -1592,7 +1630,6 @@ export default function AccountsReceivablePage() {
                       </span>
                     </label>
                   </div>
-                  {resendNewLink && <RazorpayNote />}
                 </div>
               )}
               <div>
@@ -1604,6 +1641,9 @@ export default function AccountsReceivablePage() {
                 />
                 <p className="text-xs text-muted-foreground mt-1">Separate multiple addresses with commas</p>
               </div>
+              {!resendRow.gst_invoice_number && resendRecipients.size > 0 && (
+                <SendPreviewPanel preview={resendPreview} loading={resendPreviewLoading} error={resendPreviewError} />
+              )}
             </div>
           )}
           <DialogFooter>
