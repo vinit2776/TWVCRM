@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { APPROVAL_EXPIRY_MS, expiryOf, itemIdOf, lapsesWithin, pinKey, withExpiry, wouldLapse, type Pin } from "@/lib/approval-expiry";
+import { APPROVAL_EXPIRY_MS, dayCountOf, expiryOf, itemIdOf, lapsesWithin, pinKey, withExpiry, wouldLapse, type Pin } from "@/lib/approval-expiry";
 import type { WaitingItem } from "@/lib/waiting-for-me-types";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -91,5 +91,20 @@ describe("wouldLapse / lapsesWithin", () => {
   });
   it("does not count items further out than the window", () => {
     expect(lapsesWithin({ expires_at: new Date(NOW + 4 * DAY).toISOString() }, 3, NOW)).toBe(false);
+  });
+});
+
+describe("dayCountOf", () => {
+  const at = (daysAgo: number) => new Date(NOW - daysAgo * DAY).toISOString();
+  const clocked = (daysAgo: number) => ({ clock_at: at(daysAgo), expires_at: new Date(NOW - daysAgo * DAY + APPROVAL_EXPIRY_MS).toISOString() });
+
+  it("counts the first day as day 1", () => {
+    expect(dayCountOf(clocked(0), NOW)).toBe("Day 1 of 14");
+  });
+  it("keeps counting past 14 while expiry is off", () => {
+    expect(dayCountOf(clocked(45.5), NOW)).toBe("Day 46 of 14");
+  });
+  it("shows nothing for items that never lapse or are pinned", () => {
+    expect(dayCountOf({ clock_at: at(3), expires_at: null }, NOW)).toBeNull();
   });
 });
