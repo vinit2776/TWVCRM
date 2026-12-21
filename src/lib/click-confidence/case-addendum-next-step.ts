@@ -8,7 +8,7 @@
  *
  * Who acts (from the addendum routes):
  *   - Draft, edit, submit, upload the signed copy, send the fee link: admin, manager or sales rep.
- *   - Approve: admin, manager or sales rep (not their own draft, unless admin).
+ *   - Approve: admin, manager or sales rep (a manager cannot approve their own draft; an admin or sales rep can).
  *   - Confirm the fee: accounts or admin, from the invoice's payment report.
  *   - Stamp and seal, Apply: admin.
  *
@@ -83,7 +83,7 @@ export function caseAddendumNextStep(f: CaseAddendumFacts, now: Date = new Date(
   }
   if (s === "pending_approval") {
     return open(1, "sales_approver", "To read the wording and approve it, or send it back with a note.",
-      "Approve, or Send back with what to change. You cannot approve your own draft unless you are an admin.", f.statusSince, APPROVE_LATE_DAYS);
+      "Approve, or Send back with what to change. A manager cannot approve their own draft.", f.statusSince, APPROVE_LATE_DAYS);
   }
 
   // Approved onwards: the fee and the signed copy, in either order.

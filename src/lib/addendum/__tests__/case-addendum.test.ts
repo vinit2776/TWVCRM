@@ -34,8 +34,8 @@ describe("roles", () => {
     expect(canWaiveCaseAddendumFee("manager")).toBe(true);
     expect(canApproveCaseAddendum("accounts")).toBe(false);
   });
-  it("stops anyone but an admin approving their own draft", () => {
-    expect(approvalBlockedReason({ id: "u1", role: "sales_rep" }, "u1")).toMatch(/own draft/);
+  it("lets an admin or a sales rep approve their own draft, but not a manager", () => {
+    expect(approvalBlockedReason({ id: "u1", role: "sales_rep" }, "u1")).toBeNull();
     expect(approvalBlockedReason({ id: "u1", role: "manager" }, "u1")).toMatch(/own draft/);
     expect(approvalBlockedReason({ id: "u1", role: "admin" }, "u1")).toBeNull();
     expect(approvalBlockedReason({ id: "u2", role: "sales_rep" }, "u1")).toBeNull();

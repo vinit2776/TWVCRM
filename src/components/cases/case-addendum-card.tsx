@@ -354,7 +354,7 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
       {status === "pending_approval" && (canApproveCaseAddendum(userRole) ? (
         <div className="space-y-2 rounded-md border bg-slate-50 p-3">
           <p className="text-sm">Read the wording, then approve it or send it back. Approving locks the text and raises the fee invoice.</p>
-          <p className="text-muted-foreground text-xs">Another person approves, unless you are an admin.</p>
+          <p className="text-muted-foreground text-xs">A sales rep or an admin can approve their own draft. A manager needs someone else to approve it.</p>
           {sendingBack && <Input placeholder="What should change?" value={note} onChange={(e) => setNote(e.target.value)} />}
           <div className="flex gap-2">
             <Button size="sm" disabled={busy} onClick={() => act({ action: "approve" }, "Approved. The fee invoice is raised. Print the PDF for the customer to sign.")}>Approve</Button>

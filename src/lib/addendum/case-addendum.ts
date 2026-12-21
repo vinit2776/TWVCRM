@@ -19,11 +19,14 @@ export const canApproveCaseAddendum = (role: string | null | undefined) => inRol
 export const canWaiveCaseAddendumFee = (role: string | null | undefined) => inRoles(CASE_ADDENDUM_FEE_WAIVER_ROLES, role);
 export const canSealCaseAddendum = (role: string | null | undefined) => inRoles(CASE_ADDENDUM_SEAL_ROLES, role);
 
-/** Reason someone may not approve this draft, or null. Another person must approve, except an admin. */
+/** Roles that may approve a draft they wrote themselves. A sales rep may, for now (owner decision); a manager may not yet. */
+export const CASE_ADDENDUM_SELF_APPROVE_ROLES = ["admin", "sales_rep"] as const;
+
+/** Reason someone may not approve this draft, or null. Another person approves, except the roles allowed to approve their own. */
 export function approvalBlockedReason(actor: { id: string; role: string | null | undefined }, createdBy: string | null | undefined): string | null {
   if (!canApproveCaseAddendum(actor.role)) return "Only a sales rep, manager or admin can approve";
-  if (createdBy && createdBy === actor.id && actor.role !== "admin") {
-    return "You cannot approve your own draft. Ask another sales rep, a manager or an admin.";
+  if (createdBy && createdBy === actor.id && !inRoles(CASE_ADDENDUM_SELF_APPROVE_ROLES, actor.role)) {
+    return "You cannot approve your own draft. Ask a sales rep, another manager or an admin.";
   }
   return null;
 }
