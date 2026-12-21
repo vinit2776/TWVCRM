@@ -340,7 +340,12 @@ export function rentGapReason(opts: {
   return "No rent invoice — check the contract";
 }
 
-async function getRentGaps(supabase: SupabaseClient): Promise<InternalRow[]> {
+/**
+ * Every rent month no issued statement covers, one row per (contract, month).
+ * Exported so the Billing Reconciliation report flags exactly the same months
+ * as Billing → Unbilled — the two must never disagree about what was missed.
+ */
+export async function getRentGaps(supabase: SupabaseClient): Promise<Array<UnbilledRow & { sortKey: string }>> {
   const today = istTodayYmd();
 
   // 1. Eligible contracts — deliberately wider than "billable now": this is
@@ -369,7 +374,7 @@ async function getRentGaps(supabase: SupabaseClient): Promise<InternalRow[]> {
   // 3. One statements query for every id across every chain.
   const { data: statements } = await supabase
     .from("billing_statements")
-    .select("contract_id, billed_on_behalf_of_contract_id, statement_type, period_start, period_end, prepaid_month, prepaid_year, voided_at")
+    .select("contract_id, billed_on_behalf_of_contract_id, statement_type, status, period_start, period_end, prepaid_month, prepaid_year, voided_at")
     .in("contract_id", [...allChainIds]);
 
   const statementsByContract = new Map<string, RentCoverage[]>();

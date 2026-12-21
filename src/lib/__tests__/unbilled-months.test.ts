@@ -457,3 +457,72 @@ describe("unbilledMonths — proposal pro-rata as coverage", () => {
       .toEqual([{ year: 2026, month: 11 }]);
   });
 });
+
+/**
+ * A draft is not an invoice. TWV-C-0123's October 2026 was never billed: a void
+ * re-issue left an unsent draft (TWV-BS-0443) on its parent, tagged for the
+ * renewal, and the detector counted it as billed — so neither Billing →
+ * Unbilled nor the reconciliation report ever showed the month.
+ */
+describe("unbilledMonths — drafts and discarded statements", () => {
+  const RENEWAL = "child-0123";
+  const PARENT = "parent-0020";
+  const base = {
+    startDate: "2026-08-15",
+    endDate: "2027-08-14",
+    createdAt: "2026-08-10T09:35:00Z",
+    today: "2026-12-21",
+    contractId: RENEWAL,
+    contractStatus: "active",
+  };
+  const stmt = (contractId: string, month: number, status: string, onBehalf: string | null = null): RentCoverage => ({
+    statement_type: "rent",
+    period_start: `2026-${String(month).padStart(2, "0")}-01`,
+    period_end: `2026-${String(month).padStart(2, "0")}-28`,
+    prepaid_month: month,
+    prepaid_year: 2026,
+    voided_at: null,
+    status,
+    contract_id: contractId,
+    billed_on_behalf_of_contract_id: onBehalf,
+  });
+  const issuedSepNovDec = [
+    stmt(PARENT, 9, "finalized"),
+    stmt(RENEWAL, 11, "exported"),
+    stmt(RENEWAL, 12, "exported"),
+  ];
+
+  it("a past-month draft on the parent does not hide the renewal's missed month (TWV-C-0123)", () => {
+    expect(unbilledMonths({
+      ...base,
+      statements: [...issuedSepNovDec, stmt(PARENT, 10, "draft", RENEWAL)],
+    })).toEqual([{ year: 2026, month: 10 }]);
+  });
+
+  it("a past-month draft on the contract itself is a missed month", () => {
+    expect(unbilledMonths({
+      ...base,
+      statements: [...issuedSepNovDec, stmt(RENEWAL, 10, "draft")],
+    })).toEqual([{ year: 2026, month: 10 }]);
+  });
+
+  it("a current-month draft still counts — it is listed as ready to send", () => {
+    expect(unbilledMonths({
+      ...base,
+      statements: [stmt(PARENT, 9, "finalized"), stmt(RENEWAL, 10, "exported"), stmt(RENEWAL, 11, "exported"), stmt(RENEWAL, 12, "draft")],
+    })).toEqual([]);
+  });
+
+  it("a discarded statement never counts", () => {
+    expect(unbilledMonths({
+      ...base,
+      statements: [...issuedSepNovDec, stmt(RENEWAL, 10, "discarded")],
+    })).toEqual([{ year: 2026, month: 10 }]);
+  });
+
+  it("a statement without a status is treated as issued (older callers)", () => {
+    const { status: _status, ...noStatus } = stmt(RENEWAL, 10, "draft");
+    void _status;
+    expect(unbilledMonths({ ...base, statements: [...issuedSepNovDec, noStatus] })).toEqual([]);
+  });
+});

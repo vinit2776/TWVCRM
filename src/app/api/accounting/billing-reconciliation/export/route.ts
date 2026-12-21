@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { buildBillingReconciliationReport, type ReconciliationCell, type ReconciliationCellType } from "@/lib/billing-reconciliation";
 import { todayIst } from "@/lib/receivables";
 
@@ -16,11 +16,13 @@ const FILL: Record<ReconciliationCellType, string> = {
   terminated: "FFEDEDED",
   renewed_out: "FFDCE6F1",
   not_started: "FFEDEDED",
+  missed: "FFFFC7CE",
 };
 const FONT_COLOR: Partial<Record<ReconciliationCellType, string>> = {
   paid: "FF006100",
   partial: "FF9C6500",
   unpaid: "FF9C0006",
+  missed: "FF9C0006",
   renewed_out: "FF1F4E78",
 };
 
@@ -56,7 +58,7 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const report = await buildBillingReconciliationReport(supabase);
+  const report = await buildBillingReconciliationReport(supabase, { gapClient: createAdminClient() });
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "TWV CRM";
@@ -66,7 +68,7 @@ export async function GET(_req: NextRequest) {
   const monthHeaders = report.months.map((m) =>
     new Date(m.year, m.month - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "2-digit" })
   );
-  const headerRow = sheet.addRow(["Contract", "Company", "Status", "Carried Fwd", ...monthHeaders, "12-Mo Total"]);
+  const headerRow = sheet.addRow(["Contract", "Company", "Status", "Carried Fwd", "Never Billed", ...monthHeaders, "12-Mo Total"]);
   headerRow.font = { bold: true };
   headerRow.eachCell((cell) => {
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
@@ -89,6 +91,7 @@ export async function GET(_req: NextRequest) {
     const fontColor = FONT_COLOR[cell.type];
     if (fontColor) target.font = { color: { argb: fontColor } };
     if (cell.invoiceNumber) target.note = `Invoice: ${cell.invoiceNumber}`;
+    else if (cell.type === "missed") target.note = "Never invoiced — estimated rent. Raise it from the contract or Billing → Unbilled.";
     else if (cell.type === "partial") target.note = `Collected ₹${Math.round(cell.collected).toLocaleString("en-IN")} of ₹${Math.round(cell.amount).toLocaleString("en-IN")}`;
   };
 
@@ -112,23 +115,30 @@ export async function GET(_req: NextRequest) {
       ]);
       writeTotalCell(row, 4, contract.carriedForward.amount, contract.carriedForward.owed);
       if (contract.carriedForward.count > 0) row.getCell(4).note = `${contract.carriedForward.count} statement${contract.carriedForward.count === 1 ? "" : "s"} from before this window`;
-      contract.cells.forEach((cell, i) => writeAmountCell(row, 5 + i, cell));
-      writeTotalCell(row, 5 + contract.cells.length, contract.rowTotalAmount, contract.rowTotalOwed);
+      writeTotalCell(row, 5, contract.neverBilled.amount, 0);
+      if (contract.neverBilled.months.length > 0) {
+        row.getCell(5).note = `Never invoiced (estimated): ${contract.neverBilled.months.join(", ")}`;
+        row.getCell(5).font = { color: { argb: "FF9C0006" } };
+      }
+      contract.cells.forEach((cell, i) => writeAmountCell(row, 6 + i, cell));
+      writeTotalCell(row, 6 + contract.cells.length, contract.rowTotalAmount, contract.rowTotalOwed);
     }
 
     const subtotalRow = sheet.addRow([`${group.locationName} total`, "", ""]);
     subtotalRow.font = { bold: true };
     writeTotalCell(subtotalRow, 4, group.carriedForwardTotal.amount, group.carriedForwardTotal.owed);
-    group.monthlyTotals.forEach((t, i) => writeTotalCell(subtotalRow, 5 + i, t.amount, t.owed));
-    writeTotalCell(subtotalRow, 5 + group.monthlyTotals.length, group.totalAmount, group.totalOwed);
+    writeTotalCell(subtotalRow, 5, group.neverBilledTotal, 0);
+    group.monthlyTotals.forEach((t, i) => writeTotalCell(subtotalRow, 6 + i, t.amount, t.owed));
+    writeTotalCell(subtotalRow, 6 + group.monthlyTotals.length, group.totalAmount, group.totalOwed);
     subtotalRow.eachCell((cell) => { if (!cell.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } }; });
   }
 
   const overallRow = sheet.addRow([`Overall total · ${report.groups.length} center${report.groups.length === 1 ? "" : "s"}`, "", ""]);
   overallRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
   writeTotalCell(overallRow, 4, report.overall.carriedForwardTotal.amount, report.overall.carriedForwardTotal.owed);
-  report.overall.monthlyTotals.forEach((t, i) => writeTotalCell(overallRow, 5 + i, t.amount, t.owed));
-  writeTotalCell(overallRow, 5 + report.overall.monthlyTotals.length, report.overall.totalAmount, report.overall.totalOwed);
+  writeTotalCell(overallRow, 5, report.overall.neverBilledTotal, 0);
+  report.overall.monthlyTotals.forEach((t, i) => writeTotalCell(overallRow, 6 + i, t.amount, t.owed));
+  writeTotalCell(overallRow, 6 + report.overall.monthlyTotals.length, report.overall.totalAmount, report.overall.totalOwed);
   overallRow.eachCell((cell) => {
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
     if (!cell.font) cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
@@ -138,7 +148,7 @@ export async function GET(_req: NextRequest) {
   sheet.getColumn(2).width = 28;
   sheet.getColumn(3).width = 16;
   sheet.getColumn(4).width = 16;
-  for (let i = 5; i <= 5 + report.months.length; i++) sheet.getColumn(i).width = 16;
+  for (let i = 5; i <= 6 + report.months.length; i++) sheet.getColumn(i).width = 16;
   sheet.views = [{ state: "frozen", xSplit: 4, ySplit: 1 }];
 
   const buffer = await workbook.xlsx.writeBuffer();
