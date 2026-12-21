@@ -1,6 +1,6 @@
 /**
  * A regenerated Leave & License agreement keeps everything that was typed into the previous one,
- * except what the case owns (client address and commercial terms) and fields left blank.
+ * except what the case owns (client identity, client address and commercial terms) and fields left blank.
  * The case row has no columns for some of those fields (nature of business, witnesses, e-stamp
  * value), and rebuilding from the case alone wiped them.
  *
@@ -41,6 +41,18 @@ const TERM_KEYS = new Set([
   "renewal_escalation_percentage",
 ]);
 
+// Who the client is lives on the case, and a name or entity type change is made there (an addendum once the agreement is signed).
+// An old copy must never hide it, so these always come from the case, even when the case value is blank.
+const IDENTITY_KEYS = new Set([
+  "client_name",
+  "client_company_name",
+  "client_entity_type",
+  "entity_type_label",
+  "client_gst_number",
+  "client_pan_number",
+  "client_cin_number",
+]);
+
 // Refreshed from the case when the case address moved on since this agreement was generated.
 const ADDRESS_KEYS = ["client_address", "location_name", "location_address", "property_address"];
 
@@ -56,7 +68,7 @@ export function carryOverLeaveLicenseVariables<T extends object>(
   const caseHasAddress = !isBlank((fresh as { client_address?: unknown }).client_address);
   const kept: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(previous)) {
-    if (SYSTEM_KEYS.has(key) || TERM_KEYS.has(key)) continue;
+    if (SYSTEM_KEYS.has(key) || TERM_KEYS.has(key) || IDENTITY_KEYS.has(key)) continue;
     if (addressMoved && ADDRESS_KEYS.includes(key)) continue;
     // The send and sign checks compare this with the case, so an old copy can never pass them.
     if (key === "client_address" && caseHasAddress) continue;

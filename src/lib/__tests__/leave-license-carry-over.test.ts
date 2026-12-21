@@ -20,15 +20,42 @@ describe("carryOverLeaveLicenseVariables", () => {
 
   it("keeps every typed value, including ones the case does not hold", () => {
     const out = carryOverLeaveLicenseVariables(fresh, {
-      client_name: "Edited Name",
       nature_of_business: "Trading of garments",
       witness_1_name: "Asha",
       estamp_value: 300,
     });
-    expect(out.client_name).toBe("Edited Name");
     expect(out.nature_of_business).toBe("Trading of garments");
     expect((out as Record<string, unknown>).witness_1_name).toBe("Asha");
     expect((out as Record<string, unknown>).estamp_value).toBe(300);
+  });
+
+  it("takes who the client is from the case, so a name or entity type change shows up", () => {
+    const identity = {
+      client_name: "Zafroon",
+      client_company_name: "Zafroon Private Limited",
+      client_entity_type: "pvt_ltd",
+      entity_type_label: "Private Limited",
+      client_gst_number: "33AAAAA0000A1Z5",
+      client_pan_number: "AAAAA0000A",
+      client_cin_number: "U00000TN2026PTC000000",
+    };
+    const out = carryOverLeaveLicenseVariables({ ...fresh, ...identity }, {
+      client_name: "Old Name",
+      client_company_name: "",
+      client_entity_type: "individual",
+      entity_type_label: "Individual",
+      client_gst_number: "",
+      client_pan_number: "OLDPA1234X",
+      client_cin_number: "",
+      nature_of_business: "Trading of garments",
+    });
+    expect(out).toMatchObject(identity);
+    expect(out.nature_of_business).toBe("Trading of garments");
+  });
+
+  it("uses the case's blank over an old copy when the case cleared an identifier", () => {
+    const out = carryOverLeaveLicenseVariables({ ...fresh, client_gst_number: "" }, { client_gst_number: "33OLD" });
+    expect((out as Record<string, unknown>).client_gst_number).toBe("");
   });
 
   it("takes the commercial terms from the case, including a zero", () => {
@@ -77,11 +104,11 @@ describe("carryOverLeaveLicenseVariables", () => {
       client_address: "Old address",
       location_address: "Old office",
       address_reset_at: "2026-11-01",
-      client_name: "Edited Name",
+      nature_of_business: "Trading of garments",
     });
     expect(out.client_address).toBe("New case address");
     expect(out.location_address).toBe("New office address");
-    expect(out.client_name).toBe("Edited Name");
+    expect(out.nature_of_business).toBe("Trading of garments");
   });
 
   // A draft generated before the address was entered used to stay locked for good.
