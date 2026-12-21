@@ -3,7 +3,10 @@ import { createAdminClient } from "@/lib/supabase/server";
 import { withCronHealth } from "@/lib/cron-ping";
 
 // Runs 1st of month at 08:00 IST (02:30 UTC)
-// Idempotent — ON CONFLICT (lease_id, payment_month) DO NOTHING
+// Idempotent — a lease that already has a row for the month (any status) is skipped.
+// That includes a CANCELLED row: since 00831 the unique index ignores cancelled
+// rows, so the insert alone would re-create a month an admin dismissed. Bringing a
+// cancelled month back is a person's decision (Add Payment Entry on the lease page).
 //
 // Blanket auto-approval rules (checked at generation time):
 //   1. approval_mode must be "blanket"
@@ -62,6 +65,15 @@ async function handler(request: NextRequest) {
   if (leaseErr) return NextResponse.json({ error: leaseErr.message }, { status: 500 });
   if (!leases?.length) return NextResponse.json({ generated: 0 });
 
+  // Leases that already have any row for this month, cancelled ones included.
+  const { data: existingRows, error: existingErr } = await admin
+    .from("lease_payments")
+    .select("lease_id")
+    .eq("payment_month", paymentMonth)
+    .in("lease_id", leases.map((l) => l.id));
+  if (existingErr) return NextResponse.json({ error: existingErr.message }, { status: 500 });
+  const alreadyHasMonth = new Set((existingRows ?? []).map((r) => r.lease_id as string));
+
   let generated = 0;
   let skipped = 0;
   let failed = 0;
@@ -85,6 +97,10 @@ async function handler(request: NextRequest) {
   }
 
   for (const lease of leases) {
+    if (alreadyHasMonth.has(lease.id)) {
+      skipped++;
+      continue;
+    }
     const tdsRate   = lease.tds_rate ?? 10;
     const grossRent = lease.base_rent_amount;
     const tdsAmount = Math.round(grossRent * tdsRate / 100);

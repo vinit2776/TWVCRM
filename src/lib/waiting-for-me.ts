@@ -753,7 +753,8 @@ export async function loadWaitingForMe(
       ),
     );
 
-  // 19b. Rent on hold — shown apart, for reference; Lift hold returns it to the list above.
+  // 19b. Rent on hold — shown apart, for reference; Lift hold returns it to the list
+  // above, Cancel dismisses the month for good (it can be added again on the lease page).
   if (isAdmin)
     jobs.push(
       (async () => {
@@ -780,6 +781,7 @@ export async function loadWaitingForMe(
                 ...fact("Month", str(r.payment_month)),
               ],
               lift_hold: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/lift-hold`),
+              cancel: post(`/api/rent-management/leases/${r.lease_id}/payments/${r.id}/cancel`),
             }),
           );
         }

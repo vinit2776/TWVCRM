@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft, Edit, Plus, CheckCircle, PauseCircle, TrendingUp,
-  FileText, Wrench, ExternalLink, PlayCircle,
+  FileText, Wrench, ExternalLink, PlayCircle, XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -70,6 +70,8 @@ export default function LeaseDetailPage() {
     payment_month: "", due_date: "", gross_rent_amount: "", tds_amount: "", notes: "",
   });
   const [holdReason, setHoldReason] = useState("");
+  const [cancelDialog, setCancelDialog] = useState<{ open: boolean; paymentId: string | null; month: string }>({ open: false, paymentId: null, month: "" });
+  const [cancelReason, setCancelReason] = useState("");
   const [escalationForm, setEscalationForm] = useState({
     effective_date: "", escalation_type: "percentage", escalation_value: "",
     new_amount: "", notes: "",
@@ -195,6 +197,27 @@ export default function LeaseDetailPage() {
     } else {
       const err = await r.json();
       toast.error(err.error || "Failed to record payment");
+    }
+  }
+
+  async function handleCancel() {
+    if (!cancelDialog.paymentId || !cancelReason.trim()) return;
+    setSubmitting(true);
+    const r = await fetch(`/api/rent-management/leases/${id}/payments/${cancelDialog.paymentId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: cancelReason }),
+    });
+    setSubmitting(false);
+    if (r.ok) {
+      toast.success("Payment cancelled — add the month again with Add Payment Entry if it is still owed");
+      setCancelDialog({ open: false, paymentId: null, month: "" });
+      setCancelReason("");
+      const updated = await fetch(`/api/rent-management/leases/${id}/payments`);
+      if (updated.ok) setPayments((await updated.json()).data || []);
+    } else {
+      const err = await r.json().catch(() => ({}));
+      toast.error(err.error || "Failed to cancel payment");
     }
   }
 
@@ -535,6 +558,11 @@ export default function LeaseDetailPage() {
                                   {p.on_hold_reason}
                                 </span>
                               )}
+                              {p.status === "cancelled" && p.cancelled_reason && (
+                                <span className="text-xs text-muted-foreground truncate max-w-32" title={p.cancelled_reason}>
+                                  {p.cancelled_reason}
+                                </span>
+                              )}
                               {p.status === "approved" && (
                                 <span className="text-xs text-blue-600">→ Acc Payables</span>
                               )}
@@ -570,6 +598,16 @@ export default function LeaseDetailPage() {
                                   onClick={() => liftHold(p.id)}
                                 >
                                   <PlayCircle className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                              {/* Cancel for good: admin only, on pending/on_hold. The month can be added again. */}
+                              {isAdmin && (p.status === "pending" || p.status === "on_hold") && (
+                                <Button
+                                  size="sm" variant="ghost" className="h-7 px-2 text-red-600"
+                                  title="Cancel payment"
+                                  onClick={() => setCancelDialog({ open: true, paymentId: p.id, month: p.payment_month })}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
                                 </Button>
                               )}
                               {p.attachment_url && (
@@ -808,6 +846,26 @@ export default function LeaseDetailPage() {
             <Button variant="outline" onClick={() => setHoldDialog({ open: false, paymentId: null })}>Cancel</Button>
             <Button onClick={handleHold} disabled={submitting || !holdReason.trim()}>
               {submitting ? "Saving..." : "Put on Hold"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Cancel Dialog */}
+      <Dialog open={cancelDialog.open} onOpenChange={(o) => setCancelDialog({ ...cancelDialog, open: o })}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Cancel rent payment{cancelDialog.month ? ` · ${cancelDialog.month}` : ""}</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            The payment is dismissed for good and kept as history. If the month is still owed, add it again with Add Payment Entry.
+          </p>
+          <div className="space-y-2">
+            <Label>Reason *</Label>
+            <Textarea value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Why is this payment being cancelled?" rows={3} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelDialog({ open: false, paymentId: null, month: "" })}>Keep payment</Button>
+            <Button variant="destructive" onClick={handleCancel} disabled={submitting || !cancelReason.trim()}>
+              {submitting ? "Cancelling..." : "Cancel payment"}
             </Button>
           </DialogFooter>
         </DialogContent>
