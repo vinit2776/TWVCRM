@@ -59,10 +59,32 @@ export function toRawRow(deviceId: string, epoch: number, e: CosecEvent): Record
   };
 }
 
+/**
+ * Pure: the access-log cursor points past the newest event the door holds. That happens when a door
+ * restarted its numbering before the archive existed (so no stored event could prove it), and the
+ * cursor would otherwise ask for events that do not exist yet and skip every new one.
+ * Only meaningful once the archive has read the door to its end.
+ */
+export function cursorAheadOfDoor(
+  processing: { rollOverCount: number; seqNumber: number },
+  doorNewest: { rollOverCount: number; seqNumber: number }
+): boolean {
+  if (processing.seqNumber === 0 && processing.rollOverCount === 0) return false;
+  return (
+    processing.rollOverCount > doorNewest.rollOverCount ||
+    (processing.rollOverCount === doorNewest.rollOverCount && processing.seqNumber > doorNewest.seqNumber)
+  );
+}
+
 export type ArchiveResult = {
   stored: number;
   /** The door restarted its numbering during this run. */
   reset: boolean;
+  /** The archive has read the door up to its newest event. */
+  reachedEnd?: boolean;
+  /** Newest event archived in the current epoch. */
+  rollOverCount?: number;
+  seqNumber?: number;
   /** Archiving is switched off until migration 00833 is applied. */
   unavailable?: boolean;
 };
@@ -139,7 +161,7 @@ export async function archiveDeviceEvents(
         );
       }
 
-      if (fresh.length === 0) break;
+      if (fresh.length === 0) { result.reachedEnd = true; break; }
 
       const { error: insErr } = await admin
         .from("cosec_raw_events")
@@ -161,8 +183,10 @@ export async function archiveDeviceEvents(
         .update({ archive_roll_over_count: cursor.rollOverCount, archive_seq_number: cursor.seqNumber })
         .eq("id", deviceId);
 
-      if (events.length < ARCHIVE_PAGE) break; // reached the door's newest event
+      if (events.length < ARCHIVE_PAGE) { result.reachedEnd = true; break; } // reached the door's newest event
     }
+    result.rollOverCount = cursor.rollOverCount;
+    result.seqNumber = cursor.seqNumber;
   } catch (err) {
     console.error("[cosec-archive] error:", err instanceof Error ? err.message : err);
   }
