@@ -26,6 +26,10 @@ export interface CosecEvent {
   detail1: number;
   detail2: number;
   detail3: number;
+  detail4: number;
+  detail5: string;
+  /** The event exactly as the device sent it, kept for the archive. */
+  raw: string;
   eventTime: Date; // parsed UTC date
 }
 
@@ -521,6 +525,8 @@ export async function pollEvents(
     const detail1 = parseInt(xmlValue(block, "detail-1") || "0", 10);
     const detail2 = parseInt(xmlValue(block, "detail-2") || "0", 10);
     const detail3 = parseInt(xmlValue(block, "detail-3") || "0", 10);
+    const detail4 = parseInt(xmlValue(block, "detail-4") || "0", 10);
+    const detail5 = xmlValue(block, "detail-5");
 
     // detail-1 is the ref-user-id in user events
     const refUserId = detail1;
@@ -534,7 +540,7 @@ export async function pollEvents(
       eventTime = new Date(Date.UTC(year, month - 1, day, hh - 5, mm - 30, ss));
     }
 
-    events.push({ rollOverCount: roc, seqNumber: seq, date: dateStr, time: timeStr, eventId, refUserId, detail1, detail2, detail3, eventTime });
+    events.push({ rollOverCount: roc, seqNumber: seq, date: dateStr, time: timeStr, eventId, refUserId, detail1, detail2, detail3, detail4, detail5, raw: block, eventTime });
 
     if (roc > lastRollOver || (roc === lastRollOver && seq > lastSeq)) {
       lastRollOver = roc;
