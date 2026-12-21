@@ -3,12 +3,14 @@ import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { ENQUIRY_VIEWER_ROLE } from "@/lib/restricted-roles";
+import { JUNK_REASONS } from "@/lib/constants";
 
-const bodySchema = z.object({ spam: z.boolean() });
+const bodySchema = z.object({ spam: z.boolean(), junk_reason: z.enum(JUNK_REASONS).nullish() });
 
 // POST /api/enquiries/[id]/spam
 // Body: { spam: true }  marks the enquiry as spam: it is resolved with outcome 'spam', which
 //                       takes it out of the Enquiry Log, the queue and every count.
+//                       junk_reason (optional) says why; without it the lead is stored as spam_or_test.
 //       { spam: false } restores it (only an enquiry that is currently spam).
 // Any authenticated user except the read-only viewer, so a wrong call is undone by anyone.
 // If the enquiry created its lead (the lead's only enquiry, still "new"), the lead is set to
@@ -28,6 +30,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "spam must be true or false" }, { status: 400 });
   const { spam } = parsed.data;
+  const junkReason = parsed.data.junk_reason ?? "spam_or_test";
 
   const admin = await createAdminClient();
   const { data: old } = await admin
@@ -62,7 +65,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (count === 1) {
       await admin
         .from("leads")
-        .update(spam ? { status: "junk", junk_reason: "spam_or_test" } : { status: "new", junk_reason: null })
+        .update(spam ? { status: "junk", junk_reason: junkReason } : { status: "new", junk_reason: null })
         .eq("id", old.lead_id)
         .eq("status", spam ? "new" : "junk");
     }
@@ -74,6 +77,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       changes: {
         enquiry: { old: old.reference, new: old.reference },
         spam: { old: !spam, new: spam },
+        ...(spam ? { junk_reason: { old: null, new: junkReason } } : {}),
       },
     });
   }
