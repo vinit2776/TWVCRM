@@ -36,6 +36,17 @@ export const CLICK_SIZE_LABELS: Record<ClickSize, string> = {
   final: "Money or can't be undone",
 };
 
+/**
+ * The label shown beside the dot. Amber also covers clicks that can't be undone
+ * but tell nobody (decision 1); those must not claim someone outside is told.
+ */
+export function clickSizeLabel(action: Pick<ClickAction, "size" | "whoIsTold">): string {
+  if (action.size === "tells" && action.whoIsTold.trim().toLowerCase().startsWith("nobody")) {
+    return "Can't be undone, tells nobody";
+  }
+  return CLICK_SIZE_LABELS[action.size];
+}
+
 export const CLICK_SIZE_DOT: Record<ClickSize, string> = {
   safe: "bg-green-500",
   tells: "bg-amber-500",

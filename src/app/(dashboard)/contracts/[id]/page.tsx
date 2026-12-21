@@ -237,7 +237,9 @@ export default function ContractDetailPage({
   const [accessVersion, setAccessVersion] = useState(0);
   // Special clause not yet approved: nothing leaves the building, previews are watermarked.
   const clauseGate = specialClauseGate(contract?.special_clause_status);
-  const { enabled: leegalityEnabled } = useLeegalityEnabled();
+  const { enabled: leegalityEnabled, loading: leegalityLoading } = useLeegalityEnabled();
+  // While e-signing is switched off, its buttons are not offered at all.
+  const canOfferESigning = canStartESigning(userRole) && leegalityEnabled && !leegalityLoading;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [linkedProposal, setLinkedProposal] = useState<any>(null);
   // Ad-hoc invoices (proforma_invoices) attributed/attributable to this
@@ -1329,7 +1331,7 @@ export default function ContractDetailPage({
         <div className="flex flex-1 min-w-0 flex-wrap gap-2 sm:justify-end">
           {/* Status-based action buttons */}
           {/* Send for e-Signing — available on any pre-terminal status while signing hasn't started */}
-          {!contract.leegality_document_id && canStartESigning(userRole) &&
+          {!contract.leegality_document_id && canOfferESigning &&
             !["rejected", "terminated", "completed"].includes(contract.status) && (
               <ActionTip action={CONTRACT_ACTIONS.sendForSigning}>
               <Button
@@ -1339,8 +1341,8 @@ export default function ContractDetailPage({
                   subject: contract.contract_number,
                   run: handleInitiateSigning,
                 })}
-                disabled={initiatingSigning || !leegalityEnabled || clauseGate.blocked}
-                title={clauseGate.reason ?? (leegalityEnabled ? undefined : "E-signing is turned off — see Settings → E-Signing. Use company stamp or upload a manually signed document instead.")}
+                disabled={initiatingSigning || clauseGate.blocked}
+                title={clauseGate.reason ?? undefined}
               >
                 {initiatingSigning ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -3091,14 +3093,20 @@ export default function ContractDetailPage({
                 )}
 
                 {/* Re-initiate option if expired/cancelled */}
-                {(contract.leegality_status === "EXPIRED" || contract.leegality_status === "CANCELLED") && (
+                {canOfferESigning && (contract.leegality_status === "EXPIRED" || contract.leegality_status === "CANCELLED") && (
+                  <ActionTip action={CONTRACT_ACTIONS.sendForSigning} block>
                   <Button
                     size="sm"
                     variant="outline"
                     className="w-full"
-                    onClick={handleInitiateSigning}
-                    disabled={initiatingSigning || !leegalityEnabled || clauseGate.blocked}
-                    title={clauseGate.reason ?? (leegalityEnabled ? undefined : "E-signing is turned off — see Settings → E-Signing.")}
+                    onClick={() => confirmClick({
+                      action: CONTRACT_ACTIONS.sendForSigning,
+                      confirmLabel: `Send ${contract.contract_number} for signing again`,
+                      subject: contract.contract_number,
+                      run: handleInitiateSigning,
+                    })}
+                    disabled={initiatingSigning || clauseGate.blocked}
+                    title={clauseGate.reason ?? undefined}
                   >
                     {initiatingSigning ? (
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -3107,6 +3115,7 @@ export default function ContractDetailPage({
                     )}
                     Resend for Signing
                   </Button>
+                  </ActionTip>
                 )}
               </CardContent>
             </Card>

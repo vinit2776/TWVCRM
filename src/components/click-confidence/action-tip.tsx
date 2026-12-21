@@ -3,13 +3,13 @@
 import { Info } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { CLICK_SIZE_DOT, CLICK_SIZE_LABELS, type ClickAction } from "@/lib/click-confidence/actions";
+import { CLICK_SIZE_DOT, clickSizeLabel, type ClickAction } from "@/lib/click-confidence/actions";
 
 export function SizeDot({ action, className = "" }: { action: ClickAction; className?: string }) {
   return (
     <span
       aria-hidden
-      title={CLICK_SIZE_LABELS[action.size]}
+      title={clickSizeLabel(action)}
       className={`inline-block h-2 w-2 rounded-full flex-shrink-0 ${CLICK_SIZE_DOT[action.size]} ${className}`}
     />
   );
@@ -21,7 +21,7 @@ export function ActionFacts({ action, showFinishes = false }: { action: ClickAct
     <dl className="space-y-1.5 text-left">
       <div className="flex items-center gap-1.5 text-[11px] font-medium">
         <SizeDot action={action} />
-        <span>{CLICK_SIZE_LABELS[action.size]}</span>
+        <span>{clickSizeLabel(action)}</span>
       </div>
       <Fact label="What happens" text={action.does} />
       <Fact label="Who is told" text={action.whoIsTold} />
@@ -41,7 +41,7 @@ export function ActionFactsStrip({ action }: { action: ClickAction }) {
     <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
       <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium">
         <SizeDot action={action} />
-        <span>{CLICK_SIZE_LABELS[action.size]}</span>
+        <span>{clickSizeLabel(action)}</span>
       </div>
       <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
         <Fact label="What happens" text={action.does} />

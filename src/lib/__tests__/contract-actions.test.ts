@@ -34,3 +34,12 @@ describe("contract click actions", () => {
     }
   });
 });
+
+describe("size label", () => {
+  it("amber clicks that tell nobody don't claim someone is told", async () => {
+    const { clickSizeLabel } = await import("@/lib/click-confidence/actions");
+    expect(clickSizeLabel(CONTRACT_ACTIONS.extend)).toBe("Can't be undone, tells nobody");
+    expect(clickSizeLabel(CONTRACT_ACTIONS.sendAgreement)).toBe("Someone outside is told");
+    expect(clickSizeLabel(CONTRACT_ACTIONS.activate)).toBe("Money or can't be undone");
+  });
+});
