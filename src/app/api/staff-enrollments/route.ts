@@ -20,11 +20,14 @@ const createSchema = z
   .object({
     employee_id: z.string().uuid().optional(),
     new_employee: employeeFields.optional(),
+    // Enrollment is per location: name the location (all its entry doors) or specific doors in ONE location.
+    location_id: z.string().uuid().optional(),
     device_ids: z.array(z.string().uuid()).min(1).optional(),
     access_profile_id: z.string().uuid().nullable().optional(),
     valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   })
-  .refine((v) => !!v.employee_id !== !!v.new_employee, { message: "Provide employee_id or new_employee, not both" });
+  .refine((v) => !!v.employee_id !== !!v.new_employee, { message: "Provide employee_id or new_employee, not both" })
+  .refine((v) => !!v.location_id || !!v.device_ids, { message: "Choose the location (or the doors) to enroll at" });
 
 /** GET /api/staff-enrollments: the board. */
 export async function GET() {
@@ -93,12 +96,16 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
   const body = parsed.data;
 
-  // Devices: every enabled entry-point device unless a list is given.
-  const { data: devs } = await admin.from("cosec_devices").select("id").eq("is_enabled", true).eq("device_category", "entry_point");
-  const allowed = new Set((devs ?? []).map((d) => d.id as string));
-  const deviceIds = body.device_ids ?? [...allowed];
-  if (deviceIds.length === 0) return NextResponse.json({ error: "No enabled entry-point devices to enroll on" }, { status: 400 });
-  if (deviceIds.some((id) => !allowed.has(id))) return NextResponse.json({ error: "One or more devices are not enabled entry points" }, { status: 400 });
+  // Doors: all enabled entry points at one location, or the chosen doors, which must share a location.
+  const { data: devs } = await admin.from("cosec_devices").select("id, location_id").eq("is_enabled", true).eq("device_category", "entry_point");
+  const byId = new Map((devs ?? []).map((d) => [d.id as string, d.location_id as string | null]));
+  const deviceIds = body.device_ids ?? (devs ?? []).filter((d) => d.location_id === body.location_id).map((d) => d.id as string);
+  if (deviceIds.length === 0) return NextResponse.json({ error: "No enabled entry-point doors at that location" }, { status: 400 });
+  if (deviceIds.some((id) => !byId.has(id))) return NextResponse.json({ error: "One or more doors are not enabled entry points" }, { status: 400 });
+  const locations = new Set(deviceIds.map((id) => byId.get(id) ?? null));
+  if (locations.size > 1 || (body.location_id && !locations.has(body.location_id))) {
+    return NextResponse.json({ error: "An enrollment covers one location. Enroll at each location separately." }, { status: 400 });
+  }
 
   let accessProfileId = body.access_profile_id ?? null;
   if (!accessProfileId) {

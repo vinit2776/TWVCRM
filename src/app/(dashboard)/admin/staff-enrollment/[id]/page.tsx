@@ -68,6 +68,7 @@ export default function StaffEnrollmentDetailPage() {
   const [pin, setPin] = useState<{ pin: string | null; works_at: string[]; no_keypad: string[] } | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [skipping, setSkipping] = useState<string | null>(null);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -93,6 +94,22 @@ export default function StaffEnrollmentDetailPage() {
     const t = setInterval(() => load(true), 20000);
     return () => clearInterval(t);
   }, [open, load]);
+
+  async function skipDoor(deviceId: string, label: string) {
+    if (!window.confirm(`Stop waiting on ${label}? This person will not be added there now. You can add them later from that door's page.`)) return;
+    setSkipping(deviceId);
+    try {
+      const res = await fetch(`/api/staff-enrollments/${id}/skip-device`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device_id: deviceId }) });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not skip");
+      toast.success(`Stopped waiting on ${label}`);
+      await load(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not skip");
+    } finally {
+      setSkipping(null);
+    }
+  }
 
   async function push() {
     setPushing(true);
@@ -240,6 +257,11 @@ export default function StaffEnrollmentDetailPage() {
                   {t.state === "done" && <Badge className="bg-green-50 text-green-700 border-green-200 border text-xs"><CheckCircle2 className="h-3 w-3 mr-1" /> On device</Badge>}
                   {t.state === "pending" && <Badge className="bg-gray-100 text-gray-600 border text-xs">Pending</Badge>}
                   {t.state === "failed" && <Badge className="bg-red-50 text-red-700 border-red-200 border text-xs"><XCircle className="h-3 w-3 mr-1" /> Retrying</Badge>}
+                  {t.state !== "done" && data.targets.some(o => o.device_id !== t.device_id && o.state === "done") && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs" disabled={skipping === t.device_id} onClick={() => skipDoor(t.device_id, t.device_label)}>
+                      {skipping === t.device_id ? "Skipping…" : "Skip this door"}
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}
