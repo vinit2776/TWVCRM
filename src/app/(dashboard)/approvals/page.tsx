@@ -20,6 +20,8 @@ import { ApprovalInbox } from "@/components/approvals/approval-inbox";
 import { ApprovalCard } from "@/components/approvals/approval-card";
 import { CleanUpOldDialog } from "@/components/approvals/clean-up-old-dialog";
 import { OnHoldSection } from "@/components/approvals/on-hold-section";
+import { ExpiryProvider } from "@/components/approvals/expiry-parts";
+import { MyRequests } from "@/components/approvals/my-requests";
 import {
   LARGE_AMOUNT,
   PRIORITY_HINTS,
@@ -423,6 +425,18 @@ const PRIORITY_ORDER: ApprovalPriority[] = ["urgent", "week", "routine", "old"];
 
 /** Everything waiting for this approver, by priority: desk inbox on wide screens, cards on a phone. */
 function WaitingForMe() {
+  const { expiryEnabled } = useWaitingForMe(true);
+  const { user } = useCurrentUser();
+  // Pins are open to admins and managers on any item (a sales rep here only sees VO addenda they didn't ask for).
+  const canPin = user?.role === "admin" || user?.role === "manager";
+  return (
+    <ExpiryProvider enabled={expiryEnabled} canPin={canPin}>
+      <WaitingList />
+    </ExpiryProvider>
+  );
+}
+
+function WaitingList() {
   const { items, loaded, failedKinds, onHold } = useWaitingForMe(true);
   const [kind, setKind] = useState<string>("all");
   const [showOld, setShowOld] = useState(false);
@@ -645,6 +659,7 @@ export default function ApprovalsPage() {
                 )}
               </TabsTrigger>
             )}
+            <TabsTrigger value="mine" className={isApprover ? "" : "flex-1"}>My requests</TabsTrigger>
             <TabsTrigger value="history" className={isApprover ? "" : "flex-1"}>
               Decided
               {history.length > 0 && <Badge variant="secondary" className="ml-2 text-[10px]">{history.length}</Badge>}
@@ -671,6 +686,10 @@ export default function ApprovalsPage() {
               )}
             </TabsContent>
           )}
+
+          <TabsContent value="mine" className="mt-4">
+            <MyRequests />
+          </TabsContent>
 
           <TabsContent value="history" className="mt-4 space-y-3">
             {history.length === 0 ? (

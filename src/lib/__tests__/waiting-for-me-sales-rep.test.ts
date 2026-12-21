@@ -25,7 +25,8 @@ describe("loadWaitingForMe for a sales rep", () => {
     const out = await loadWaitingForMe(client, { id: "rep-1", role: "sales_rep" });
     expect(out.items.map((i) => i.kind)).toEqual(["case_addendum"]);
     expect(out.items[0].title).toBe("VO name change · TWV-CASE-0030");
-    expect(asked.filter((t) => t !== "case_addenda" && t !== "app_settings")).toEqual([]);
+    // approval_pins holds pins, not requests: every list reads it to mark pinned items.
+    expect(asked.filter((t) => t !== "case_addenda" && t !== "app_settings" && t !== "approval_pins")).toEqual([]);
   });
   it("includes their own draft, since a sales rep may approve it for now", async () => {
     const { client } = fakeAdmin([addendum("a2", "rep-1")]);

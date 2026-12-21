@@ -29,6 +29,7 @@ import {
   reference,
   sendDecision,
 } from "./approval-parts";
+import { ExpiryPill, PinControl } from "./expiry-parts";
 
 export interface PrioritisedGroup {
   priority: ApprovalPriority;
@@ -180,10 +181,13 @@ export function ApprovalInbox({
                         <p className={`truncate text-[13.5px] font-semibold ${i.purpose ? "" : "text-slate-600"}`}>{headline(i)}</p>
                         {i.amount != null && <span className="shrink-0 text-[13px] font-bold tabular-nums">{formatCurrency(i.amount)}</span>}
                       </div>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {due?.late && <span className="mr-1 font-semibold text-red-700">{due.text} ·</span>}
-                        {i.label} · {i.requested_by ?? "—"} · {askedOn(i.created_at).date}
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="min-w-0 truncate text-xs text-muted-foreground">
+                          {due?.late && <span className="mr-1 font-semibold text-red-700">{due.text} ·</span>}
+                          {i.label} · {i.requested_by ?? "—"} · {askedOn(i.created_at).date}
+                        </p>
+                        <ExpiryPill item={i} />
+                      </div>
                     </div>
                   </div>
                 );
@@ -210,6 +214,7 @@ function ApprovalDetail({ item, priority }: { item: WaitingItem; priority: Appro
       <div className="flex flex-wrap items-center gap-2">
         <KindPill label={item.label} />
         <PriorityPill p={priority} />
+        <ExpiryPill item={item} />
         {due && <span className={`text-xs font-semibold ${due.late ? "text-red-700" : "text-muted-foreground"}`}>{due.text}</span>}
       </div>
       <div className="flex items-start justify-between gap-4">
@@ -238,8 +243,9 @@ function ApprovalDetail({ item, priority }: { item: WaitingItem; priority: Appro
       <Warning item={item} />
       <NoReasonNote item={item} />
 
-      <div className="mt-auto border-t pt-4">
+      <div className="mt-auto space-y-2 border-t pt-4">
         <DecisionBar item={item} />
+        <PinControl item={item} />
       </div>
       <p className="text-[11px] text-muted-foreground">Press j / k to move down / up the list</p>
     </div>

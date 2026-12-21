@@ -59,6 +59,7 @@ import {
   ClipboardCheck,
   Flame,
   Flag,
+  Hourglass,
   Inbox,
   Zap,
   MessageCircleQuestion,
@@ -278,6 +279,7 @@ const navSections: NavSection[] = [
       { href: "/admin/cost-parameters",             label: "Value Cost Settings",    icon: Calculator,     roles: ["admin"] },
       { href: "/audit-logs",                       label: "Audit Logs",              icon: ClipboardList, roles: ["admin", "manager"] },
       { href: "/admin/process-exceptions",         label: "Staff Exceptions",        icon: Flag,          roles: ["admin", "manager"] },
+      { href: "/admin/approval-expiry",            label: "Approval Expiry",         icon: Hourglass,     roles: ["admin"] },
       // "Tally Sync" nav entry intentionally hidden — the automated bridge-sync
       // feature is shelved (superseded by Tally Inbox / tally_handoff_v2_enabled).
       // Page itself is NOT deleted — see docs/tally-integration-status.md before

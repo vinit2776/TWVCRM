@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { loadWaitingForMe } from "@/lib/waiting-for-me";
+import { isApprovalExpiryEnabled } from "@/lib/approval-expiry-server";
 
 /**
  * GET /api/approvals/waiting
@@ -21,6 +22,7 @@ export async function GET() {
     .single();
   if (!dbUser) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const data = await loadWaitingForMe(createAdminClient(), dbUser);
-  return NextResponse.json({ data });
+  const admin = createAdminClient();
+  const [data, expiryEnabled] = await Promise.all([loadWaitingForMe(admin, dbUser), isApprovalExpiryEnabled(admin)]);
+  return NextResponse.json({ data: { ...data, expiry_enabled: expiryEnabled } });
 }

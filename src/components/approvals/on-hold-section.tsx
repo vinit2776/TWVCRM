@@ -10,6 +10,7 @@ import { formatCurrency } from "@/lib/utils";
 import { emitApprovalChanged } from "@/lib/approval-events";
 import type { WaitingItem } from "@/lib/waiting-for-me-types";
 import { dueLabel, sendDecision } from "./approval-parts";
+import { ExpiryPill, PinControl } from "./expiry-parts";
 
 /**
  * Paused items, kept for reference below the approvals list. They are not
@@ -81,10 +82,13 @@ function HeldRow({ item }: { item: WaitingItem }) {
           <Link href={item.link} className="truncate text-sm font-semibold text-slate-700 hover:underline">{item.title}</Link>
           {item.amount != null && <span className="shrink-0 text-sm font-semibold tabular-nums">{formatCurrency(item.amount)}</span>}
         </div>
-        <p className="text-xs">
-          {facts}
-          {due ? ` · ${due.text}` : ""}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs">
+            {facts}
+            {due ? ` · ${due.text}` : ""}
+          </p>
+          <ExpiryPill item={item} />
+        </div>
         <p className="mt-1 text-xs">
           <span className="font-semibold text-slate-700">Held because:</span> {item.purpose || "no reason recorded"}
         </p>
@@ -111,6 +115,7 @@ function HeldRow({ item }: { item: WaitingItem }) {
         )}
       </div>
       <div className="flex items-center gap-2">
+        <PinControl item={item} />
         {item.lift_hold && (
           <Button size="sm" variant="outline" className="h-8 text-xs" disabled={busy || cancelling} onClick={lift}>
             {busy && !cancelling ? <Loader2 className="h-3 w-3 animate-spin" /> : "Lift hold"}
