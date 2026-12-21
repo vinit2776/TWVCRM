@@ -28,7 +28,7 @@ export async function GET() {
 
   let query = admin
     .from("cosec_devices")
-    .select("id, label, device_code, location_id, offline_since, consecutive_failures, last_ping_at, last_ping_success, location:locations(name)")
+    .select("id, label, device_code, device_category, location_id, offline_since, consecutive_failures, last_ping_at, last_ping_success, location:locations(name)")
     .eq("is_enabled", true);
   if (locationFilter) query = query.in("location_id", locationFilter);
 
@@ -39,6 +39,7 @@ export async function GET() {
     .map((d) => ({
       id: d.id as string,
       label: d.label as string,
+      category: d.device_category === "business_centre" ? "business_centre" : "entry_point",
       location_id: d.location_id as string | null,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       location_name: ((d.location as any)?.name as string | undefined) ?? "No location",
