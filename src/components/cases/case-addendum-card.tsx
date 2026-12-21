@@ -518,7 +518,7 @@ function FeeStrip({ sendTick, caseId, addendumNumber, status, fee, userRole, act
 
       {!closed && !done && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          {(!invoice || unsent) && canAuthor && !editing && ["draft", "changes_requested", "pending_approval", "approved", "signed"].includes(status) && (
+          {!invoice && canAuthor && !editing && ["draft", "changes_requested", "pending_approval", "approved", "signed"].includes(status) && (
             <button className="text-muted-foreground underline" onClick={() => setEditing(true)}>Change the fee</button>
           )}
           {canWaiveCaseAddendumFee(userRole) && !waiving && <button className="text-muted-foreground underline" onClick={() => { setWaiving(true); setOverriding(false); setReason(""); }}>Waive the fee</button>}
