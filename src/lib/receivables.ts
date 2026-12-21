@@ -144,6 +144,37 @@ export function depositIsChaseable(input: DepositChaseInput | string | null | un
   );
 }
 
+export interface DepositRequestInput {
+  /** Set when the deposit request email (with its payment link) went out. */
+  deposit_email_sent_at?: string | null;
+  /** Reminders already sent; legacy deposits were chased before the send was recorded. */
+  deposit_reminder_count?: number | null;
+  /** Collection in parts has been started, so parts have been asked for. */
+  in_parts?: boolean;
+  /** The customer or sales has reported paying it; accounts must still see it. */
+  has_open_report?: boolean;
+}
+
+/**
+ * Has the customer actually been asked for this deposit?
+ *
+ * Accepting a proposal does not ask for the deposit: the proposal email has no
+ * payment link, and the proposal page makes a link in the background when it
+ * opens. Only the deposit request email (or a reminder, or parts) puts a
+ * demand in front of the customer. Before this, every accepted proposal with
+ * an unpaid deposit sat in Receivables, including PROP-0222, an unsent
+ * duplicate of PROP-0223, where staff could record the customer's money
+ * against the wrong proposal.
+ */
+export function depositWasRequested(input: DepositRequestInput): boolean {
+  return (
+    !!input.deposit_email_sent_at ||
+    Number(input.deposit_reminder_count || 0) > 0 ||
+    !!input.in_parts ||
+    !!input.has_open_report
+  );
+}
+
 /**
  * The reference a billing statement is known by on screen.
  *

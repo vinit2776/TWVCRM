@@ -9,7 +9,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { depositIsChaseable } from "@/lib/receivables";
+import { depositIsChaseable, depositWasRequested } from "@/lib/receivables";
 import { loadPartReceivableState } from "@/lib/deposit-instalment-server";
 import { invoiceParty } from "@/lib/invoice-party";
 import { balanceDue, totalPaid } from "@/lib/settlement";
@@ -59,7 +59,7 @@ export async function fetchDunnableReceivables(
         id, proposal_number, status, security_deposit_amount, deposit_credit_amount,
         deposit_exception_amount,
         deposit_due_date, deposit_razorpay_link_url, deposit_razorpay_link_id,
-        deposit_link_cancelled_at,
+        deposit_link_cancelled_at, deposit_email_sent_at,
         deposit_reminder_count, deposit_last_reminder_sent_at,
         lead:leads!proposals_lead_id_fkey(first_name, last_name, company, email, phone, mobile)
       `)
@@ -79,6 +79,11 @@ export async function fetchDunnableReceivables(
         status: d.status as string,
         deposit_razorpay_link_id: d.deposit_razorpay_link_id as string | null,
         deposit_link_cancelled_at: d.deposit_link_cancelled_at as string | null,
+      })) continue;
+      // Never remind a customer about a deposit they were never asked for.
+      if (!depositWasRequested({
+        deposit_email_sent_at: d.deposit_email_sent_at as string | null,
+        deposit_reminder_count: d.deposit_reminder_count as number | null,
       })) continue;
       const owed = Number(d.security_deposit_amount || 0) + Number(d.deposit_exception_amount || 0) - Number(d.deposit_credit_amount || 0);
       if (owed <= 0) continue;
@@ -230,5 +235,33 @@ export async function fetchDunnableReceivables(
     }
   }
 
+  return out;
+}
+
+/**
+ * Proposals whose deposit has a payment report still waiting for accounts.
+ * Such a deposit stays on Receivables even if it was never formally requested,
+ * so the report can be verified from its row.
+ */
+export async function loadReportedDepositIds(
+  client: SupabaseClient,
+  proposalIds: string[],
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (proposalIds.length === 0) return out;
+  const { data, error } = await client
+    .from("query_payment_reports")
+    .select("query:queries!query_payment_reports_query_id_fkey!inner(entity_type, entity_id)")
+    .eq("status", "reported")
+    .eq("query.entity_type", "proposal_deposit")
+    .in("query.entity_id", proposalIds);
+  if (error) {
+    console.error("[receivables] reported deposits lookup failed:", error.message);
+    return out;
+  }
+  for (const r of data || []) {
+    const q = (r as unknown as { query: { entity_id: string } | null }).query;
+    if (q?.entity_id) out.add(q.entity_id);
+  }
   return out;
 }

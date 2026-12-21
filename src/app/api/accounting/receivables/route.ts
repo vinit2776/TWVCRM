@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ADHOC_UNCHASEABLE_STATUSES } from "@/lib/receivable-fetch";
+import { ADHOC_UNCHASEABLE_STATUSES, loadReportedDepositIds } from "@/lib/receivable-fetch";
 import { createClient } from "@/lib/supabase/server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { loadPartReceivableState } from "@/lib/deposit-instalment-server";
 import { requiredDeposit } from "@/lib/deposit-instalments";
 import {
-  daysOverdue, isStale, depositIsChaseable, todayIst, type ReceivableRow,
+  daysOverdue, isStale, depositIsChaseable, depositWasRequested, todayIst, type ReceivableRow,
 } from "@/lib/receivables";
 import { invoiceParty } from "@/lib/invoice-party";
 
@@ -333,14 +333,18 @@ export async function fetchOtherReceivables(
     .select(`
       id, proposal_number, status, security_deposit_amount, deposit_credit_amount,
       deposit_exception_amount, deposit_due_date, deposit_razorpay_link_url, deposit_razorpay_link_id,
-      deposit_link_cancelled_at,
+      deposit_link_cancelled_at, deposit_email_sent_at,
       deposit_reminder_count, deposit_last_reminder_sent_at,
       lead:leads!proposals_lead_id_fkey(id, first_name, last_name, company, email)
     `)
     .eq("deposit_payment_status", "pending")
     .gt("security_deposit_amount", 0);
 
-  const partState = await loadPartReceivableState(supabase, (deposits || []).map((d) => d.id as string));
+  const depositIds = (deposits || []).map((d) => d.id as string);
+  const [partState, reportedDeposits] = await Promise.all([
+    loadPartReceivableState(supabase, depositIds),
+    loadReportedDepositIds(supabase, depositIds),
+  ]);
 
   for (const d of deposits || []) {
     // Starting parts withdraws the proposal's own full-deposit link, which is
@@ -355,6 +359,14 @@ export async function fetchOtherReceivables(
           deposit_link_cancelled_at: d.deposit_link_cancelled_at as string | null,
         });
     if (!listed) continue;
+    // Accepted is not asked: only a deposit the customer was actually asked
+    // for (or has reported paying) is a receivable.
+    if (!depositWasRequested({
+      deposit_email_sent_at: d.deposit_email_sent_at as string | null,
+      deposit_reminder_count: d.deposit_reminder_count as number | null,
+      in_parts: inParts,
+      has_open_report: reportedDeposits.has(d.id as string),
+    })) continue;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const lead = d.lead as any;
     // The deposit actually owed: deposit plus any exception (negative when waived

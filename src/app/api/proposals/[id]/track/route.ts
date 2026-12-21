@@ -48,6 +48,21 @@ export async function GET(
     return new NextResponse(notice, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
+  // A withdrawn offer must not serve its terms either.
+  if (proposal.status === "withdrawn") {
+    const notice = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Proposal withdrawn — The WorkVilla</title>
+<style>body{font-family:Arial,sans-serif;background:#f9fafb;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}
+.card{background:#fff;border-radius:12px;padding:48px 40px;max-width:480px;text-align:center;box-shadow:0 2px 16px rgba(0,0,0,.08)}
+.logo{color:#015E65;font-size:22px;font-weight:bold;margin-bottom:24px}h2{color:#111;font-size:20px;margin:0 0 12px}p{color:#555;font-size:14px;line-height:1.6;margin:0 0 8px}</style></head>
+<body><div class="card"><div class="logo">The WorkVilla</div>
+<h2>This proposal is no longer valid</h2>
+<p>This offer has been withdrawn and its payment links no longer work.</p>
+<p>If you'd still like the space, reply to the email you received or call us at <strong>+91 97910 97900</strong> and we'll send you a fresh proposal.</p></div></body></html>`;
+    return new NextResponse(notice, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  }
+
   // Advance status from "sent" → "viewed" (idempotent — don't overwrite later statuses)
   if (proposal.status === "sent") {
     await supabase

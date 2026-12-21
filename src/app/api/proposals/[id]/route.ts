@@ -112,6 +112,11 @@ export async function PATCH(
   if (body.status === "superseded" || oldProposal.status === "superseded") {
     return NextResponse.json({ error: "A superseded proposal can't be changed." }, { status: 400 });
   }
+  // `withdrawn` is only set by POST /api/proposals/[id]/withdraw (which cancels
+  // the links), and it is final: no edits, no reviving.
+  if (body.status === "withdrawn" || oldProposal.status === "withdrawn") {
+    return NextResponse.json({ error: "A withdrawn proposal can't be changed. Make a new proposal instead." }, { status: 400 });
+  }
 
   if (body.status) allowedFields.status = body.status;
   if (body.location_id !== undefined) allowedFields.location_id = body.location_id || null;

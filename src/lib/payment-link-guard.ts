@@ -350,10 +350,13 @@ export async function insertReminderHistory(
 ): Promise<void> {
   if (rows.length === 0) return;
   const { error } = await admin.from(table).insert(rows);
-  if (!error || !/pay_link/.test(error.message || "")) return;
+  // Columns added by later migrations: until a database has them, save the row
+  // without them rather than lose the send record.
+  if (!error || !/pay_link|subject|body|'cc'|"cc"|\bcc\b/.test(error.message || "")) return;
   const stripped = rows.map((r) => {
     const copy = { ...r };
     delete copy.pay_link_url; delete copy.pay_link_created_at; delete copy.pay_link_outcome;
+    delete copy.subject; delete copy.body; delete copy.cc;
     return copy;
   });
   await admin.from(table).insert(stripped);

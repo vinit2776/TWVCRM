@@ -288,6 +288,8 @@ export async function sendReceivableReminder(
   if (!isSoft && stageIdx >= SALES_CC_FROM_STAGE) cc.push(...ccPools.salesAndCoordinator);
   const uniqCc = Array.from(new Set(cc.filter((e) => e && e !== email)));
 
+  let sentSubject: string | null = null;
+  let sentHtml: string | null = null;
   const logSend = async (channel: "email" | "whatsapp", ok: boolean, recipient: string | null) => {
     await insertReminderHistory(admin, "receivable_reminder_sends", [{
       kind, receivable_id: id, stage_index: stageIdx, stage_label: stage.toneLabel,
@@ -297,6 +299,8 @@ export async function sendReceivableReminder(
       pay_link_url: channel === "email" ? payLinkUrl : null,
       pay_link_created_at: channel === "email" ? link.createdAt : null,
       pay_link_outcome: channel === "email" ? link.outcome : null,
+      // What the customer actually got, so staff can see it from Receivables.
+      ...(channel === "email" ? { subject: sentSubject, body: sentHtml, cc: uniqCc } : {}),
     }]);
   };
 
@@ -312,13 +316,15 @@ export async function sendReceivableReminder(
       attachedDoc: attachment?.docNoun ?? null,
       linkIssue,
     });
+    sentSubject = subjectFor(kind, reference, daysOverdue, amountStr, stageIdx);
+    sentHtml = html;
     try {
       const r = await resend.emails.send({
         from: EMAIL_FROM,
         replyTo: EMAIL_REPLY_TO,
         to: [email],
         cc: uniqCc.length > 0 ? uniqCc : undefined,
-        subject: subjectFor(kind, reference, daysOverdue, amountStr, stageIdx),
+        subject: sentSubject,
         html,
         ...(attachment
           ? { attachments: [{ filename: attachment.filename, content: attachment.content, contentType: attachment.contentType }] }

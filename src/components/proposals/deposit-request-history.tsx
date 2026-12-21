@@ -31,7 +31,12 @@ function titleFor(item: DepositHistoryItem): string {
  * by whom — shown inside the Security Deposit card. Re-fetches whenever
  * refreshKey changes (i.e. after a send, download or reminder).
  */
-export function DepositRequestHistory({ proposalId, refreshKey }: { proposalId: string; refreshKey: string }) {
+export function DepositRequestHistory({ proposalId, refreshKey, variant = "card" }: {
+  proposalId: string;
+  refreshKey: string;
+  /** "dialog": always open, no card chrome, says so when nothing was sent (Receivables). */
+  variant?: "card" | "dialog";
+}) {
   const [items, setItems] = useState<DepositHistoryItem[] | null>(null);
   const [error, setError] = useState(false);
   // Collapsed by default: a busy proposal can carry many requests and reminders.
@@ -61,6 +66,16 @@ export function DepositRequestHistory({ proposalId, refreshKey }: { proposalId: 
     return (
       <div className="mt-3 flex items-center gap-2 border-t border-amber-200 pt-3 text-xs text-muted-foreground">
         <Loader2 className="h-3 w-3 animate-spin" /> Loading request history…
+      </div>
+    );
+  }
+  if (variant === "dialog") {
+    if (items.length === 0) {
+      return <p className="p-6 text-center text-sm text-muted-foreground">Nothing has been sent to the customer for this deposit yet.</p>;
+    }
+    return (
+      <div className="max-h-[70vh] divide-y overflow-y-auto rounded-md border bg-white">
+        {items.map((item) => <HistoryRow key={item.id} item={item} />)}
       </div>
     );
   }
@@ -131,6 +146,9 @@ function HistoryRow({ item }: { item: DepositHistoryItem }) {
           )}
 
           {failed && item.error_message && <p className="break-words text-red-600">{item.error_message}</p>}
+          {item.source.endsWith("reminder") && item.channel === "email" && !item.body && (
+            <p className="text-muted-foreground">The wording of older reminders was not kept; only who, when and where.</p>
+          )}
 
           {(meta || expandable) && (
             <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
@@ -152,6 +170,7 @@ function HistoryRow({ item }: { item: DepositHistoryItem }) {
 
       {expanded && item.body && (
         <div className="mt-2 space-y-1.5">
+          {item.subject && <p className="text-muted-foreground">Subject: <span className="text-foreground">{item.subject}</span></p>}
           {item.channel === "whatsapp" ? (
             <p className="rounded border bg-muted/30 p-2 whitespace-pre-wrap">{item.body}</p>
           ) : (

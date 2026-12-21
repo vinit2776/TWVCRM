@@ -13,6 +13,7 @@ export type ProposalActionKey =
   | "accept"
   | "reject"
   | "revise"
+  | "withdraw"
   | "depositEmail"
   | "recordBankTransfer"
   | "sendProforma"
@@ -68,6 +69,16 @@ export const PROPOSAL_ACTIONS: Record<ProposalActionKey, ClickAction> = {
     undo: "No undo. This proposal stays closed.",
     next: "Edit the new draft and send it.",
     finishes: FINISHES_PAID,
+  },
+  withdraw: {
+    key: "proposal.withdraw",
+    button: "Withdraw",
+    size: "final",
+    does: "Cancels the offer for good. Every payment link on it stops working, open deposit parts are cancelled, and an unpaid first-month proforma is voided. Money already received is flagged for refund.",
+    whoIsTold: "Accounts, if money was received. The customer is not emailed, but their payment links stop working and the proposal link says it was withdrawn.",
+    undo: "No undo. A withdrawn proposal can't be revived; make a new proposal if needed.",
+    next: "Nothing on this proposal. Accounts refunds any money received.",
+    finishes: "The proposal is closed.",
   },
   depositEmail: {
     key: "proposal.deposit-email",
