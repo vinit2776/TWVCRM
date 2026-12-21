@@ -56,7 +56,7 @@ export function Header() {
       {/* Search - opens command palette */}
       <button
         onClick={openCommandPalette}
-        className="min-w-0 flex-1 max-w-md"
+        className="min-w-[2.5rem] flex-1 max-w-md"
       >
         <div className="relative">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
