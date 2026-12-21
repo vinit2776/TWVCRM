@@ -109,6 +109,9 @@ export async function POST(
       { status: 409 }
     );
   }
+  if (proposal.status === "withdrawn") {
+    return NextResponse.json({ error: "This proposal was withdrawn. Make a new proposal instead." }, { status: 409 });
+  }
 
   // Get sender info
   const { data: sender } = await supabase

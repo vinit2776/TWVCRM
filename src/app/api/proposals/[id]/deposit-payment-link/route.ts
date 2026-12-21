@@ -48,6 +48,9 @@ export async function POST(
   if (proposal.status === "superseded") {
     return NextResponse.json({ error: "This proposal has been replaced by a newer revision." }, { status: 409 });
   }
+  if (proposal.status === "withdrawn") {
+    return NextResponse.json({ error: "This proposal was withdrawn. Make a new proposal instead." }, { status: 409 });
+  }
 
   // Collected in parts: never regenerate a whole-deposit link behind the parts.
   if (await hasLiveInstalments(createAdminClient(), id)) {

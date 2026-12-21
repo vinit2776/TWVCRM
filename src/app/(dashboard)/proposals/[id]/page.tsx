@@ -13,6 +13,7 @@ import {
   Send,
   Eye,
   CheckCircle2,
+  Ban,
   XCircle,
   Mail,
   AlertTriangle,
@@ -92,6 +93,8 @@ import { canRecordPayments } from "@/lib/constants";
 import { composeProposalTerms, hasCommitmentTerms } from "@/lib/proposal-terms";
 import { RECORD_COMMITMENT_TERMS_ROLES } from "@/lib/contract-commitment";
 import { RecordCommitmentTermsDialog } from "@/components/proposals/record-commitment-terms-dialog";
+import { WithdrawProposalDialog } from "@/components/proposals/withdraw-proposal-dialog";
+import { canWithdrawProposal, isClosedForGood, withdrawBlockedReason } from "@/lib/proposal-withdraw";
 
 function parseCcList(raw: string): string[] {
   return Array.from(new Set(raw.split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean)));
@@ -120,6 +123,7 @@ export default function ProposalDetailPage({
   const [editProposalOpen, setEditProposalOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
 
@@ -265,7 +269,7 @@ export default function ProposalDetailPage({
       setProposal(p);
 
       // Auto-generate Razorpay payment link if not yet created
-      if (p && !p.razorpay_payment_link_url && p.status !== "rejected" && p.status !== "superseded") {
+      if (p && !p.razorpay_payment_link_url && !["rejected", "superseded", "withdrawn"].includes(p.status)) {
         fetch(`/api/proposals/${id}/payment-link`, { method: "POST" })
           .then((r) => r.ok ? r.json() : null)
           .then((data) => {
@@ -877,6 +881,8 @@ export default function ProposalDetailPage({
     acceptedAt: proposal.accepted_at ?? null,
     rejectionReason: proposal.rejection_reason ?? null,
     supersededBy: proposal.superseded_by ?? null,
+    withdrawalReason: proposal.withdrawal_reason ?? null,
+    withdrawnRefundDue: proposal.withdrawn_refund_due ?? null,
     depositStatus: proposal.deposit_payment_status ?? null,
     depositToCollect:
       Number(proposal.security_deposit_amount || 0)
@@ -995,7 +1001,7 @@ export default function ProposalDetailPage({
             </>
           )}
           {/* Smart Email dropdown ----------------------------------------- */}
-          {canSend && proposal.status !== "superseded" && (() => {
+          {canSend && !isClosedForGood(proposal.status) && (() => {
             const isActive = !["draft", "rejected"].includes(proposal.status);
             const hasDeposit = Number(proposal.security_deposit_months || 0) > 0;
             const depositPaid = proposal.deposit_payment_status === "paid";
@@ -1115,6 +1121,19 @@ export default function ProposalDetailPage({
             </Button>
             </ActionTip>
           )}
+          {canWithdrawProposal(currentUser?.role) && !isClosedForGood(proposal.status) && (
+            <ActionTip action={PROPOSAL_ACTIONS.withdraw}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-red-200 text-red-700 hover:bg-red-50"
+              onClick={() => setWithdrawOpen(true)}
+            >
+              <Ban className="mr-2 h-4 w-4" />
+              Withdraw
+            </Button>
+            </ActionTip>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -1173,6 +1192,23 @@ export default function ProposalDetailPage({
             <Link href={`/proposals/${proposal.superseded_by}`} className="font-medium text-primary hover:underline">
               Open the latest revision
             </Link>
+          </CardContent>
+        </Card>
+      )}
+      {proposal.status === "withdrawn" && (
+        <Card className="border-zinc-300 bg-zinc-50">
+          <CardContent className="pt-6 text-sm text-zinc-800 space-y-1">
+            <p>
+              <span className="font-medium">Withdrawn</span>
+              {proposal.withdrawn_at ? ` on ${formatDateTime(proposal.withdrawn_at)}` : ""}. The offer stands cancelled, its
+              payment links no longer work, and it can&apos;t be revived. Make a new proposal if the customer still wants the space.
+            </p>
+            {proposal.withdrawal_reason && <p className="text-zinc-600">Reason: {proposal.withdrawal_reason}</p>}
+            {Number(proposal.withdrawn_refund_due || 0) > 0 && (
+              <p className="font-medium text-red-700">
+                Refund due: {formatCurrency(Number(proposal.withdrawn_refund_due))} was received on this proposal and must be refunded by Accounts.
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
@@ -1385,7 +1421,7 @@ export default function ProposalDetailPage({
               can't be created until the agreed terms are recorded. */}
           {!(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) &&
             proposal.status !== "rejected" &&
-            proposal.status !== "superseded" &&
+            !isClosedForGood(proposal.status) &&
             !hasCommitmentTerms(proposal) && (
               <Card className="border-amber-200 bg-amber-50">
                 <CardContent className="pt-6 text-sm text-amber-900 space-y-2">
@@ -2119,6 +2155,18 @@ export default function ProposalDetailPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <WithdrawProposalDialog
+        open={withdrawOpen}
+        onOpenChange={setWithdrawOpen}
+        proposalId={proposal.id}
+        proposalNumber={proposal.proposal_number}
+        blockedReason={withdrawBlockedReason({
+          status: proposal.status,
+          contracts: proposal.linked_contract ? [{ contract_number: proposal.linked_contract.contract_number, status: proposal.linked_contract.status }] : [],
+        })}
+        onWithdrawn={fetchProposal}
+      />
 
       {/* Revise (sent proposal): creates PROP-xxxx-R2 and supersedes this one */}
       {reviseOpen && proposal.lead_id && (

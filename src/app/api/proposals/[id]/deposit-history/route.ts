@@ -5,7 +5,7 @@ import type { DepositHistoryItem } from "@/types";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_ROLES = ["admin", "manager", "accounts", "sales_rep"];
+const ALLOWED_ROLES = ["admin", "manager", "accounts", "sales_rep", "office_admin"];
 
 /**
  * GET /api/proposals/[id]/deposit-history
@@ -93,11 +93,12 @@ export async function GET(
       channel: r.channel,
       status: r.status,
       recipient: r.recipient,
-      cc: [],
+      cc: Array.isArray(r.cc) ? r.cc : [],
       created_at: r.created_at,
       sent_by_name: r.triggered_by_user_id ? nameById.get(r.triggered_by_user_id) || null : null,
-      subject: null,
-      body: null,
+      // Kept once migration 00837 is in; older reminders only have who, when and where.
+      subject: r.subject ?? null,
+      body: r.body ?? null,
       attachment_url: null,
       attachment_name: null,
       error_message: r.error,

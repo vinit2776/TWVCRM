@@ -35,6 +35,9 @@ export interface ProposalFacts {
   acceptedAt?: string | null;
   rejectionReason?: string | null;
   supersededBy?: string | null;
+  withdrawalReason?: string | null;
+  /** Money received before it was withdrawn, owed back. */
+  withdrawnRefundDue?: number | null;
   /** pending / paid / not_required */
   depositStatus?: string | null;
   /** What is still to collect: required deposit less any credit. */
@@ -109,6 +112,14 @@ export function proposalNextStep(f: ProposalFacts, now: Date = new Date()): Next
   if (s === "superseded") {
     return line("Stopped: replaced by a newer revision, and its payment links are cancelled. Follow the latest revision instead.", "stopped",
       f.supersededBy ? { label: "Open the latest revision", href: `/proposals/${f.supersededBy}` } : undefined);
+  }
+  if (s === "withdrawn") {
+    const refund = Number(f.withdrawnRefundDue || 0);
+    return line(
+      `Stopped: withdrawn${f.withdrawalReason ? ` (${f.withdrawalReason})` : ""}. Its payment links are cancelled and it can't be revived; make a new proposal if needed.` +
+        (refund > 0 ? ` ₹${refund.toLocaleString("en-IN")} received on it must be refunded by Accounts.` : ""),
+      "stopped",
+    );
   }
   if (s === "rejected") {
     return line(`Stopped: rejected${f.rejectionReason ? ` (${f.rejectionReason})` : ""}. Nothing more happens on it.`, "stopped");

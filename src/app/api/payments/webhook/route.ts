@@ -204,8 +204,8 @@ export async function POST(request: NextRequest) {
 
     if (proposal && proposal.payment_status !== "paid") {
       const now = new Date().toISOString();
-      // A superseded proposal still records the money, but must not be revived.
-      const revive = proposal.status !== "superseded";
+      // A superseded or withdrawn proposal still records the money, but must not be revived.
+      const revive = proposal.status !== "superseded" && proposal.status !== "withdrawn";
       const proposalUpdate = {
         payment_status: "paid",
         ...(revive ? { status: "accepted", accepted_at: now } : {}),
@@ -300,7 +300,7 @@ export async function POST(request: NextRequest) {
        * happen silently is the status change; a rejected proposal that
        * receives a deposit is something a human needs to look at.
        */
-      const resurrects = ["rejected", "expired", "superseded"].includes(depositProposal.status);
+      const resurrects = ["rejected", "expired", "superseded", "withdrawn"].includes(depositProposal.status);
       if (resurrects) {
         console.warn(
           `[webhook] deposit paid on ${depositProposal.status} proposal ${depositProposal.proposal_number} — ` +

@@ -341,7 +341,7 @@ export interface Task {
 // ==========================================
 // Proposal Types
 // ==========================================
-export type ProposalStatus = "draft" | "sent" | "viewed" | "accepted" | "rejected" | "expired" | "superseded";
+export type ProposalStatus = "draft" | "sent" | "viewed" | "accepted" | "rejected" | "expired" | "superseded" | "withdrawn";
 
 export interface LineItem {
   description: string;
@@ -512,6 +512,10 @@ export interface Proposal {
   /** Set on the old proposal once a revision replaces it. */
   superseded_by?: string | null;
   superseded_at?: string | null;
+  withdrawn_at?: string | null;
+  withdrawn_by?: string | null;
+  withdrawal_reason?: string | null;
+  withdrawn_refund_due?: number | null;
   deposit_waiver_verified_by?: string;
   deposit_waiver_verified_by_user?: { id: string; full_name: string } | null;
   deposit_waiver_requested_at?: string;
