@@ -5,6 +5,10 @@ import { pollEvents, type CosecDevice, type CosecEvent } from "@/lib/cosec";
 export const ARCHIVE_PAGE = 100;
 /** Requests per door per 5-minute run, so a door with a long history is back-filled over several runs. */
 export const ARCHIVE_PAGES_PER_RUN = 5;
+/** Some doors stall on large answers over a weak link: after a failed request the page shrinks, never below this. */
+export const ARCHIVE_MIN_PAGE = 5;
+/** Failed requests per door per run before giving up until the next run (each can wait out the request timeout). */
+export const ARCHIVE_MAX_FAILURES_PER_RUN = 2;
 /** A door unreachable this long is at risk of overwriting events nobody has copied yet. */
 export const AT_RISK_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -118,15 +122,25 @@ export async function archiveDeviceEvents(
       seqNumber: row.archive_seq_number ?? 0,
     };
 
-    for (let page = 0; page < ARCHIVE_PAGES_PER_RUN; page++) {
+    let pageSize = ARCHIVE_PAGE;
+    let failures = 0;
+    for (let page = 0; page < ARCHIVE_PAGES_PER_RUN; ) {
       // Ask from our last stored event (inclusive) so the first event proves the door's history is unchanged.
       const hasAnchor = cursor.seqNumber > 0;
-      const { events } = await pollEvents(
-        device,
-        cursor.rollOverCount,
-        hasAnchor ? cursor.seqNumber : 1,
-        ARCHIVE_PAGE
-      );
+      let events: CosecEvent[];
+      try {
+        ({ events } = await pollEvents(device, cursor.rollOverCount, hasAnchor ? cursor.seqNumber : 1, pageSize));
+      } catch (err) {
+        // A weak link can stall on a large answer: retry smaller, keeping what is already stored.
+        failures += 1;
+        if (failures >= ARCHIVE_MAX_FAILURES_PER_RUN || pageSize <= ARCHIVE_MIN_PAGE) {
+          console.error("[cosec-archive] door not answering:", err instanceof Error ? err.message : err);
+          break;
+        }
+        pageSize = Math.max(ARCHIVE_MIN_PAGE, Math.floor(pageSize / 4));
+        continue;
+      }
+      page += 1;
 
       let fresh = events;
       if (hasAnchor) {
@@ -183,7 +197,7 @@ export async function archiveDeviceEvents(
         .update({ archive_roll_over_count: cursor.rollOverCount, archive_seq_number: cursor.seqNumber })
         .eq("id", deviceId);
 
-      if (events.length < ARCHIVE_PAGE) { result.reachedEnd = true; break; } // reached the door's newest event
+      if (events.length < pageSize) { result.reachedEnd = true; break; } // reached the door's newest event
     }
     result.rollOverCount = cursor.rollOverCount;
     result.seqNumber = cursor.seqNumber;
