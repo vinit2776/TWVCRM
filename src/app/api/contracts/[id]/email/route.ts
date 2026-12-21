@@ -6,6 +6,7 @@ import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logEmailActivity } from "@/lib/audit";
 import { buildAddendumPdfBuffer } from "@/lib/addendum-generator";
+import type { SendPreview } from "@/lib/send-preview";
 
 const SENDABLE_STATUSES = ["draft", "rejected"];
 
@@ -27,6 +28,8 @@ export async function POST(
   // keep the original "always attach the agreement" behavior.
   let sendAgreement = true;
   let sendAddendum = true;
+  // preview: build the email exactly as a send would and return it, sending nothing.
+  let isPreview = false;
 
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("multipart/form-data")) {
@@ -34,18 +37,20 @@ export async function POST(
     recipients = JSON.parse(formData.get("recipients") as string || "[]");
     if (formData.has("send_agreement")) sendAgreement = formData.get("send_agreement") === "true";
     if (formData.has("send_addendum")) sendAddendum = formData.get("send_addendum") === "true";
+    isPreview = formData.get("preview") === "true";
     const pdfFile = formData.get("pdf") as File | null;
     if (pdfFile) pdfBuffer = Buffer.from(await pdfFile.arrayBuffer());
   } else {
     const body = await request.json();
     recipients = body.recipients;
-    pdfBuffer = Buffer.from(body.pdfBase64, "base64");
+    isPreview = body.preview === true;
+    pdfBuffer = Buffer.from(body.pdfBase64 || "", "base64");
   }
 
   if (!recipients || recipients.length === 0) {
     return NextResponse.json({ error: "At least one recipient email is required" }, { status: 400 });
   }
-  if (sendAgreement && (!pdfBuffer || pdfBuffer.length === 0)) {
+  if (!isPreview && sendAgreement && (!pdfBuffer || pdfBuffer.length === 0)) {
     return NextResponse.json({ error: "PDF data is required" }, { status: 400 });
   }
   if (!sendAgreement && !sendAddendum) {
@@ -80,22 +85,17 @@ export async function POST(
   // Renewal contracts can attach the addendum alongside (or instead of) the
   // base agreement — buildAddendumPdfBuffer itself returns null for non-renewals.
   const addendumBuffer = sendAddendum ? await buildAddendumPdfBuffer(supabase, id) : null;
-  const agreementBuffer = sendAgreement ? pdfBuffer : null;
+  // A preview has no PDF yet; it only needs to know the agreement is going.
+  const agreementBuffer = sendAgreement ? (pdfBuffer ?? Buffer.alloc(0)) : null;
 
   if (!agreementBuffer && !addendumBuffer) {
     return NextResponse.json({ error: "No document available to send" }, { status: 400 });
   }
 
-  try {
-    const { data: emailResult, error: emailError } = await resend.emails.send({
-      from: EMAIL_FROM,
-      replyTo: EMAIL_REPLY_TO,
-      to: [recipients[0]],
-      ...(recipients.length > 1 ? { cc: recipients.slice(1) } : {}),
-      subject: agreementBuffer
+  const subject = agreementBuffer
         ? `Membership Agreement ${contract.contract_number} - ${contract.title}`
-        : `Renewal Addendum ${contract.contract_number} - ${contract.title}`,
-      html: `
+        : `Renewal Addendum ${contract.contract_number} - ${contract.title}`;
+  const html = `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
           <div style="background-color: #015E65; padding: 24px 32px;">
             <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: bold;">The WorkVilla</h1>
@@ -131,8 +131,8 @@ export async function POST(
             <p style="color: #00AE6C; margin: 4px 0 0; font-size: 10px;">www.theworkvilla.com</p>
           </div>
         </div>
-      `,
-      attachments: [
+`;
+  const attachments = [
         ...(agreementBuffer
           ? [
               {
@@ -151,7 +151,30 @@ export async function POST(
               },
             ]
           : []),
-      ],
+      ];
+
+  if (isPreview) {
+    const preview: SendPreview = {
+      email: {
+        to: recipients[0],
+        cc: recipients.slice(1),
+        subject,
+        html,
+        attachments: attachments.map((a) => a.filename),
+      },
+    };
+    return NextResponse.json({ preview });
+  }
+
+  try {
+    const { data: emailResult, error: emailError } = await resend.emails.send({
+      from: EMAIL_FROM,
+      replyTo: EMAIL_REPLY_TO,
+      to: [recipients[0]],
+      ...(recipients.length > 1 ? { cc: recipients.slice(1) } : {}),
+      subject,
+      html,
+      attachments,
     });
 
     // Resend SDK returns { data, error } — does NOT throw on failure
