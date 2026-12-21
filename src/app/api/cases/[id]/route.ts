@@ -132,6 +132,25 @@ export async function PATCH(
     .eq("id", id)
     .single();
 
+  // Who the client is (name, company name, entity type) cannot be edited once an agreement is signed: the signed papers name that
+  // party, so a change needs an addendum with approval, the customer's signature and the name change fee. Re-saving the same
+  // values is fine, because the Edit form sends every field each time.
+  if (oldCase) {
+    const norm = (v: unknown) => (v == null ? "" : String(v)).trim();
+    const identityChanged = (["client_name", "client_company_name", "client_entity_type"] as const)
+      .filter((k) => k in result.data && norm((result.data as Record<string, unknown>)[k]) !== norm((oldCase as Record<string, unknown>)[k]));
+    if (identityChanged.length > 0 && (await findSignedAgreements(await createAdminClient(), id)).length > 0) {
+      return NextResponse.json(
+        {
+          error: "This case has a signed agreement, so the client's name and entity type can't be edited here. Use Change name or entity on the case page.",
+          code: "ADDENDUM_REQUIRED",
+          fields: identityChanged,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   // Keep the expiry honest when either of its inputs moves. A stale end_date
   // would leave the renewal cron chasing the wrong date rather than none.
   const patch: Record<string, unknown> = { ...result.data };
