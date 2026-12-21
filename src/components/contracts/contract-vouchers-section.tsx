@@ -792,7 +792,7 @@ function VoucherEmailPreviewDialog({
 
   return (
     <Dialog open={!!issuance} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-sm p-0 overflow-hidden">
+      <DialogContent className="max-w-sm p-0">
         <DialogHeader className="px-4 pt-4 pb-0">
           <DialogTitle className="text-sm font-medium text-muted-foreground">
             Email Preview — Seat #{issuance.seat_number}
