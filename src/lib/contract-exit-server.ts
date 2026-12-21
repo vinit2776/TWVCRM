@@ -363,10 +363,12 @@ export async function notifyAllUsers(
 export async function notifyExitRoles(
   admin: SupabaseClient,
   roles: readonly string[],
-  n: { title: string; body: string; url: string; contractId: string }
+  n: { title: string; body: string; url: string; contractId: string },
+  /** Users already told personally, so they don't get the same news twice. */
+  exclude: readonly (string | null | undefined)[] = []
 ): Promise<void> {
   const { data } = await admin.from("users").select("id").eq("is_active", true).in("role", [...roles]);
-  const ids = (data ?? []).map((u) => u.id as string);
+  const ids = (data ?? []).map((u) => u.id as string).filter((uid) => !exclude.includes(uid));
   if (ids.length === 0) return;
   await createNotificationsForUsers(ids, {
     type: "contract_exit", title: n.title, body: n.body, url: n.url, entityType: "contract", entityId: n.contractId,

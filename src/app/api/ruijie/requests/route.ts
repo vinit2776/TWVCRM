@@ -15,6 +15,8 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const locationId = searchParams.get("location_id");
   const status     = searchParams.get("status") || "pending";
+  // mine=1: only the caller's own requests, so a requester can see why one was rejected.
+  const mine       = searchParams.get("mine") === "1";
 
   const admin = createAdminClient();
   let query = admin
@@ -27,6 +29,11 @@ export async function GET(request: NextRequest) {
 
   if (locationId) query = query.eq("entity_id", locationId);
   if (status !== "all") query = query.eq("status", status);
+  if (mine) {
+    const { data: me } = await supabase.from("users").select("id").eq("auth_id", user.id).single();
+    if (!me) return NextResponse.json({ data: [] });
+    query = query.eq("requested_by", me.id);
+  }
 
   const { data, error } = await query.limit(50);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });

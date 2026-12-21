@@ -37,6 +37,7 @@ import {
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { EmptyState } from "@/components/shared/empty-state";
 import { toast } from "sonner";
+import { LastVoucherRequestNotice } from "@/components/vouchers/last-voucher-request-notice";
 
 const ADHOC_ALLOWED_PACKAGES = ["daypass"] as const;
 
@@ -160,6 +161,7 @@ export function RuijiePanel({ locationId, locationName, userRole }: RuijiePanelP
 
   // Pending requests queue state (admin/manager only)
   const [pendingRequests, setPendingRequests] = useState<PendingRequest[]>([]);
+  const [ownRequestsVersion, setOwnRequestsVersion] = useState(0);
   const [queueOpen, setQueueOpen] = useState(true);
   const [actingOnId, setActingOnId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -320,6 +322,7 @@ export function RuijiePanel({ locationId, locationName, userRole }: RuijiePanelP
         setIssueOpen(false);
         resetIssueForm();
         fetchPendingRequests();
+        setOwnRequestsVersion(v => v + 1);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to issue voucher");
@@ -332,6 +335,9 @@ export function RuijiePanel({ locationId, locationName, userRole }: RuijiePanelP
 
   return (
     <div className="space-y-6">
+      {!canApprove && (
+        <LastVoucherRequestNotice endpoint="/api/ruijie/requests" locationId={locationId} refreshKey={ownRequestsVersion} />
+      )}
       {/* ── Pending Requests Queue (admin/manager only) ── */}
       {canApprove && (pendingCount > 0 || Object.keys(issuedVouchers).length > 0) && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/50 overflow-hidden">

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
 import { isPaidEarlierRequest, recordSpendDecision } from "@/lib/task-spend-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { z } from "zod";
 import { requestAccountFields, resolveRequestAccount } from "@/lib/procurement/request-account";
 import { loadAccount } from "@/lib/procurement/billing-accounts-server";
@@ -204,7 +205,7 @@ export async function PATCH(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
+  const { data: dbUser } = await supabase.from("users").select("id, role, full_name").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
 
   // A closed cycle is read-only until an admin reopens it (see chain-lock.ts).
@@ -698,6 +699,21 @@ export async function PATCH(
       poRequired: updatePayload.spend_po_required === true,
       reason: parsed.data.action === "reject" ? parsed.data.rejection_reason : null,
       decidedBy: dbUser.id,
+    });
+  } else if (parsed.data.action === "reject") {
+    // Task spends are told by recordSpendDecision above; every other MR is told here.
+    await notifyRequesterRejected({
+      requesterId: pr.requested_by,
+      actorId: dbUser.id,
+      actorName: dbUser.full_name,
+      thing: "Material request",
+      reference: pr.pr_number ?? "MR",
+      reason: parsed.data.rejection_reason,
+      nextStep: "You can fix it and resubmit.",
+      type: "material_request_rejected",
+      url: `/procurement/requests/${id}`,
+      entityType: "purchase_request",
+      entityId: id,
     });
   }
 

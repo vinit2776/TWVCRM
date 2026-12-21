@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { getActor } from "@/lib/addendum/server";
 import {
   applyChanges, canApproveAddendum, careOfInText, CARE_OF_MESSAGE, canAuthorAddendum, canSealAddendum, findPlaceholders, isEditable,
@@ -109,7 +110,23 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
     case "send_back": {
       if (!canApproveAddendum(actor.role)) return NextResponse.json({ error: "Only a manager or admin can send it back" }, { status: 403 });
       const res = await move(["pending_approval"], { status: "changes_requested", decided_by: actor.id, decided_at: now, decision_note: body.note });
-      if (res.status === 200) audit("sent back");
+      if (res.status === 200) {
+        audit("sent back");
+        await notifyRequesterRejected({
+          requesterId: a.created_by,
+          actorId: actor.id,
+          actorName: actor.name,
+          thing: "Addendum",
+          reference: `ADD-${a.addendum_number}`,
+          reason: body.note,
+          verb: "sent back",
+          nextStep: "Make the changes and submit it again.",
+          type: "addendum_sent_back",
+          url: `/contracts/${id}`,
+          entityType: "contract",
+          entityId: id,
+        });
+      }
       return res;
     }
     case "withdraw": {

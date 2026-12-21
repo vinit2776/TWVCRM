@@ -799,7 +799,12 @@ export default function TransferDetailPage() {
               <div className="flex items-start gap-2 sm:col-span-2">
                 <FileText className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
                 <div>
-                  <p className="text-muted-foreground">Approver&apos;s Notes</p>
+                  {/* A reject sends the transfer back to draft with the reason in approver_notes. */}
+                  {transfer.status === "draft" ? (
+                    <p className="text-red-700">Rejected, sent back to draft. You can fix it and submit again.</p>
+                  ) : (
+                    <p className="text-muted-foreground">Approver&apos;s Notes</p>
+                  )}
                   <p className="font-medium">{transfer.approver_notes}</p>
                 </div>
               </div>

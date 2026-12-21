@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { sendPushToProcurementRoles } from "@/lib/push";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { computeBatchDate, toISODateString } from "@/lib/payment-batch";
 import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules-server";
@@ -1550,6 +1551,23 @@ export async function PATCH(
     .single();
 
   if (updateError) return NextResponse.json({ error: updateError.message }, { status: 500 });
+
+  if (parsed.data.action === "reject") {
+    // The push above reaches every procurement role; this tells the person who uploaded it.
+    await notifyRequesterRejected({
+      requesterId: bill.created_by,
+      actorId: dbUser.id,
+      actorName: dbUser.full_name,
+      thing: "Vendor bill",
+      reference: bill.bill_number ?? "bill",
+      reason: parsed.data.rejection_reason,
+      nextStep: "You can correct it and resubmit.",
+      type: "vendor_bill_rejected",
+      url: `/procurement/bills/${id}`,
+      entityType: "vendor_bill",
+      entityId: id,
+    });
+  }
 
   // A rejected landlord bill means the customer bills computed from it are wrong too. Put the
   // electricity bill back to draft (and drop the unsent customer bills) so it is recalculated

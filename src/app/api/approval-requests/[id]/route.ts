@@ -7,6 +7,7 @@ import { createUnifiVoucher, getUnifiHotspotSsid, siteConfigFromLocation, buildV
 import { issueAdhocRuijieVoucher, siteConfigFromLocation as ruijieSiteConfigFromLocation } from "@/lib/ruijie";
 import { resend, EMAIL_FROM } from "@/lib/mailer";
 import { createNotification } from "@/lib/in-app-notifications";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { VOUCHER_REPLACEMENT_APPROVAL_TYPE, VOUCHER_REPLACEMENT_ENTITY_TYPE } from "@/lib/voucher-replacement-approval";
 
 /**
@@ -238,6 +239,23 @@ export async function PATCH(
         .update({ metadata: { ...(approvalReq.metadata || {}), issuance_error: err instanceof Error ? err.message : String(err) } })
         .eq("id", id);
     }
+  }
+
+  // ── Ad hoc WiFi voucher rejected: tell whoever asked ────────────────────
+  if (action === "reject" && (approvalReq.entity_type === "unifi_adhoc_voucher" || approvalReq.entity_type === "ruijie_adhoc_voucher")) {
+    const meta = (approvalReq.metadata || {}) as Record<string, unknown>;
+    await notifyRequesterRejected({
+      requesterId: approvalReq.requested_by,
+      actorId: dbUser.id,
+      actorName: dbUser.full_name,
+      thing: "WiFi voucher request",
+      reference: String(meta.note || meta.location_name || "ad hoc voucher"),
+      reason: body.rejection_reason,
+      type: "adhoc_voucher_rejected",
+      url: "/vouchers",
+      entityType: "approval_request",
+      entityId: id,
+    });
   }
 
   // ── Complimentary booking request ────────────────────────────────────────
