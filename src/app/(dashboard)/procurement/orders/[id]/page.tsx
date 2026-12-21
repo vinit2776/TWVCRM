@@ -23,6 +23,8 @@ import {
   XCircle, Edit3, Save, ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CorrectCyclesDialog } from "@/components/procurement/correct-cycles-dialog";
+import { canCorrectCycles } from "@/lib/procurement/amc-correct-cycles";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -293,6 +295,7 @@ export default function PurchaseOrderDetailPage() {
   const [invDueDate, setInvDueDate] = useState("");
   const [invAmount, setInvAmount] = useState("");
   const [preApprovedOpen, setPreApprovedOpen] = useState(false);
+  const [correctCyclesOpen, setCorrectCyclesOpen] = useState(false);
   const [invFile, setInvFile] = useState<File | null>(null);
   // Account numbers read off the chosen invoice; the sequence drops a slow read of a replaced file.
   const [invRead, setInvRead] = useState<{ reading: boolean; numbers: string[] }>({ reading: false, numbers: [] });
@@ -1309,9 +1312,16 @@ export default function PurchaseOrderDetailPage() {
         <Card className="relative overflow-hidden">
           <span aria-hidden className={`absolute inset-y-0 left-0 w-1 ${accent.bar}`} />
           <CardHeader className="pb-3">
-            <div className="flex items-center gap-2">
-              <ClipboardList className="h-4 w-4 text-muted-foreground" />
-              <CardTitle className="text-base">Service Contract</CardTitle>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="h-4 w-4 text-muted-foreground" />
+                <CardTitle className="text-base">Service Contract</CardTitle>
+              </div>
+              {isAmcPo && !!po.billing_cycle && !po.amc_terminated_at && canCorrectCycles(currentUserRole) && (
+                <Button variant="outline" size="sm" onClick={() => setCorrectCyclesOpen(true)}>
+                  Correct payment cycle and visits
+                </Button>
+              )}
             </div>
           </CardHeader>
           <CardContent>
@@ -2102,6 +2112,17 @@ export default function PurchaseOrderDetailPage() {
         defaultAssetId={poAssets.length > 1 ? null : po.linked_asset_id ?? null}
         onSaved={fetchPo}
       />
+
+      {isAmcPo && po.billing_cycle && (
+        <CorrectCyclesDialog
+          open={correctCyclesOpen}
+          onOpenChange={setCorrectCyclesOpen}
+          po={{ ...po, billing_cycle: po.billing_cycle, total_ordered_amount: Number(po.total_ordered_amount) }}
+          reportCount={(po.po_service_reports ?? []).length}
+          billCount={(po.vendor_bills ?? []).filter((b) => b.approval_status !== "withdrawn").length}
+          onSaved={fetchPo}
+        />
+      )}
 
       {/* ── Mark as Ordered dialog ───────────────────────────────────────── */}
       <Dialog open={actionDialog === "mark_ordered"} onOpenChange={() => setActionDialog(null)}>
