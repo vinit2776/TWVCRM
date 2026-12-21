@@ -19,6 +19,7 @@
 
 import { useState, useEffect, useMemo, useCallback, Fragment } from "react";
 import { DepositRequestHistory } from "@/components/proposals/deposit-request-history";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1591,6 +1592,7 @@ export default function AccountsReceivablePage() {
                       </span>
                     </label>
                   </div>
+                  {resendNewLink && <RazorpayNote />}
                 </div>
               )}
               <div>

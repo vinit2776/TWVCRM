@@ -39,6 +39,7 @@ import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 
 import { RecipientEmailField } from "@/components/cases/recipient-email-field";
 import { recipientEmail } from "@/lib/vo-recipient-email";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 interface CaseBillingTabProps {
   caseId: string;
@@ -1170,6 +1171,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
             </div>
           </div>
 
+          <RazorpayNote />
           <DialogFooter>
             <Button variant="outline" onClick={resetPreviewState}>
               Cancel

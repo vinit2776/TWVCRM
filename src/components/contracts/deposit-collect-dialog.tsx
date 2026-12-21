@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { DEPOSIT_TOPUP_CATEGORY_LABELS, type DepositTopupCategory } from "@/types";
 import { CheckAccountingNoteButton } from "@/components/accounting/check-accounting-note-button";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 const CATEGORY_OPTIONS: DepositTopupCategory[] = ["seat_expansion", "risk_buffer", "customer_requested", "renewal_escalation", "other"];
 
@@ -276,6 +277,7 @@ export function DepositCollectDialog({ contractId, open, onOpenChange, prefillSh
               <p className="text-xs text-muted-foreground">
                 A secure Razorpay payment link will be emailed to the customer immediately.
               </p>
+              <RazorpayNote />
               <div className="space-y-1.5 rounded-md border border-primary/40 bg-primary/5 p-2.5">
                 <Label className="text-primary">
                   Message to Customer <span className="font-normal text-muted-foreground">(optional)</span>

@@ -159,7 +159,10 @@ export async function POST(
       description: `Security Deposit — ${proposal.proposal_number} — The WorkVilla`,
       reference_id: `${proposal.proposal_number}-DEP-${Date.now()}`,
       expire_by: Math.floor(Date.now() / 1000) + RAZORPAY_MAX_LINK_VALIDITY_SECONDS,
-      notify: { sms: !!customerPhone, email: !!customerEmail },
+      // Razorpay messages the customer only when this call is itself a send.
+      // Download only makes a PDF for someone to share by hand; a link made here
+      // used to have Razorpay text and email the customer behind the button.
+      notify: { sms: !isDownload && !!customerPhone, email: !isDownload && !!customerEmail },
       reminder_enable: true,
       notes: { proposal_id: id, proposal_number: proposal.proposal_number, type: "security_deposit" },
       callback_url: `${appUrl}/proposals`,

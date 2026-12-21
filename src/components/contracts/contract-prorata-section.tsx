@@ -22,6 +22,7 @@ import { StatementTimelineDialog } from "@/components/billing/statement-timeline
 import { prorataAddonLines, prorataAddonsTotal } from "@/lib/prorata-addons";
 import type { AddonTerms } from "@/lib/addon-billing";
 import type { Contract } from "@/types";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 interface StatementState {
   payment_status: string | null;
@@ -522,6 +523,7 @@ export function ContractProrataSection({ contract, userRole, onSuccess }: Props)
             </div>
           </div>
 
+          <RazorpayNote />
           <DialogFooter>
             <Button variant="outline" onClick={() => { setPiPreviewOpen(false); setCcEmails([]); setCcInput(""); }}>
               Cancel
