@@ -67,9 +67,18 @@ function Fact({ label, text, strong = false }: { label: string; text: string; st
  * on a computer; on a touch screen a small (i) next to the button opens the same
  * text on tap. The button is passed as the child and behaves exactly as before.
  */
-export function ActionTip({ action, children }: { action: ClickAction; children: React.ReactElement }) {
+export function ActionTip({
+  action,
+  children,
+  block = false,
+}: {
+  action: ClickAction;
+  children: React.ReactElement;
+  /** For a full-width button: the wrapper fills the row instead of shrinking it. */
+  block?: boolean;
+}) {
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className={block ? "flex w-full items-center gap-1" : "inline-flex items-center gap-1"}>
       <TooltipProvider delayDuration={200}>
         <Tooltip>
           <TooltipTrigger asChild>{children}</TooltipTrigger>
