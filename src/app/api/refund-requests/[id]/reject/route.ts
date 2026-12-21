@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { createNotification } from "@/lib/in-app-notifications";
 
 export async function PATCH(
   request: NextRequest,
@@ -24,7 +25,7 @@ export async function PATCH(
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { data: dbUser } = await supabase
-    .from("users").select("id, role").eq("auth_id", user.id).single();
+    .from("users").select("id, role, full_name").eq("auth_id", user.id).single();
   if (!dbUser || !["admin", "manager"].includes(dbUser.role)) {
     return NextResponse.json(
       { error: "Manager / admin access required to reject refunds" },
@@ -91,6 +92,22 @@ export async function PATCH(
       reason: { old: null, new: `Refund request rejected (#${id})` },
     },
   });
+
+  // Tell the person who asked: they can raise it again from the booking or
+  // Billing → Refunds (POST /api/bookings/[id]/refund-request).
+  if (rr.requested_by) {
+    const { data: booking } = await supabase
+      .from("bookings").select("booking_number").eq("id", rr.booking_id).maybeSingle();
+    await createNotification({
+      userId: rr.requested_by,
+      type: "refund_request_rejected",
+      title: `Refund rejected — ${booking?.booking_number ?? "booking"}`,
+      body: `${dbUser.full_name ?? "An approver"} rejected the refund: ${reason}. You can raise it again from the booking.`,
+      url: `/bookings/${rr.booking_id}`,
+      entityType: "refund_request",
+      entityId: id,
+    }).catch((err) => console.error("[refund-reject] notify requester failed:", err instanceof Error ? err.message : err));
+  }
 
   return NextResponse.json({ data: updated });
 }

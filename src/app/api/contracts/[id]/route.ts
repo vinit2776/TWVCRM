@@ -413,11 +413,10 @@ export async function PATCH(
           error: "Cannot activate: escalation rate approval is pending. Ask your admin to approve the negotiated rate first.",
         }, { status: 400 });
       }
-      if (oldContract.escalation_approval_status === "rejected") {
-        return NextResponse.json({
-          error: "Cannot activate: the proposed escalation rate was rejected. The rate has been reverted to the default. Review and retry.",
-        }, { status: 400 });
-      }
+      // A rejected escalation does not block activation: the reject already put
+      // the renewal back on the standard rate, which needs no approval. Asking
+      // for a lower rate again opens a new request (renew route), which blocks
+      // above while it is pending.
 
       // Renewal contracts carry the deposit forward — skip the proposal
       // payment gate when deposit_carried_from is set.

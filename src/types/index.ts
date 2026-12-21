@@ -1791,6 +1791,8 @@ export interface RefundRequest {
     total_amount_with_gst?: number;
     customer_type?: string;
     guest_name?: string | null;
+    status?: string;
+    created_by?: string | null;
     location?: { id: string; name: string; code: string } | null;
     lead?: { id: string; first_name: string; last_name: string; company?: string | null } | null;
   } | null;

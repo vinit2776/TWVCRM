@@ -175,7 +175,17 @@ export async function POST(
     .select()
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    // Two requests for the same month racing past the check above: the partial
+    // unique index (00830) keeps only one pending/approved row per month.
+    if (error.code === "23505") {
+      return NextResponse.json(
+        { error: "A moratorium for this month is already pending or approved. Refresh the contract to see it." },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
 
   await logAudit(admin, {
     entityType: "contract_billing_moratorium",

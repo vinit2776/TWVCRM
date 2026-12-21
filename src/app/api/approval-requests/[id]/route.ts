@@ -464,6 +464,21 @@ export async function PATCH(
             .eq("id", contractId);
           if (contract.escalation_cycle_months) await syncCyclePhases(admin, contractId);
         }
+
+        // Tell the person who asked: the renewal can now go ahead at the
+        // standard rate, or they can ask for a lower rate again.
+        if (approvalReq.requested_by) {
+          const ref = String(approvalReq.entity_reference ?? "renewal");
+          await createNotification({
+            userId: approvalReq.requested_by,
+            type: "escalation_rejected",
+            title: `Lower escalation rejected — ${ref}`,
+            body: `${dbUser.full_name} rejected it: ${String(body.rejection_reason ?? "").trim()}. The renewal is back on the standard ${defaultPct}% rate and can be activated as is, or you can ask for a lower rate again.`,
+            url: `/contracts/${contractId}`,
+            entityType: "contract",
+            entityId: contractId,
+          }).catch((err) => console.error("[approval-requests] escalation reject notify failed:", err instanceof Error ? err.message : err));
+        }
       }
     }
   }

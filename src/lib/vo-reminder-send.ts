@@ -228,9 +228,9 @@ export function manualPlanFor(ctx: VoReminderContext, partyKey: string): { plan:
   if (!found) return { error: "No unpaid invoices for this party", status: 404 };
   if (found.decision === "held") return { error: found.reason ?? "This party is on hold", status: 409 };
   if (found.rows.length === 0) return { error: found.reason ?? "Nothing to remind about", status: 409 };
-  const days = found.rows.map((r) => (r.due_date ? daysOverdueFromDueDate(r.due_date) : -1));
+  const days = found.rows.map((r) => (r.due_date ? daysOverdueFromDueDate(r.due_date, ctx.now) : -1));
   const stageIndex = found.decision === "send" ? found.stageIndex : Math.max(0, pickStageIndex(Math.max(...days)));
-  const stampIds = found.decision === "send" ? found.stampIds : found.rows.filter((r) => r.due_date && daysOverdueFromDueDate(r.due_date) >= 0).map((r) => r.id);
+  const stampIds = found.decision === "send" ? found.stampIds : found.rows.filter((r) => r.due_date && daysOverdueFromDueDate(r.due_date, ctx.now) >= 0).map((r) => r.id);
   return { plan: { ...found, decision: "send", reason: null, stageIndex, stampIds, willSend: true } };
 }
 

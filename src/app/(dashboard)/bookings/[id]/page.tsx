@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/shared/loading-skeleton";
 // to true, so the JS doesn't need to ship in the initial bundle. SSR off
 // because each dialog is fully client-state-driven (forms, file uploads).
 import dynamic from "next/dynamic";
+import { BookingRefundRequestsCard, canRaiseRefund } from "@/components/bookings/raise-refund-again";
 const CollectPaymentDialog   = dynamic(() => import("@/components/bookings/collect-payment-dialog").then(m => m.CollectPaymentDialog),      { ssr: false });
 const NoShowRefundDialog     = dynamic(() => import("@/components/bookings/no-show-refund-dialog").then(m => m.NoShowRefundDialog),         { ssr: false });
 const CheckoutFeedbackDialog = dynamic(() => import("@/components/bookings/checkout-feedback-dialog").then(m => m.CheckoutFeedbackDialog), { ssr: false });
@@ -2468,6 +2469,16 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           </CardContent>
         </Card>
 
+
+        {/* Cancellation refund requests — and "Raise refund again" after a reject */}
+        {booking.status === "cancelled" && (
+          <BookingRefundRequestsCard
+            bookingId={booking.id}
+            bookingNumber={booking.booking_number}
+            canRaise={canRaiseRefund(userRole, user?.id, booking.created_by)}
+            onChanged={() => fetchBooking()}
+          />
+        )}
 
         {/* Refund Info (No-Show Exception) */}
         {booking.status === "no_show" && booking.refund_status && (

@@ -2004,8 +2004,10 @@ function ContractOnboardingWizard() {
                           />
                           <GateRow
                             label="Escalation rate approved"
-                            ok={!["pending", "rejected"].includes(activationContract?.escalation_approval_status || "")}
-                            detail={activationContract?.escalation_approval_status || "No pending negotiation"}
+                            ok={activationContract?.escalation_approval_status !== "pending"}
+                            detail={activationContract?.escalation_approval_status === "rejected"
+                              ? "Lower rate rejected — activates at the standard rate"
+                              : activationContract?.escalation_approval_status || "No pending negotiation"}
                           />
                         </>
                       )}
