@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const pollEvents = vi.fn();
 vi.mock("@/lib/cosec", () => ({ pollEvents: (...a: unknown[]) => pollEvents(...a) }));
 
-import { anchorStillValid, toRawRow, archiveDeviceEvents, ARCHIVE_PAGE } from "../cosec-archive";
+import { anchorStillValid, toRawRow, archiveDeviceEvents, cursorAheadOfDoor, ARCHIVE_PAGE } from "../cosec-archive";
 
 type Ev = {
   rollOverCount: number; seqNumber: number; date: string; time: string; eventId: number;
@@ -82,7 +82,7 @@ describe("archiveDeviceEvents", () => {
     const { admin, device, rows } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
     pollEvents.mockResolvedValueOnce({ events: [ev(1, { eventId: 457 }), ev(2, { eventId: 402 }), ev(3, { eventId: 101 })] });
     const r = await archiveDeviceEvents(admin, "d1", dev);
-    expect(r).toEqual({ stored: 3, reset: false });
+    expect(r).toMatchObject({ stored: 3, reset: false });
     expect(rows.map((x) => x.event_id)).toEqual([457, 402, 101]);
     expect(device.archive_seq_number).toBe(3);
   });
@@ -139,5 +139,28 @@ describe("archiveDeviceEvents", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(archiveDeviceEvents(admin, "d1", dev)).resolves.toEqual({ stored: 0, reset: false });
     spy.mockRestore();
+  });
+});
+
+describe("cursorAheadOfDoor", () => {
+  it("flags a cursor past the newest event the door holds", () => {
+    expect(cursorAheadOfDoor({ rollOverCount: 0, seqNumber: 111 }, { rollOverCount: 0, seqNumber: 79 })).toBe(true);
+    expect(cursorAheadOfDoor({ rollOverCount: 1, seqNumber: 5 }, { rollOverCount: 0, seqNumber: 900 })).toBe(true);
+  });
+  it("leaves a cursor that is level with or behind the door alone", () => {
+    expect(cursorAheadOfDoor({ rollOverCount: 0, seqNumber: 79 }, { rollOverCount: 0, seqNumber: 79 })).toBe(false);
+    expect(cursorAheadOfDoor({ rollOverCount: 0, seqNumber: 50 }, { rollOverCount: 0, seqNumber: 79 })).toBe(false);
+  });
+  it("ignores a cursor that has not started", () => {
+    expect(cursorAheadOfDoor({ rollOverCount: 0, seqNumber: 0 }, { rollOverCount: 0, seqNumber: 0 })).toBe(false);
+  });
+});
+
+describe("archiveDeviceEvents end of door", () => {
+  it("reports it reached the end and where", async () => {
+    const { admin } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
+    pollEvents.mockResolvedValueOnce({ events: [ev(1), ev(2)] });
+    const r = await archiveDeviceEvents(admin, "d1", dev);
+    expect(r).toMatchObject({ reachedEnd: true, rollOverCount: 0, seqNumber: 2 });
   });
 });

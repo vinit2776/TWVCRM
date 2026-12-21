@@ -7,7 +7,7 @@ import { retryPendingDoorChanges } from "@/lib/door-sync";
 import { recordDoorHealth } from "@/lib/door-health";
 import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
 import { retryStaffEnrollments } from "@/lib/staff-enrollment";
-import { archiveDeviceEvents, AT_RISK_AFTER_MS } from "@/lib/cosec-archive";
+import { archiveDeviceEvents, cursorAheadOfDoor, AT_RISK_AFTER_MS } from "@/lib/cosec-archive";
 
 /**
  * GET /api/cron/cosec-events
@@ -73,13 +73,21 @@ async function handler(request: NextRequest) {
 
       // Keep a permanent copy of everything the door holds before any of it is filtered or overwritten.
       const archived = await archiveDeviceEvents(admin, dev.id, device);
-      if (archived.reset) {
+      // A door that restarted before the archive existed leaves the cursor ahead of the door's newest event.
+      const cursorStale =
+        !archived.reset &&
+        !!archived.reachedEnd &&
+        cursorAheadOfDoor(
+          { rollOverCount: dev.last_roll_over_count, seqNumber: dev.last_seq_number },
+          { rollOverCount: archived.rollOverCount ?? 0, seqNumber: archived.seqNumber ?? 0 }
+        );
+      if (archived.reset || cursorStale) {
         // The door restarted its numbering: read it again from the start, or its new events would be skipped.
         dev.last_roll_over_count = 0;
         dev.last_seq_number = 0;
         await admin
           .from("cosec_devices")
-          .update({ last_roll_over_count: 0, last_seq_number: 0 })
+          .update({ last_roll_over_count: 0, last_seq_number: 0, ...(cursorStale ? { last_reset_at: new Date().toISOString() } : {}) })
           .eq("id", dev.id);
         notices.push({ kind: "reset", label: dev.label, code: dev.device_code });
       }
