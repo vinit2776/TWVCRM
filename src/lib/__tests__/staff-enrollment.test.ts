@@ -8,7 +8,7 @@ vi.mock("@/lib/cosec", () => ({
 }));
 
 import { fakeDb, type Tables } from "./helpers/fake-db";
-import { deriveStage, pushEnrollment, retryStaffEnrollments, MAX_AUTO_ATTEMPTS } from "../staff-enrollment";
+import { deriveStage, pushEnrollment, retryStaffEnrollments, skipEnrollmentDevice, MAX_AUTO_ATTEMPTS } from "../staff-enrollment";
 
 const D006 = { id: "d6", label: "TWV-D-006", device_ip: "6.6.6.6", device_port: 10600, device_password: "x", is_enabled: true, supports_biometric: true, supports_card: false, supports_pin: false };
 const D001 = { id: "d1", label: "TWV-D-001", device_ip: "1.1.1.1", device_port: 80, device_password: "x", is_enabled: true, supports_biometric: false, supports_card: true, supports_pin: true };
@@ -138,8 +138,8 @@ describe("retryStaffEnrollments", () => {
       staff_enrollments: [{ id: "e1", employee_id: "emp1", access_profile_id: "p1", valid_until: null, created_at: "2026-12-09T10:00:00Z", pushed_at: "2026-12-09", cancelled_at: null }],
       staff_enrollment_targets: [{ id: "t6", enrollment_id: "e1", device_id: "d6", state: "done", attempts: 1, last_error: null, device: D006 }],
       cosec_devices: [
-        { ...D006, device_category: "entry_point", created_at: "2026-12-01T00:00:00Z" },
-        { ...D001, device_category: "entry_point", created_at: "2026-12-10T00:00:00Z" },
+        { ...D006, device_category: "entry_point", location_id: "L1", created_at: "2026-12-01T00:00:00Z" },
+        { ...D001, device_category: "entry_point", location_id: "L1", created_at: "2026-12-10T00:00:00Z" },
       ],
     });
     const db = fakeDb(t);
@@ -147,6 +147,20 @@ describe("retryStaffEnrollments", () => {
     expect(res.backfilled).toBe(1);
     expect(t.staff_enrollment_targets.find((x) => x.device_id === "d1")!.state).toBe("done");
     expect(t.staff_enrollment_events.some((e) => e.kind === "device_added")).toBe(true);
+  });
+
+  it("does not add a new door in a location the person is not enrolled at", async () => {
+    const t = world({
+      staff_enrollments: [{ id: "e1", employee_id: "emp1", access_profile_id: "p1", valid_until: null, created_at: "2026-12-09T10:00:00Z", pushed_at: "2026-12-09", cancelled_at: null }],
+      staff_enrollment_targets: [{ id: "t6", enrollment_id: "e1", device_id: "d6", state: "done", attempts: 1, last_error: null, device: D006 }],
+      cosec_devices: [
+        { ...D006, device_category: "entry_point", location_id: "L1", created_at: "2026-12-01T00:00:00Z" },
+        { ...D001, device_category: "entry_point", location_id: "L2", created_at: "2026-12-10T00:00:00Z" },
+      ],
+    });
+    const res = await retryStaffEnrollments(fakeDb(t));
+    expect(res.backfilled).toBe(0);
+    expect(t.staff_enrollment_targets.map((x) => x.device_id)).toEqual(["d6"]);
   });
 
   it("never adds a door that was left unticked", async () => {
@@ -168,5 +182,29 @@ describe("retryStaffEnrollments", () => {
     const t = world();
     expect(await retryStaffEnrollments(fakeDb(t))).toEqual({ backfilled: 0, retried: 0, stillFailing: 0 });
     expect(provisionUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("skipEnrollmentDevice", () => {
+  it("drops a door that has not taken the person once another door has, and notes it", async () => {
+    const t = world();
+    t.staff_enrollment_targets[0].state = "done";
+    const r = await skipEnrollmentDevice(fakeDb(t) as never, "e1", "d1", "u1");
+    expect(r).toEqual({ ok: true });
+    expect(t.staff_enrollment_targets.map((x) => x.device_id)).toEqual(["d6"]);
+    expect(t.staff_enrollment_events.some((e) => e.kind === "device_skipped")).toBe(true);
+  });
+  it("refuses a door the person is already on", async () => {
+    const t = world();
+    t.staff_enrollment_targets.forEach((x) => { x.state = "done"; });
+    expect(await skipEnrollmentDevice(fakeDb(t) as never, "e1", "d1", null)).toMatchObject({ ok: false, status: 422 });
+  });
+  it("refuses when no other door has the person yet", async () => {
+    const t = world();
+    expect(await skipEnrollmentDevice(fakeDb(t) as never, "e1", "d1", null)).toMatchObject({ ok: false, status: 422 });
+    expect(t.staff_enrollment_targets).toHaveLength(2);
+  });
+  it("404s for a door not in the enrollment", async () => {
+    expect(await skipEnrollmentDevice(fakeDb(world()) as never, "e1", "nope", null)).toMatchObject({ ok: false, status: 404 });
   });
 });

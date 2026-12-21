@@ -354,12 +354,16 @@ export default function EmployeesPage() {
       if (!res.ok) throw new Error(data.error ?? "Failed to create employee");
 
       toast.success(`${form.full_name} created`);
+      const createdLocationId = form.location_id;
       setAddOpen(false);
       setForm(EMPTY_FORM);
 
-      // Auto-provision after creating
-      if (data.id) {
-        toast.info("Provisioning on all COSEC devices…");
+      // Auto-provision after creating, at the person's own location only. Other sites are
+      // enrolled from their door pages, never blanket across locations.
+      if (data.id && !createdLocationId) {
+        toast.info("No location chosen, so no door was set up. Enroll them from the page of the door they use.");
+      } else if (data.id) {
+        toast.info("Sending to the doors at their location…");
         try {
           const prov = await doProvisionAll(data.id);
           if (prov) {

@@ -275,8 +275,9 @@ export async function pushEnrollment(
 // ── Cron: retry and backfill ──────────────────────────────────────────────────
 
 /**
- * For every pushed, live enrollment: give any enabled entry-point device that
- * has no target yet a pending one, then retry targets that have not taken it.
+ * For every pushed, live enrollment: give any newly added enabled entry-point device in a
+ * location the person is already enrolled at a pending target, then retry targets that have not
+ * taken it. Other locations are never added automatically.
  */
 export async function retryStaffEnrollments(
   admin: SupabaseClient
@@ -289,25 +290,32 @@ export async function retryStaffEnrollments(
   const ids = (enrs ?? []).map((e) => e.id as string);
   if (ids.length === 0) return { backfilled: 0, retried: 0, stillFailing: 0 };
 
-  const { data: devs } = await admin
-    .from("cosec_devices")
-    .select("id, created_at")
-    .eq("is_enabled", true)
-    .eq("device_category", "entry_point");
+  const { data: allDevs } = await admin.from("cosec_devices").select("id, created_at, location_id, is_enabled, device_category");
+  const devs = (allDevs ?? []).filter((d) => d.is_enabled === true && d.device_category === "entry_point");
+  const locationOf = new Map((allDevs ?? []).map((d) => [d.id as string, d.location_id as string | null]));
 
   const { data: have } = await admin
     .from("staff_enrollment_targets")
     .select("enrollment_id, device_id, state")
     .in("enrollment_id", ids);
   const haveSet = new Set((have ?? []).map((t) => `${t.enrollment_id}:${t.device_id}`));
+  // Locations each enrollment already covers. A new door is only picked up inside one of these:
+  // enrollment is per location (a main and its child units), never a blanket across the sites.
+  const coveredLocations = new Map<string, Set<string | null>>();
+  for (const t of have ?? []) {
+    const set = coveredLocations.get(t.enrollment_id as string) ?? new Set<string | null>();
+    set.add(locationOf.get(t.device_id as string) ?? null);
+    coveredLocations.set(t.enrollment_id as string, set);
+  }
 
   const missing: { enrollment_id: string; device_id: string }[] = [];
   // Only doors added to the system after the enrollment was saved. A door that already existed
   // then and has no target was left unticked on purpose, and must not gain access later.
   for (const e of enrs ?? []) {
     const savedAt = Date.parse(e.created_at as string);
-    for (const d of devs ?? []) {
+    for (const d of devs) {
       if (haveSet.has(`${e.id}:${d.id}`) || !(Date.parse(d.created_at as string) > savedAt)) continue;
+      if (!d.location_id || !coveredLocations.get(e.id as string)?.has(d.location_id as string)) continue;
       missing.push({ enrollment_id: e.id as string, device_id: d.id as string });
     }
   }
@@ -331,4 +339,38 @@ export async function retryStaffEnrollments(
     stillFailing += res.failed.length;
   }
   return { backfilled: missing.length, retried, stillFailing };
+}
+
+// ── Skip a door ───────────────────────────────────────────────────────────────
+
+/**
+ * Stop waiting on a door that has not taken the person, so the enrollment can finish on the rest.
+ * The target row is removed: the cron only adds targets for doors created after the enrollment was
+ * saved, so a skipped door is not put back, and the person can still be added to it later from the
+ * door's own page. A door that already has the person, or the only door, cannot be skipped.
+ */
+export async function skipEnrollmentDevice(
+  admin: SupabaseClient,
+  enrollmentId: string,
+  deviceId: string,
+  performedBy: string | null
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const { data: targets } = await admin
+    .from("staff_enrollment_targets")
+    .select("id, device_id, state, device:cosec_devices(label)")
+    .eq("enrollment_id", enrollmentId);
+  const all = (targets ?? []) as unknown as { id: string; device_id: string; state: string; device: { label: string } | { label: string }[] | null }[];
+  const target = all.find((t) => t.device_id === deviceId);
+  if (!target) return { ok: false, status: 404, error: "That door is not part of this enrollment" };
+  if (target.state === "done") return { ok: false, status: 422, error: "The person is already on that door" };
+  if (!all.some((t) => t.device_id !== deviceId && t.state === "done")) {
+    return { ok: false, status: 422, error: "Skip a door only once the person is on at least one other door" };
+  }
+
+  const { error } = await admin.from("staff_enrollment_targets").delete().eq("id", target.id);
+  if (error) return { ok: false, status: 500, error: "Could not skip the door" };
+
+  const label = (Array.isArray(target.device) ? target.device[0]?.label : target.device?.label) ?? "door";
+  await logEnrollmentEvent(admin, enrollmentId, "device_skipped", `Skipped ${label}; add the person there later from the door page`, { deviceId, createdBy: performedBy });
+  return { ok: true };
 }
