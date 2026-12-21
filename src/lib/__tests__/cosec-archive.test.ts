@@ -78,6 +78,30 @@ describe("toRawRow", () => {
 });
 
 describe("archiveDeviceEvents", () => {
+  it("retries with a smaller page when the door stalls on a large answer, and keeps going", async () => {
+    const { admin, rows } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
+    pollEvents
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValueOnce({ events: [ev(1), ev(2), ev(3), ev(4), ev(5), ev(6), ev(7), ev(8), ev(9), ev(10), ev(11), ev(12), ev(13), ev(14), ev(15), ev(16), ev(17), ev(18), ev(19), ev(20), ev(21), ev(22), ev(23), ev(24), ev(25)] })
+      .mockResolvedValue({ events: [] });
+    const r = await archiveDeviceEvents(admin, "d1", dev);
+    expect(pollEvents.mock.calls[0][3]).toBe(ARCHIVE_PAGE);
+    expect(pollEvents.mock.calls[1][3]).toBeLessThan(ARCHIVE_PAGE);
+    expect(r.stored).toBe(25);
+    expect(rows).toHaveLength(25);
+  });
+
+  it("gives up for this run after repeated failures but keeps what it stored", async () => {
+    const { admin, device } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
+    pollEvents.mockResolvedValueOnce({ events: Array.from({ length: ARCHIVE_PAGE }, (_, i) => ev(i + 1)) });
+    pollEvents.mockRejectedValueOnce(new Error("timeout")).mockRejectedValueOnce(new Error("timeout"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await archiveDeviceEvents(admin, "d1", dev);
+    spy.mockRestore();
+    expect(r.stored).toBe(ARCHIVE_PAGE);
+    expect(device.archive_seq_number).toBe(ARCHIVE_PAGE);
+  });
+
   it("stores every event type, including ones the access log ignores", async () => {
     const { admin, device, rows } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
     pollEvents.mockResolvedValueOnce({ events: [ev(1, { eventId: 457 }), ev(2, { eventId: 402 }), ev(3, { eventId: 101 })] });
@@ -137,7 +161,7 @@ describe("archiveDeviceEvents", () => {
     const { admin } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
     pollEvents.mockRejectedValueOnce(new Error("timeout"));
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(archiveDeviceEvents(admin, "d1", dev)).resolves.toEqual({ stored: 0, reset: false });
+    await expect(archiveDeviceEvents(admin, "d1", dev)).resolves.toMatchObject({ stored: 0, reset: false });
     spy.mockRestore();
   });
 });
