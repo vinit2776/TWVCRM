@@ -54,6 +54,7 @@ import { caseDisplayName } from "@/lib/case-workflow";
 import { caseExpiry } from "@/lib/case-expiry";
 import { StartRenewalDialog } from "@/components/cases/start-renewal-dialog";
 import { PartnerRenewalDialog } from "@/components/cases/partner-renewal-dialog";
+import { CASE_ADDENDUM_ANCHOR_ID, CaseAddendaCard, ChangeClientButton } from "@/components/cases/case-addendum-card";
 import {
   Dialog,
   DialogContent,
@@ -98,6 +99,13 @@ export default function CaseDetailPage({
   const [partnerRenewalOpen, setPartnerRenewalOpen] = useState(searchParams.get("partner_renewal") === "1");
   // Bumped after a renewal starts so the Renewal tab reloads its history.
   const [renewalVersion, setRenewalVersion] = useState(0);
+  // Bumped when an addendum is created or moves on, so the header button and the Changes to the client card reload.
+  const [addendumVersion, setAddendumVersion] = useState(0);
+  const onAddendumCreated = () => {
+    setAddendumVersion((v) => v + 1);
+    setActiveTab("overview");
+    setTimeout(() => document.getElementById(CASE_ADDENDUM_ANCHOR_ID)?.scrollIntoView({ behavior: "smooth", block: "start" }), 400);
+  };
 
   const handleDelete = async () => {
     setDeleting(true);
@@ -188,7 +196,8 @@ export default function CaseDetailPage({
             </div>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <ChangeClientButton caseId={caseData.id} userRole={user?.role ?? null} refreshKey={addendumVersion} onCreated={onAddendumCreated} />
           <Button
             variant="outline"
             onClick={() => router.push(`/cases/${caseData.id}/edit`)}
@@ -322,6 +331,10 @@ export default function CaseDetailPage({
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6 mt-4">
+          <CaseAddendaCard
+            caseId={caseData.id} userRole={user?.role ?? null} refreshKey={addendumVersion}
+            onChanged={() => { setAddendumVersion((v) => v + 1); refetch(); }}
+          />
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-6">
               {/* Client Info */}

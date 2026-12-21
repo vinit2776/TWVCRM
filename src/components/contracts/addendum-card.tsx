@@ -47,12 +47,12 @@ const BADGE: Record<AddendumStatus, string> = {
 };
 const FIELD_LABEL: Record<string, string> = { company: "Company", gst_number: "GSTIN", pan_number: "PAN", entity_type: "Entity type" };
 
-const bytesToBase64 = (bytes: Uint8Array) => {
+export const bytesToBase64 = (bytes: Uint8Array) => {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };
-const fileToBase64 = async (f: File) => bytesToBase64(new Uint8Array(await f.arrayBuffer()));
+export const fileToBase64 = async (f: File) => bytesToBase64(new Uint8Array(await f.arrayBuffer()));
 
 interface LeadInfo { company: string | null; pan_number: string | null; entity_type: string | null; first_name: string; last_name: string }
 
@@ -401,7 +401,7 @@ function AddendumPanel({ base, a, userRole, others, onChanged }: { base: string;
 }
 
 /** Click-to-place TWV signature and seal on the customer's signed scan (same approach as the agreement stamp). */
-function StampDialog({ url, documentId, onClose, onDone }: { url: string; documentId: string; onClose: () => void; onDone: () => void }) {
+export function StampDialog({ url, documentId, onClose, onDone }: { url: string; documentId: string; onClose: () => void; onDone: () => void }) {
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
