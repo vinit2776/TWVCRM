@@ -1265,6 +1265,7 @@ export default function ContractDetailPage({
     signedAt: contract.signed_at ?? null,
     leegalityStatus: contract.leegality_status ?? null,
     leegalityStarted: !!contract.leegality_document_id,
+    eSignOffered: canOfferESigning,
     sendBlockedReason: clauseGate.blocked ? clauseGate.reason ?? "a special clause is waiting for approval." : null,
     activationBlockers,
     proposal: contract.proposal_id ? { id: contract.proposal_id, number: contract.proposal?.proposal_number ?? null } : null,

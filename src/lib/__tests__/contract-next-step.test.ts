@@ -153,3 +153,23 @@ describe("contractNextStep", () => {
     expect(contractNextStep({ ...base, status: "expired", displayStatus: "expired", exitOpen: true }, NOW).stopped).toBe(true);
   });
 });
+
+describe("contractNextStep when e-signing isn't offered", () => {
+  it("draft: only mentions Send Agreement", () => {
+    const n = contractNextStep({ ...base, eSignOffered: false }, NOW);
+    expect(n.youCan).toBe("Press Send Agreement to email it.");
+    expect(contractNextStep(base, NOW).youCan).toMatch(/Send for e-Signing/);
+  });
+
+  it("emailed and waiting: doesn't suggest e-signing", () => {
+    const f = { ...base, status: "sent", displayStatus: "sent", sentAt: "2026-12-10T10:00:00Z", eSignOffered: false };
+    expect(contractNextStep(f, NOW).youCan).not.toMatch(/e-Signing/);
+  });
+
+  it("expired Leegality request: says to email it instead", () => {
+    const f = { ...base, status: "sent", displayStatus: "sent", leegalityStarted: true, leegalityStatus: "EXPIRED", sentAt: "2026-12-10T10:00:00Z", eSignOffered: false };
+    const n = contractNextStep(f, NOW);
+    expect(n.youCan).not.toMatch(/e-Signing/);
+    expect(n.waitingOn).toMatch(/e-signing is off/);
+  });
+});

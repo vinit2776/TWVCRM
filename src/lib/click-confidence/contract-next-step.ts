@@ -55,6 +55,12 @@ export interface ContractFacts {
   /** Leegality document status (COMPLETED / EXPIRED / CANCELLED / other), when one was started. */
   leegalityStatus?: string | null;
   leegalityStarted: boolean;
+  /**
+   * Whether Send for e-Signing is offered to this person right now (Leegality
+   * switched on and a role that may start it). When false the bar never tells
+   * them to press it. Defaults to true.
+   */
+  eSignOffered?: boolean;
   /** Why sending is blocked (a special clause awaiting approval), or null. */
   sendBlockedReason?: string | null;
   /** Only read while accepted. Empty = Activate is open. */
@@ -86,6 +92,7 @@ function steps(labels: string[], done: boolean[], current: number): TrackerStep[
 }
 
 export function contractNextStep(f: ContractFacts, now: Date = new Date()): NextStep {
+  const eSign = f.eSignOffered !== false;
   const s = f.status;
   const flowLabel = "Contract";
 
@@ -197,13 +204,18 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
         "Get the special clause approved. Then send it for signing.", f.createdAt, null, false);
     }
     return open(0, "sales", "Sales to send the agreement to the customer for signing.",
-      "Press Send for e-Signing, or Send Agreement to email it.", f.createdAt, null, false);
+      eSign ? "Press Send for e-Signing, or Send Agreement to email it." : "Press Send Agreement to email it.",
+      f.createdAt, null, false);
   }
 
   if (s === "sent" || s === "viewed") {
     if (!f.signed) {
       const ls = (f.leegalityStatus ?? "").toUpperCase();
       if (f.leegalityStarted && (ls === "EXPIRED" || ls === "CANCELLED")) {
+        if (!eSign) {
+          return open(1, "sales", `Sales to get it signed another way. The Leegality request is ${ls.toLowerCase()} and e-signing is off.`,
+            "Press Email to send the agreement, then upload the signed copy when it comes back.", f.sentAt, SIGN_LATE_DAYS, false);
+        }
         return open(1, "sales", `Sales to send it for e-signing again. The Leegality request is ${ls.toLowerCase()}.`,
           "Press Send for e-Signing again in the E-Signing card.", f.sentAt, SIGN_LATE_DAYS, false);
       }
@@ -212,7 +224,10 @@ export function contractNextStep(f: ContractFacts, now: Date = new Date()): Next
           "Remind them, or send the signing link again from the E-Signing card.", f.sentAt, SIGN_LATE_DAYS, false);
       }
       return open(1, "customer", `${f.customer} to sign the agreement that was emailed to them.`,
-        "When the signed copy comes back, upload it on this page. Or press Send for e-Signing.", f.sentAt, SIGN_LATE_DAYS, false);
+        eSign
+          ? "When the signed copy comes back, upload it on this page. Or press Send for e-Signing."
+          : "When the signed copy comes back, upload it on this page.",
+        f.sentAt, SIGN_LATE_DAYS, false);
     }
     return open(2, "sales", "Sales to press Accept. The customer has already signed.",
       "Press Accept.", f.signedAt ?? f.sentAt, ACCEPT_ACTIVATE_LATE_DAYS, true);
