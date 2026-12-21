@@ -8,7 +8,7 @@ export const ARCHIVE_PAGES_PER_RUN = 5;
 /** Some doors stall on large answers over a weak link: after a failed request the page shrinks, never below this. */
 export const ARCHIVE_MIN_PAGE = 5;
 /** Failed requests per door per run before giving up until the next run (each can wait out the request timeout). */
-export const ARCHIVE_MAX_FAILURES_PER_RUN = 2;
+export const ARCHIVE_MAX_FAILURES_PER_RUN = 3;
 /** A door unreachable this long is at risk of overwriting events nobody has copied yet. */
 export const AT_RISK_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -133,11 +133,11 @@ export async function archiveDeviceEvents(
       } catch (err) {
         // A weak link can stall on a large answer: retry smaller, keeping what is already stored.
         failures += 1;
-        if (failures >= ARCHIVE_MAX_FAILURES_PER_RUN || pageSize <= ARCHIVE_MIN_PAGE) {
+        if (failures >= ARCHIVE_MAX_FAILURES_PER_RUN) {
           console.error("[cosec-archive] door not answering:", err instanceof Error ? err.message : err);
           break;
         }
-        pageSize = Math.max(ARCHIVE_MIN_PAGE, Math.floor(pageSize / 4));
+        pageSize = Math.max(ARCHIVE_MIN_PAGE, Math.floor(pageSize / 10)); // 100 -> 10 -> 5
         continue;
       }
       page += 1;

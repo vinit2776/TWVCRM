@@ -91,10 +91,19 @@ describe("archiveDeviceEvents", () => {
     expect(rows).toHaveLength(25);
   });
 
+  it("tries 100, then 10, then 5 events before giving up for the run", async () => {
+    const { admin } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
+    pollEvents.mockRejectedValueOnce(new Error("t")).mockRejectedValueOnce(new Error("t")).mockRejectedValueOnce(new Error("t"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await archiveDeviceEvents(admin, "d1", dev);
+    spy.mockRestore();
+    expect(pollEvents.mock.calls.map((c) => c[3])).toEqual([100, 10, 5]);
+  });
+
   it("gives up for this run after repeated failures but keeps what it stored", async () => {
     const { admin, device } = fakeAdmin({ epoch: 0, roc: 0, seq: 0 });
     pollEvents.mockResolvedValueOnce({ events: Array.from({ length: ARCHIVE_PAGE }, (_, i) => ev(i + 1)) });
-    pollEvents.mockRejectedValueOnce(new Error("timeout")).mockRejectedValueOnce(new Error("timeout"));
+    pollEvents.mockRejectedValueOnce(new Error("timeout")).mockRejectedValueOnce(new Error("timeout")).mockRejectedValueOnce(new Error("timeout"));
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const r = await archiveDeviceEvents(admin, "d1", dev);
     spy.mockRestore();
