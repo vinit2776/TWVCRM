@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import {
   EXIT_ACCOUNTS_ROLES, EXIT_CHARGE_ROLES, EXIT_CLAIMS_APPROVE_ROLES, EXIT_SALES_CLEAR_ROLES, mayApproveClaims,
 } from "@/lib/contract-exit";
@@ -147,11 +148,26 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if ("error" in r) return NextResponse.json({ error: r.error }, { status: 500 });
     if (!r.changed) return NextResponse.json({ error: "The claims were approved meanwhile." }, { status: 409 });
     logAudit(admin, { entityType: "contract", entityId: id, action: "exit_claims_returned", performedBy: me.id, changes: { reason: { old: null, new: body.reason } } });
+    // The person who listed the claims is told by name; other floor managers get the team notice.
+    await notifyRequesterRejected({
+      requesterId: exit.claims_submitted_by,
+      actorId: me.id,
+      actorName: me.full_name,
+      thing: "Exit claims",
+      reference: label,
+      reason: body.reason,
+      verb: "sent back",
+      nextStep: "Fix the claims and submit them again.",
+      type: "exit_claims_returned",
+      url,
+      entityType: "contract",
+      entityId: id,
+    });
     await notifyExitRoles(admin, ["floor_manager"], {
       title: `Claims sent back: ${label}`,
       body: `${me.full_name ?? "The manager"}: ${body.reason}`,
       url, contractId: id,
-    });
+    }, exit.claims_submitted_by && exit.claims_submitted_by !== me.id ? [exit.claims_submitted_by] : []);
     return NextResponse.json({ ok: true });
   }
 

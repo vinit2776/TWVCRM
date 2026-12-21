@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
+import { formatDate } from "@/lib/utils";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -20,7 +22,7 @@ export async function PATCH(
 
   const { data: dbUser } = await supabase
     .from("users")
-    .select("id, role")
+    .select("id, role, full_name")
     .eq("auth_id", user.id)
     .single();
 
@@ -37,7 +39,7 @@ export async function PATCH(
   // Fetch existing request
   const { data: existing } = await admin
     .from("employee_leave_requests")
-    .select("id, status, employee_id, leave_type, days_count")
+    .select("id, status, employee_id, leave_type, days_count, from_date, employee:employees(full_name, crm_user_id)")
     .eq("id", id)
     .single();
 
@@ -83,6 +85,24 @@ export async function PATCH(
           .eq("id", balance.id);
       }
     }
+  }
+
+  if (parsed.data.status === "rejected") {
+    // Leave is entered for the employee, so tell them through their linked CRM login (if any).
+    const emp = (Array.isArray(existing.employee) ? existing.employee[0] : existing.employee) as
+      { full_name: string | null; crm_user_id: string | null } | null;
+    await notifyRequesterRejected({
+      requesterId: emp?.crm_user_id,
+      actorId: dbUser.id,
+      actorName: dbUser.full_name,
+      thing: "Leave",
+      reference: `${String(existing.leave_type).toUpperCase()} from ${formatDate(existing.from_date)}`,
+      reason: parsed.data.review_note,
+      type: "leave_rejected",
+      url: "/payroll/leaves",
+      entityType: "leave_request",
+      entityId: id,
+    });
   }
 
   logAudit(admin, {

@@ -30,6 +30,7 @@ import {
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { EmptyState } from "@/components/shared/empty-state";
 import { toast } from "sonner";
+import { LastVoucherRequestNotice } from "@/components/vouchers/last-voucher-request-notice";
 import {
   buildShareableMessage, fmtDuration, type ShareableVoucher,
 } from "@/lib/unifi-share";
@@ -114,6 +115,7 @@ export function UnifiPanel({ locationId, locationName, userRole }: UnifiPanelPro
 
   // Pending requests queue state (admin/manager only)
   const [pendingRequests, setPendingRequests] = useState<PendingRequest[]>([]);
+  const [ownRequestsVersion, setOwnRequestsVersion] = useState(0);
   const [queueOpen, setQueueOpen] = useState(true);
   const [actingOnId, setActingOnId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -286,6 +288,7 @@ export function UnifiPanel({ locationId, locationName, userRole }: UnifiPanelPro
         setIssueOpen(false);
         resetIssueForm();
         fetchPendingRequests();
+        setOwnRequestsVersion(v => v + 1);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to issue voucher");
@@ -332,6 +335,9 @@ export function UnifiPanel({ locationId, locationName, userRole }: UnifiPanelPro
 
   return (
     <div className="space-y-4">
+      {!canApprove && (
+        <LastVoucherRequestNotice endpoint="/api/unifi/requests" locationId={locationId} refreshKey={ownRequestsVersion} />
+      )}
 
       {/* ── Pending Requests Queue (admin/manager only) ── */}
       {canApprove && (pendingCount > 0 || Object.keys(issuedVouchers).length > 0) && (

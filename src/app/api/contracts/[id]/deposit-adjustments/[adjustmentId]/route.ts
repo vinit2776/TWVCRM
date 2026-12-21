@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { finalizeBillingPayment } from "@/lib/billing-payment-settlement";
 import {
   sendDepositAdjustmentAccountsEmail,
@@ -172,6 +173,20 @@ export async function PATCH(
     action: "deposit_adjustment_rejected",
     performedBy: dbUser.id,
     changes: { status: { old: "pending_approval", new: "rejected" }, reason: { old: null, new: reason } },
+  });
+
+  // Self-cancel needs no notice: notifyRequesterRejected skips the requester's own action.
+  await notifyRequesterRejected({
+    requesterId: adjustment.requested_by,
+    actorId: dbUser.id,
+    actorName: dbUser.full_name,
+    thing: "Deposit adjustment",
+    reference: adjustment.statement?.statement_number ?? adjustment.contract?.contract_number ?? "contract",
+    reason,
+    type: "deposit_adjustment_rejected",
+    url: `/contracts/${contractId}`,
+    entityType: "contract",
+    entityId: contractId,
   });
 
   return NextResponse.json({ data: { id: adjustmentId, status: "rejected" } });

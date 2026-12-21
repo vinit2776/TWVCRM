@@ -79,6 +79,11 @@ export function DepositRefundSection({ proposalId, refund, canRequest, paidSoFar
         </>
       ) : (
         <>
+          {refund?.status === "rejected" && (
+            <p className="mb-1 text-[11px] font-medium text-red-800">
+              Last refund request was rejected{refund.reject_reason ? `: "${refund.reject_reason}"` : "."} You can raise it again.
+            </p>
+          )}
           <p className="text-[11px] text-red-900">Customer not going ahead? The {formatCurrency(paidSoFar)} paid so far is refunded in full — an admin approves it and accounts pays it.</p>
           <Button type="button" size="sm" variant="outline" className="mt-1.5 h-6 px-2 text-[11px] text-red-700" onClick={() => setOpen(true)}>
             <Undo2 className="mr-1 h-3 w-3" /> Customer walked away — refund
