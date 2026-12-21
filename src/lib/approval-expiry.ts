@@ -64,6 +64,19 @@ export function expiryOf(item: Pick<WaitingItem, "expires_at">, now = Date.now()
   };
 }
 
+/**
+ * "Day 3 of 14": how long the item has been waiting, counted from its clock.
+ * Shown in grey while expiry is off, so an old item reads as old, not as about to lapse.
+ * Null when the item never lapses, is pinned, or has no usable clock.
+ */
+export function dayCountOf(item: Pick<WaitingItem, "expires_at" | "clock_at">, now = Date.now()): string | null {
+  if (!item.expires_at || !item.clock_at) return null;
+  const start = new Date(item.clock_at).getTime();
+  if (!Number.isFinite(start)) return null;
+  const day = Math.max(1, Math.floor((now - start) / DAY_MS) + 1);
+  return `Day ${day} of ${APPROVAL_EXPIRY_DAYS}`;
+}
+
 /** True when the item's 14 days are over: it would lapse on the next run. */
 export function wouldLapse(item: Pick<WaitingItem, "expires_at">, now = Date.now()): boolean {
   const e = expiryOf(item, now);

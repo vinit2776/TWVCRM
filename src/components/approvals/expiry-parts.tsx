@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { emitApprovalChanged } from "@/lib/approval-events";
-import { EXPIRY_OFF_HINT, expiryOf, itemIdOf } from "@/lib/approval-expiry";
+import { EXPIRY_OFF_HINT, dayCountOf, expiryOf, itemIdOf } from "@/lib/approval-expiry";
 import type { WaitingItem } from "@/lib/waiting-for-me-types";
 import { sendDecision } from "./approval-parts";
 
@@ -37,12 +37,27 @@ const TONE: Record<"quiet" | "soon" | "last", string> = {
   last: "bg-red-50 text-red-700 border-red-200",
 };
 
-/** "12 days left", amber at 3 or fewer, red at 1 and "Due to lapse today" after. A pinned item shows who pinned it instead. */
+/**
+ * While expiry is on: "12 days left", amber at 3 or fewer, red at 1 and "Due to lapse today" after.
+ * While it is off: a grey "Day 46 of 14", since nothing will lapse yet.
+ * A pinned item shows who pinned it instead.
+ */
 export function ExpiryPill({ item }: { item: WaitingItem }) {
   const { enabled } = useContext(ExpiryContext);
   if (item.pinned) return <PinBadge item={item} />;
   const e = expiryOf(item);
   if (!e) return null;
+  if (!enabled) {
+    const day = dayCountOf(item);
+    if (!day) return null;
+    return (
+      <span title={EXPIRY_OFF_HINT} className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${TONE.quiet}`}>
+        <Hourglass className="h-3 w-3" />
+        {day}
+        <span className="sr-only"> ({EXPIRY_OFF_HINT})</span>
+      </span>
+    );
+  }
   const title = enabled ? `Lapses ${shortDate(item.expires_at!)} unless it is decided or pinned` : EXPIRY_OFF_HINT;
   return (
     <span title={title} className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${TONE[e.tone]}`}>
