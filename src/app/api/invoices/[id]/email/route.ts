@@ -7,6 +7,8 @@ import { messaging } from "@/lib/whatsapp";
 import { invoiceParty, type InvoiceCaseLike } from "@/lib/invoice-party";
 import { mirrorInvoiceToStatement } from "@/lib/adhoc-invoice-mirror";
 import { razorpayLinkDates } from "@/lib/razorpay-link-dates";
+import { renderWhatsAppTemplate } from "@/lib/whatsapp-template-text";
+import { RAZORPAY_NEW_LINK_NOTE, type SendPreview } from "@/lib/send-preview";
 
 export const maxDuration = 30;
 
@@ -24,25 +26,30 @@ export async function POST(
   // The WhatsApp copy goes only when the sender ticks "Also send via WhatsApp".
   // It used to go whenever a phone was on file, whatever the box said.
   let sendViaWhatsApp = false;
+  // preview: build the email and WhatsApp as a send would and return them,
+  // without making a payment link, storing the PDF or sending anything.
+  let isPreview = false;
 
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData();
     recipients = JSON.parse(formData.get("recipients") as string || "[]");
     sendViaWhatsApp = formData.get("send_via_whatsapp") === "true";
-    const pdfFile = formData.get("pdf") as File;
-    if (!pdfFile) return NextResponse.json({ error: "PDF file is required" }, { status: 400 });
-    pdfBuffer = Buffer.from(await pdfFile.arrayBuffer());
+    isPreview = formData.get("preview") === "true";
+    const pdfFile = formData.get("pdf") as File | null;
+    if (!pdfFile && !isPreview) return NextResponse.json({ error: "PDF file is required" }, { status: 400 });
+    pdfBuffer = pdfFile ? Buffer.from(await pdfFile.arrayBuffer()) : Buffer.alloc(0);
   } else {
     const body = await request.json();
     recipients = body.recipients;
     sendViaWhatsApp = body.send_via_whatsapp === true;
-    pdfBuffer = Buffer.from(body.pdfBase64, "base64");
+    isPreview = body.preview === true;
+    pdfBuffer = Buffer.from(body.pdfBase64 || "", "base64");
   }
 
   if (!recipients || recipients.length === 0)
     return NextResponse.json({ error: "At least one recipient email is required" }, { status: 400 });
-  if (!pdfBuffer || pdfBuffer.length === 0)
+  if (!isPreview && (!pdfBuffer || pdfBuffer.length === 0))
     return NextResponse.json({ error: "PDF data is required" }, { status: 400 });
 
   // Fetch invoice + lead
@@ -82,6 +89,94 @@ export async function POST(
   const customerName =
     caseParty?.name ||
     (lead ? `${lead.first_name || ""} ${lead.last_name || ""}`.trim() : "Customer");
+
+  // ── Build email ───────────────────────────────────────────────────────────────
+  const totalFormatted = `₹${Number(invoice.total_amount).toLocaleString("en-IN")}`;
+
+  const payButtonFor = (paymentLinkUrl: string | null) => paymentLinkUrl
+    ? `<div style="text-align:center;margin:24px 0 8px;">
+         <a href="${paymentLinkUrl}" style="background:#015E65;color:white;padding:14px 40px;text-decoration:none;border-radius:8px;font-weight:bold;display:inline-block;font-size:15px;">Pay ${totalFormatted} Online</a>
+         <p style="color:#666;font-size:11px;margin:8px 0 0;">Secure payment via Razorpay</p>
+       </div>`
+    : "";
+
+  const subject = `Invoice ${invoice.invoice_number} — ${invoice.title} — The WorkVilla`;
+  const renderHtml = (paymentLinkUrl: string | null) => {
+    const payButton = payButtonFor(paymentLinkUrl);
+    return `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
+          <div style="background:#015E65;padding:24px 32px;">
+            <h1 style="color:#fff;margin:0;font-size:22px;font-weight:bold;">The WorkVilla</h1>
+            <p style="color:#00AE6C;margin:4px 0 0;font-size:12px;">Empower your business with flexible workspaces</p>
+          </div>
+          <div style="padding:32px;">
+            <p style="color:#1a1b1e;font-size:15px;">Dear ${caseParty?.name || lead?.first_name || "Client"},</p>
+            <p style="color:#333;font-size:14px;">Please find attached the invoice <strong>${invoice.invoice_number}</strong> for <strong>${invoice.title}</strong>.</p>
+
+            <p style="color:#015E65;font-size:13px;font-weight:700;margin:20px 0 8px;letter-spacing:0.3px;">INVOICE SUMMARY</p>
+            <table style="border-collapse:collapse;width:100%;background:#f0faf5;border-radius:6px;margin-bottom:20px;">
+              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Invoice</td><td style="padding:10px 16px;font-weight:bold;color:#015E65;border-bottom:1px solid #e5e7eb;">${invoice.invoice_number}</td></tr>
+              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Description</td><td style="padding:10px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${invoice.title}</td></tr>
+              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Amount Due</td><td style="padding:10px 16px;font-weight:bold;color:#015E65;font-size:18px;border-bottom:1px solid #e5e7eb;">${totalFormatted}</td></tr>
+              ${invoice.due_date ? `<tr><td style="padding:10px 16px;color:#666;">Due Date</td><td style="padding:10px 16px;color:#333;">${new Date(invoice.due_date).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "long", day: "numeric" })}</td></tr>` : ""}
+            </table>
+
+            ${payButton}
+
+            <p style="color:#015E65;font-size:13px;font-weight:700;margin:24px 0 8px;letter-spacing:0.3px;">BANK TRANSFER DETAILS</p>
+            <table style="border-collapse:collapse;width:100%;background:#f0faf5;border-radius:6px;margin-bottom:12px;">
+              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;width:40%;">Account Name</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.accountName}</td></tr>
+              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Account Number</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.accountNumber}</td></tr>
+              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">IFSC Code</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.ifscCode}</td></tr>
+              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Bank</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.bank}</td></tr>
+              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Branch</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.branch}</td></tr>
+              <tr><td style="padding:8px 16px;color:#666;font-weight:600;">Payment Reference</td><td style="padding:8px 16px;color:#015E65;font-weight:700;font-size:15px;">${invoice.invoice_number}</td></tr>
+            </table>
+            <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:10px 14px;margin-bottom:20px;">
+              <p style="color:#92400e;font-size:12px;margin:0;">⚠️ <strong>Important:</strong> Please use <strong>${invoice.invoice_number}</strong> as the payment reference when making a bank transfer so we can identify your payment promptly.</p>
+            </div>
+            ${paymentLinkUrl ? `<p style="color:#666;font-size:12px;margin-bottom:20px;">Or pay online: <a href="${paymentLinkUrl}" style="color:#015E65;font-weight:bold;">${paymentLinkUrl}</a></p>` : ""}
+
+            <p style="color:#333;font-size:14px;">Once we confirm receipt of payment, a GST tax invoice will be issued to you.</p>
+            <p style="color:#333;font-size:14px;margin-top:16px;">Warm regards,<br/><strong>${senderName}</strong><br/>The WorkVilla</p>
+            <p style="color:#666;font-size:12px;margin-top:16px;">You can reach me directly at <a href="mailto:${senderEmail}" style="color:#015E65;">${senderEmail}</a> or call <strong>${senderPhone}</strong>.</p>
+          </div>
+          <div style="background:#015E65;padding:16px 32px;text-align:center;">
+            <p style="color:#fff;margin:0;font-size:11px;">SREE DESIGN INFRASTRUCTURE PVT LTD</p>
+            <p style="color:rgba(255,255,255,0.7);margin:4px 0 0;font-size:10px;">Prakash Presidium, 110, MG Road, Nungambakkam, Chennai - 600034 | +91 97910 97900</p>
+            <p style="color:rgba(255,255,255,0.7);margin:4px 0 0;font-size:10px;">GST: 33AAACU4245J1ZF</p>
+            <p style="color:#00AE6C;margin:4px 0 0;font-size:10px;">www.theworkvilla.com</p>
+          </div>
+        </div>
+`;
+  };
+
+  if (isPreview) {
+    // The real send makes a Razorpay link when there isn't one; the preview
+    // never does, so it shows the button against a placeholder and says so.
+    const existing = (invoice.razorpay_link_url as string | null) || null;
+    const willMakeLink = !invoice.razorpay_link_id && Number(invoice.total_amount) > 0;
+    const preview: SendPreview = {
+      email: {
+        to: recipients[0],
+        cc: recipients.slice(1),
+        subject,
+        html: renderHtml(existing ?? (willMakeLink ? "https://rzp.io/(made-when-you-send)" : null)),
+        attachments: [`${invoice.invoice_number}.pdf`],
+      },
+      ...(willMakeLink ? { razorpay: RAZORPAY_NEW_LINK_NOTE } : {}),
+    };
+    if (sendViaWhatsApp && customerPhone) {
+      const wa = await renderWhatsAppTemplate("gst_invoice_doc", [
+        customerName,
+        invoice.invoice_number,
+        Number(invoice.total_amount).toLocaleString("en-IN"),
+        existing || (willMakeLink ? "(payment link made when you send)" : ""),
+      ]);
+      preview.whatsapp = { to: customerPhone, document: `${invoice.invoice_number}.pdf`, ...wa };
+    }
+    return NextResponse.json({ preview });
+  }
 
   // ── Auto-create Razorpay payment link ────────────────────────────────────────
   let paymentLinkUrl: string | null = invoice.razorpay_link_url || null;
@@ -168,69 +263,14 @@ export async function POST(
     console.error("[invoice email] PDF storage error:", err);
   }
 
-  // ── Build email ───────────────────────────────────────────────────────────────
-  const totalFormatted = `₹${Number(invoice.total_amount).toLocaleString("en-IN")}`;
-
-  const payButton = paymentLinkUrl
-    ? `<div style="text-align:center;margin:24px 0 8px;">
-         <a href="${paymentLinkUrl}" style="background:#015E65;color:white;padding:14px 40px;text-decoration:none;border-radius:8px;font-weight:bold;display:inline-block;font-size:15px;">Pay ${totalFormatted} Online</a>
-         <p style="color:#666;font-size:11px;margin:8px 0 0;">Secure payment via Razorpay</p>
-       </div>`
-    : "";
-
   try {
     const { data: emailResult, error: emailError } = await resend.emails.send({
       from: EMAIL_FROM,
       replyTo: EMAIL_REPLY_TO,
       to: [recipients[0]],
       ...(recipients.length > 1 ? { cc: recipients.slice(1) } : {}),
-      subject: `Invoice ${invoice.invoice_number} — ${invoice.title} — The WorkVilla`,
-      html: `
-        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-          <div style="background:#015E65;padding:24px 32px;">
-            <h1 style="color:#fff;margin:0;font-size:22px;font-weight:bold;">The WorkVilla</h1>
-            <p style="color:#00AE6C;margin:4px 0 0;font-size:12px;">Empower your business with flexible workspaces</p>
-          </div>
-          <div style="padding:32px;">
-            <p style="color:#1a1b1e;font-size:15px;">Dear ${caseParty?.name || lead?.first_name || "Client"},</p>
-            <p style="color:#333;font-size:14px;">Please find attached the invoice <strong>${invoice.invoice_number}</strong> for <strong>${invoice.title}</strong>.</p>
-
-            <p style="color:#015E65;font-size:13px;font-weight:700;margin:20px 0 8px;letter-spacing:0.3px;">INVOICE SUMMARY</p>
-            <table style="border-collapse:collapse;width:100%;background:#f0faf5;border-radius:6px;margin-bottom:20px;">
-              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Invoice</td><td style="padding:10px 16px;font-weight:bold;color:#015E65;border-bottom:1px solid #e5e7eb;">${invoice.invoice_number}</td></tr>
-              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Description</td><td style="padding:10px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${invoice.title}</td></tr>
-              <tr><td style="padding:10px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Amount Due</td><td style="padding:10px 16px;font-weight:bold;color:#015E65;font-size:18px;border-bottom:1px solid #e5e7eb;">${totalFormatted}</td></tr>
-              ${invoice.due_date ? `<tr><td style="padding:10px 16px;color:#666;">Due Date</td><td style="padding:10px 16px;color:#333;">${new Date(invoice.due_date).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "long", day: "numeric" })}</td></tr>` : ""}
-            </table>
-
-            ${payButton}
-
-            <p style="color:#015E65;font-size:13px;font-weight:700;margin:24px 0 8px;letter-spacing:0.3px;">BANK TRANSFER DETAILS</p>
-            <table style="border-collapse:collapse;width:100%;background:#f0faf5;border-radius:6px;margin-bottom:12px;">
-              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;width:40%;">Account Name</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.accountName}</td></tr>
-              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Account Number</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.accountNumber}</td></tr>
-              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">IFSC Code</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.ifscCode}</td></tr>
-              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Bank</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.bank}</td></tr>
-              <tr><td style="padding:8px 16px;color:#666;border-bottom:1px solid #e5e7eb;">Branch</td><td style="padding:8px 16px;color:#333;border-bottom:1px solid #e5e7eb;">${COMPANY_BANK_DETAILS.branch}</td></tr>
-              <tr><td style="padding:8px 16px;color:#666;font-weight:600;">Payment Reference</td><td style="padding:8px 16px;color:#015E65;font-weight:700;font-size:15px;">${invoice.invoice_number}</td></tr>
-            </table>
-            <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:10px 14px;margin-bottom:20px;">
-              <p style="color:#92400e;font-size:12px;margin:0;">⚠️ <strong>Important:</strong> Please use <strong>${invoice.invoice_number}</strong> as the payment reference when making a bank transfer so we can identify your payment promptly.</p>
-            </div>
-            ${paymentLinkUrl ? `<p style="color:#666;font-size:12px;margin-bottom:20px;">Or pay online: <a href="${paymentLinkUrl}" style="color:#015E65;font-weight:bold;">${paymentLinkUrl}</a></p>` : ""}
-
-            <p style="color:#333;font-size:14px;">Once we confirm receipt of payment, a GST tax invoice will be issued to you.</p>
-            <p style="color:#333;font-size:14px;margin-top:16px;">Warm regards,<br/><strong>${senderName}</strong><br/>The WorkVilla</p>
-            <p style="color:#666;font-size:12px;margin-top:16px;">You can reach me directly at <a href="mailto:${senderEmail}" style="color:#015E65;">${senderEmail}</a> or call <strong>${senderPhone}</strong>.</p>
-          </div>
-          <div style="background:#015E65;padding:16px 32px;text-align:center;">
-            <p style="color:#fff;margin:0;font-size:11px;">SREE DESIGN INFRASTRUCTURE PVT LTD</p>
-            <p style="color:rgba(255,255,255,0.7);margin:4px 0 0;font-size:10px;">Prakash Presidium, 110, MG Road, Nungambakkam, Chennai - 600034 | +91 97910 97900</p>
-            <p style="color:rgba(255,255,255,0.7);margin:4px 0 0;font-size:10px;">GST: 33AAACU4245J1ZF</p>
-            <p style="color:#00AE6C;margin:4px 0 0;font-size:10px;">www.theworkvilla.com</p>
-          </div>
-        </div>
-      `,
+      subject,
+      html: renderHtml(paymentLinkUrl),
       attachments: [
         {
           filename: `${invoice.invoice_number}.pdf`,

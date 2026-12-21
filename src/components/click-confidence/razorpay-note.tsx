@@ -1,3 +1,4 @@
+import { RAZORPAY_NEW_LINK_NOTE } from "@/lib/send-preview";
 import { MessageSquareWarning } from "lucide-react";
 
 /**
@@ -6,8 +7,7 @@ import { MessageSquareWarning } from "lucide-react";
  * previewed or logged here, so every send that may make a new link says so.
  * Owner decision 22 Dec 2026: keep Razorpay's messages, but always disclose them.
  */
-export const RAZORPAY_NEW_LINK_NOTE =
-  "If this makes a new payment link, Razorpay also texts and emails it to the customer, and may send its own reminders. Those messages come from Razorpay and aren't shown here.";
+export { RAZORPAY_NEW_LINK_NOTE };
 
 export function RazorpayNote({ className = "" }: { className?: string }) {
   return (
