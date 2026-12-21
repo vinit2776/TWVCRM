@@ -559,8 +559,10 @@ export default function ApprovalsPage() {
   const { reload } = useWaitingForMe(false);
 
   const isApprover = userRole === "admin" || userRole === "manager";
+  // A sales rep keeps the requester view below and gets a Waiting for me tab for the VO addenda they may approve.
+  const isSalesRep = userRole === "sales_rep";
   const [tab, setTab] = useState<string | null>(null);
-  const activeTab = tab ?? (isApprover ? "waiting" : "pending");
+  const activeTab = tab ?? (isApprover || isSalesRep ? "waiting" : "pending");
 
   const fetchData = useCallback(async () => {
     try {
@@ -603,7 +605,7 @@ export default function ApprovalsPage() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchData(), isApprover ? reload() : Promise.resolve()]);
+    await Promise.all([fetchData(), isApprover || isSalesRep ? reload() : Promise.resolve()]);
     setRefreshing(false);
   };
 
@@ -634,9 +636,8 @@ export default function ApprovalsPage() {
       ) : (
         <Tabs value={activeTab} onValueChange={setTab}>
           <TabsList className={isApprover ? "" : "w-full"}>
-            {isApprover ? (
-              <TabsTrigger value="waiting">Waiting for me</TabsTrigger>
-            ) : (
+            {isApprover || isSalesRep ? <TabsTrigger value="waiting" className={isSalesRep ? "flex-1" : ""}>Waiting for me</TabsTrigger> : null}
+            {isApprover ? null : (
               <TabsTrigger value="pending" className="flex-1">
                 Pending
                 {requests.length > 0 && (
@@ -650,11 +651,12 @@ export default function ApprovalsPage() {
             </TabsTrigger>
           </TabsList>
 
-          {isApprover ? (
+          {isApprover || isSalesRep ? (
             <TabsContent value="waiting" className="mt-4">
               <WaitingForMe />
             </TabsContent>
-          ) : (
+          ) : null}
+          {isApprover ? null : (
             <TabsContent value="pending" className="mt-4 space-y-3">
               {requests.length === 0 ? (
                 <Card>
