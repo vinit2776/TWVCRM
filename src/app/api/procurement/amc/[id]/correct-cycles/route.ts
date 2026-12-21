@@ -78,7 +78,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const unchanged =
     (plan.mode === "whole"
       ? po.billing_cycle === input.billing_cycle && !isSplit(po)
-      : isSplit(po) && po.billing_cycle === input.billing_cycle && Number(po.cycle_split_after) === plan.keep) &&
+      : po.billing_cycle === input.billing_cycle && (!isSplit(po) || Number(po.cycle_split_after) === plan.keep)) &&
     (newVisits === undefined || newVisits === (po.amc_visits_covered ?? null));
   if (unchanged) return NextResponse.json({ error: "Nothing to change: the payment cycle and visits are already like that." }, { status: 422 });
 
@@ -97,6 +97,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
     }
     lineUpdate = (l) => ({ quantity_ordered: plan.newCount, unit: CYCLE_ITEM_UNIT[input.billing_cycle], unit_price: Math.round((l.total / plan.newCount) * 100) / 100 });
+  } else if (plan.keptCycle === input.billing_cycle) {
+    // Back to the contract's original cycle: it is one cycle again, so the lines say quantity x price again.
+    const billed = plan.keep + plan.newCount - opening;
+    lineUpdate = (l) =>
+      total(l.total) % billed === 0
+        ? { quantity_ordered: billed, unit: CYCLE_ITEM_UNIT[input.billing_cycle], unit_price: Math.round((l.total / billed) * 100) / 100 }
+        : { quantity_ordered: 1, unit: "lumpsum", unit_price: l.total };
   } else {
     lineUpdate = (l) => ({ quantity_ordered: 1, unit: "lumpsum", unit_price: l.total });
   }
@@ -111,7 +118,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
   const cycleCount = plan.mode === "whole" ? plan.newCount : plan.keep + plan.newCount - opening;
   const split =
-    plan.mode === "whole"
+    plan.mode === "whole" || plan.keptCycle === input.billing_cycle
       ? { cycle_split_after: null, previous_billing_cycle: null, previous_unit_cost_per_cycle: null }
       : { cycle_split_after: plan.keep, previous_billing_cycle: plan.keptCycle, previous_unit_cost_per_cycle: plan.keptCost };
   // The conditions guard against two people correcting the same contract at once.

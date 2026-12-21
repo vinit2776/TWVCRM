@@ -106,7 +106,7 @@ export function CorrectCyclesDialog({ open, onOpenChange, po, reportCycles, bill
     n <= opening ? "Settled before this system" : reportCycles.includes(n) ? "Report filed" : "Nothing filed yet";
   const sameVisits = unlimited ? po.amc_visits_covered == null : visitsNum === po.amc_visits_covered;
   const unchanged =
-    cycle === po.billing_cycle && sameVisits && (choices.length ? isSplit(po) && keep === po.cycle_split_after : !isSplit(po));
+    cycle === po.billing_cycle && sameVisits && (choices.length ? !isSplit(po) || keep === po.cycle_split_after : !isSplit(po));
   const canSave = !blocker && !!plan && visitsValid && reason.trim().length >= 5 && !unchanged && !saving;
   const keepFrom = (k: number) => schedule[k]?.from;
 
