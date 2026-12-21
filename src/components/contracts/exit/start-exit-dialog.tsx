@@ -10,6 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { daysBetween, isEarlyExit, istDateOf } from "@/lib/contract-exit";
 import { formatDate } from "@/lib/utils";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { CONTRACT_ACTIONS } from "@/lib/click-confidence/contract-actions";
 
 interface Props {
   contractId: string;
@@ -65,6 +67,7 @@ export function StartExitDialog({ contractId, contractNumber, endDate, lockInMon
               : "Records the customer's notice. Door access and seats stay on until you complete the exit."}
           </DialogDescription>
         </DialogHeader>
+        {!releaseOnly && <ActionFactsStrip action={CONTRACT_ACTIONS.startExit} />}
         <div className="space-y-4">
           {!releaseOnly && <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">

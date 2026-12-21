@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { canStartESigning } from "@/lib/click-confidence/contract-actions";
 import { buildAddendumPdfBuffer } from "@/lib/addendum-generator";
 import {
   uploadForEStampAndSigning,
@@ -87,6 +88,12 @@ export async function POST(
 
   switch (action) {
     case "initiate": {
+      if (!canStartESigning(dbUser?.role)) {
+        return NextResponse.json(
+          { error: "Only an admin, manager or sales rep can send a contract for e-signing" },
+          { status: 403 }
+        );
+      }
       if (["rejected", "terminated", "completed"].includes(contract.status)) {
         return NextResponse.json(
           { error: "Cannot initiate e-signing on a rejected, terminated, or completed contract" },

@@ -15,6 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Loader2, CalendarPlus } from "lucide-react";
 import { formatDate } from "@/lib/utils";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { CONTRACT_ACTIONS } from "@/lib/click-confidence/contract-actions";
 import { toast } from "sonner";
 import type { Contract } from "@/types";
 
@@ -90,6 +92,7 @@ export function ContractExtendDialog({
             Extensions are capped at {MAX_LIFETIME_EXTENSION_DAYS} days total per contract.
           </DialogDescription>
         </DialogHeader>
+        <ActionFactsStrip action={CONTRACT_ACTIONS.extend} />
 
         <div className="space-y-4">
           <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs flex justify-between">
