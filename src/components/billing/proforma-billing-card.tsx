@@ -8,6 +8,7 @@ import { Receipt, Eye, Send, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
 import { DispatchRunPanel } from "@/components/billing/dispatch-run-panel";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 type Mode = "rent" | "usage";
 
@@ -417,6 +418,7 @@ export function ProformaBillingCard({
                   <>
                     This will finalize and <strong>send {previewItems.length} live proforma{previewItems.length !== 1 ? "s" : ""} with payment links to clients</strong>.
                     <br />Total rent value: ₹{rentTotal.toLocaleString("en-IN")}
+                    <RazorpayNote className="mt-2" />
                   </>
                 ) : (
                   <>

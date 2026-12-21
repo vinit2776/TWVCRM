@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatCurrency } from "@/lib/utils";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 export interface UsageInvoiceToSend {
   contractId: string;
@@ -261,6 +262,8 @@ export function UsageSendDialog({ invoices, onClose }: { invoices: UsageInvoiceT
             <span>This emails {readyInvoices.length === 1 ? "the customer" : `${readyInvoices.length} customers`} and can&rsquo;t be undone from here. Void an invoice from its statement if needed.</span>
           </div>
         )}
+
+        {phase === "review" && readyInvoices.length > 0 && !previewInv && <RazorpayNote />}
 
         <DialogFooter>
           {phase === "done" ? (

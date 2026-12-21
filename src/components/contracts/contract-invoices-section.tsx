@@ -22,6 +22,7 @@ import { StatementLifecycleBadge, StatementQuickActions } from "@/components/acc
 import { WaiveRentMonthDialog } from "@/components/billing/waive-rent-month-dialog";
 import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
 import { RENT_WAIVER_KIND_LABELS, type StoredRentWaiverKind } from "@/lib/constants";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 
 interface Statement {
   id: string;
@@ -980,6 +981,7 @@ export function ContractInvoicesSection({
             </div>
           ) : null}
 
+          <RazorpayNote />
           <DialogFooter>
             <Button variant="outline" onClick={() => setCycleDialogOpen(false)} disabled={cycleSending}>
               Cancel

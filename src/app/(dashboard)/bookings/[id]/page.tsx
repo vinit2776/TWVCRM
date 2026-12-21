@@ -662,7 +662,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       const res = await fetch("/api/payments/create-payment-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ booking_id: id }),
+        // Opening the share dialog only makes the link. The customer hears about
+        // it through the channel staff pick in the dialog, not from Razorpay.
+        body: JSON.stringify({ booking_id: id, skip_notify: true }),
       });
       const json = await res.json();
       if (res.ok && json.data?.payment_link_url) {

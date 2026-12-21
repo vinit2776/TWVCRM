@@ -74,7 +74,8 @@ export async function POST(
     description: `Monthly Charge — ${proposal.proposal_number} — The WorkVilla`,
     reference_id: `${proposal.proposal_number}-MON`,
     expire_by: Math.floor(Date.now() / 1000) + RAZORPAY_MAX_LINK_VALIDITY_SECONDS,
-    notify: { sms: !!customerPhone, email: !!customerEmail },
+    // No button sends this; making the link must not message the customer.
+    notify: { sms: false, email: false },
     reminder_enable: true,
     notes: { proposal_id: id, proposal_number: proposal.proposal_number, type: "monthly_charge" },
     callback_url: `${appUrl}/proposals`,

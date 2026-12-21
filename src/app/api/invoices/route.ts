@@ -226,7 +226,9 @@ export async function POST(request: NextRequest) {
           description: `${invoiceNumber} — ${result.data.title} — The WorkVilla`,
           reference_id: `${invoiceNumber}-${Date.now()}`,
           expire_by: expireBy,
-          notify: { sms: !!customerPhone, email: !!customerEmail },
+          // The invoice is a draft here, and drafts are never sent. The link
+          // goes to the customer with the invoice when someone sends it.
+          notify: { sms: false, email: false },
           reminder_enable: true,
           notes: {
             invoice_id: data.id,
