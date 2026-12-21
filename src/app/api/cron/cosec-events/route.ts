@@ -7,11 +7,14 @@ import { retryPendingDoorChanges } from "@/lib/door-sync";
 import { recordDoorHealth } from "@/lib/door-health";
 import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
 import { retryStaffEnrollments } from "@/lib/staff-enrollment";
+import { archiveDeviceEvents, AT_RISK_AFTER_MS } from "@/lib/cosec-archive";
 
 /**
  * GET /api/cron/cosec-events
  *
  * Runs every 5 minutes. For each enabled COSEC device:
+ *   0. Copies every event the door reports into cosec_raw_events (nothing filtered, nothing deleted);
+ *      a door that restarted its event numbering is detected and read again from its first event
  *   1. Polls new events since last_seq_number
  *   2. ENROLLMENT_COMPLETE (405) → activate user on device
  *   3. CARD_ENROLLED (406) → update card_enrolled status
@@ -67,6 +70,21 @@ async function handler(request: NextRequest) {
       reached = true;
       const up = await recordDoorHealth(admin, dev.id, true, null);
       if (up.alertUp) notices.push({ kind: "up", label: dev.label, code: dev.device_code });
+
+      // Keep a permanent copy of everything the door holds before any of it is filtered or overwritten.
+      const archived = await archiveDeviceEvents(admin, dev.id, device);
+      if (archived.reset) {
+        // The door restarted its numbering: read it again from the start, or its new events would be skipped.
+        dev.last_roll_over_count = 0;
+        dev.last_seq_number = 0;
+        await admin
+          .from("cosec_devices")
+          .update({ last_roll_over_count: 0, last_seq_number: 0 })
+          .eq("id", dev.id);
+        notices.push({ kind: "reset", label: dev.label, code: dev.device_code });
+      }
+      // Back within reach: forget the at-risk warning so a later long outage warns again.
+      await admin.from("cosec_devices").update({ at_risk_alert_sent_at: null }).eq("id", dev.id).not("at_risk_alert_sent_at", "is", null);
 
       if (events.length === 0) {
         // Still update last_polled_at
@@ -241,6 +259,23 @@ async function handler(request: NextRequest) {
         if (down.alertDown) notices.push({ kind: "down", label: dev.label, code: dev.device_code, error: msg });
       }
     }
+  }
+
+  // Doors unreachable for a day: their newest events may be overwritten before anyone copies them.
+  try {
+    const cutoff = new Date(Date.now() - AT_RISK_AFTER_MS).toISOString();
+    const { data: atRisk } = await admin
+      .from("cosec_devices")
+      .select("id, label, device_code, offline_since")
+      .eq("is_enabled", true)
+      .lt("offline_since", cutoff)
+      .is("at_risk_alert_sent_at", null);
+    for (const d of atRisk ?? []) {
+      notices.push({ kind: "at-risk", label: d.label, code: d.device_code, since: d.offline_since });
+      await admin.from("cosec_devices").update({ at_risk_alert_sent_at: new Date().toISOString() }).eq("id", d.id);
+    }
+  } catch (err) {
+    console.error("[cosec-events] at-risk check failed:", err instanceof Error ? err.message : err);
   }
 
   if (notices.length > 0) {
