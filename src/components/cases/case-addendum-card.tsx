@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileText, Loader2, Replace, Stamp, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileText, Loader2, Mail, Replace, Stamp, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -320,7 +320,7 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
       {live && <NextStepBar next={a.next} />}
       {a.decision_note && status === "changes_requested" && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">Sent back: {a.decision_note}</div>}
 
-      <FeeStrip caseId={caseId} status={status} fee={a.fee} userRole={userRole} act={act} busy={busy} onChanged={onChanged} />
+      <FeeStrip caseId={caseId} addendumNumber={a.addendum_number} status={status} fee={a.fee} userRole={userRole} act={act} busy={busy} onChanged={onChanged} />
 
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="space-y-2">
@@ -415,8 +415,8 @@ function AddendumPanel({ caseId, a, userRole, onChanged }: { caseId: string; a: 
 }
 
 /** The name change fee: where it stands, and the actions that move it on. Payment itself follows the usual invoice path. */
-function FeeStrip({ caseId, status, fee, userRole, act, busy, onChanged }: {
-  caseId: string; status: AddendumStatus; fee: FeeView; userRole: string | null;
+function FeeStrip({ caseId, addendumNumber, status, fee, userRole, act, busy, onChanged }: {
+  caseId: string; addendumNumber: number; status: AddendumStatus; fee: FeeView; userRole: string | null;
   act: (body: Record<string, unknown>, ok: string) => Promise<void>; busy: boolean; onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -442,8 +442,11 @@ function FeeStrip({ caseId, status, fee, userRole, act, busy, onChanged }: {
   const reasonOk = reason.trim().length >= FEE_REASON_MIN;
   const done = fee.state === "paid" || fee.state === "waived";
 
+  // The invoice exists but the customer has not been sent it: this is the next thing to do, so say so and lead with the button.
+  const unsent = open && invoice?.status === "draft" && canAuthor && !closed;
   return (
-    <div className="space-y-2 rounded-md border p-3">
+    <div className={`space-y-2 rounded-md border p-3 ${unsent ? "border-amber-300 bg-amber-50" : ""}`}>
+      {unsent && <p className="text-sm font-medium text-amber-900">Next: send the customer the payment link. You will see the email, who it goes to and can add a CC before it goes.</p>}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-0.5">
           <p className="text-muted-foreground text-xs">Name change fee</p>
@@ -459,7 +462,7 @@ function FeeStrip({ caseId, status, fee, userRole, act, busy, onChanged }: {
         </div>
         {!closed && (
           <div className="flex flex-wrap gap-2">
-            {open && canAuthor && <Button size="sm" variant="outline" onClick={() => setSendOpen(true)}>{invoice?.status === "draft" ? "Send link" : "Resend link"}</Button>}
+            {open && canAuthor && <Button size="sm" variant={unsent ? "default" : "outline"} onClick={() => setSendOpen(true)}><Mail className="mr-1 h-4 w-4" />{invoice?.status === "draft" ? "Send payment link" : "Resend link"}</Button>}
             {open && fee.statementId && <Button size="sm" variant="outline" onClick={() => setReportOpen(true)}>Report paid</Button>}
             {["approved", "signed", "sealed"].includes(status) && canAuthor && (fee.state === "not_raised" || fee.state === "cancelled") && fee.amount > 0 && (
               <Button size="sm" disabled={busy} onClick={() => act({ action: "raise_fee" }, "Fee invoice raised")}>Raise fee</Button>
@@ -517,6 +520,16 @@ function FeeStrip({ caseId, status, fee, userRole, act, busy, onChanged }: {
           leadPhone={billsTo?.phone ?? undefined}
           onGeneratePDF={() => adhocProformaPdfBase64(invoice.id)}
           onSuccess={onChanged}
+          preview={{
+            subject: `Invoice ${invoice.invoice_number ?? ""} — Name change fee, addendum ADD-${addendumNumber} — The WorkVilla`,
+            lines: [
+              { label: "Amount due", value: `${formatCurrency(fee.amountWithGst)} (${formatCurrency(fee.amount)} + ${CASE_ADDENDUM_FEE_GST_PERCENT}% GST)` },
+              { label: "For", value: "Change of name or entity type on the agreement" },
+              { label: "Reference", value: invoice.invoice_number ?? "" },
+            ],
+            attachment: `Proforma invoice ${invoice.invoice_number ?? ""} (PDF)`,
+            note: "The email carries a Pay online button (Razorpay) and our bank transfer details. The first address is the To, any others are copied.",
+          }}
         />
       )}
       {reportOpen && fee.statementId && (
