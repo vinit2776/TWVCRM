@@ -111,6 +111,19 @@ describe("provisionUser against firmware that answers errors with HTTP 200", () 
     expect(urls[0]).toContain("self-enrollment-enable=0");
     expect(urls[1]).not.toContain("self-enrollment-enable");
   });
+
+  it("retries without user-group 0 when the door has no such setting", async () => {
+    const urls = stub(['Request Failed: Invalid Command "user-group=0"', "Response-Code=0"]);
+    await provisionUser(dev, { ...base, userGroup: 0 });
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).not.toContain("user-group");
+  });
+
+  it("does not silently drop a real user group", async () => {
+    const urls = stub(['Request Failed: Invalid Command "user-group=5"']);
+    await expect(provisionUser(dev, { ...base, userGroup: 5 })).rejects.toThrow(/rejected the request/);
+    expect(urls).toHaveLength(1);
+  });
 });
 
 describe("deviceHasUser", () => {
