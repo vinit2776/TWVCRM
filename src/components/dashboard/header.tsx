@@ -56,20 +56,20 @@ export function Header() {
       {/* Search - opens command palette */}
       <button
         onClick={openCommandPalette}
-        className="flex-1 max-w-md"
+        className="min-w-0 flex-1 max-w-md"
       >
         <div className="relative">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <div className="flex items-center justify-between w-full rounded-md bg-muted/50 pl-9 pr-3 py-2 text-sm text-muted-foreground cursor-pointer hover:bg-muted transition-colors">
             <span>Search...</span>
-            <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px]">
+            <kbd className="hidden lg:inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px]">
               <span className="text-xs">&#8984;</span>K
             </kbd>
           </div>
         </div>
       </button>
 
-      <div className="flex items-center gap-3 ml-auto">
+      <div className="flex shrink-0 items-center gap-3 ml-auto">
         {/* Open a door (admin, IT, and floor managers with a location) */}
         <OpenDoorButton />
         {/* Notification group — three distinct alert streams, grouped visually */}
@@ -93,7 +93,9 @@ export function Header() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="hidden sm:flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <div className="text-right">
+              {/* Name and role only from xl up: on a tablet the top bar has no room for them and the
+                  account button was pushed off the right edge. The menu itself still shows the name. */}
+              <div className="hidden text-right xl:block">
                 <p className="text-sm font-medium leading-none">{userName || "—"}</p>
                 {userRole && (
                   <p className="text-xs text-muted-foreground capitalize">{userRole.replace(/_/g, " ")}</p>
