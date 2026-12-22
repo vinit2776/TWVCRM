@@ -55,6 +55,7 @@ const CRON_THRESHOLDS: Record<string, number> = {
   "cron/journey-nudge":           DAILY,
   "cron/inbox-digest":            DAILY,
   "cron/query-digest":            DAILY,
+  "cron/approval-expiry":         DAILY,
   // Mon–Sat, 3×/day — the Sat 12:30 → Mon 04:30 gap is ~40h
   "cron/headcount-reminder":      44,
   // weekly

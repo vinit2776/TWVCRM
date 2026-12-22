@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
+import { logAudit } from "@/lib/audit";
 import type { SettlementStatus } from "@/lib/exit-settlement";
 
 export const LIVE_SETTLEMENT_STATUSES = ["pending_approval", "approved", "paid", "closed"];
@@ -89,4 +90,37 @@ export async function loadSettlementForAction(admin: SupabaseClient, id: string)
   if (!data) return null;
   const { contract, ...rest } = data as Record<string, unknown> & { contract?: { contract_number: string; lead: { first_name: string | null; last_name: string | null; company: string | null } | null } | null };
   return { settlement: normalizeSettlement(rest), contractNumber: contract?.contract_number ?? "", customer: customerLabel(contract?.lead) };
+}
+
+/**
+ * Sends a settlement awaiting approval back for changes: the charges unlock,
+ * a reserved deposit transfer is rejected by the exit_settlement_return_transfer
+ * trigger (00773), and whoever cleared it is told why.
+ *
+ * Shared by POST /api/exit-settlements/[id]/return (a person) and the 14-day
+ * approval expiry (actorId null, auditBy "auto-expiry"). Returns false when the
+ * settlement was no longer awaiting approval; nothing else is written then.
+ */
+export async function returnExitSettlement(
+  admin: SupabaseClient,
+  loaded: { settlement: SettlementRow; contractNumber: string; customer: string },
+  opts: { actorId: string | null; auditBy: string; reason: string },
+): Promise<boolean> {
+  const { settlement, contractNumber, customer } = loaded;
+  const { data: updated, error } = await admin
+    .from("exit_settlements")
+    .update({ status: "returned", returned_by: opts.actorId, returned_at: new Date().toISOString(), return_reason: opts.reason, updated_at: new Date().toISOString() })
+    .eq("id", settlement.id).eq("status", "pending_approval").select("id");
+  if (error) throw new Error(error.message);
+  if (!updated || updated.length === 0) return false;
+
+  logAudit(admin, {
+    entityType: "contract", entityId: settlement.contract_id, action: "exit_returned", performedBy: opts.auditBy,
+    changes: { status: { old: "pending_approval", new: "returned" }, reason: { old: null, new: opts.reason } },
+  });
+  await notifyRoles(admin, [], [settlement.cleared_by], {
+    title: `Exit returned for changes: ${customer} (${contractNumber})`,
+    body: opts.reason, url: `/contracts/${settlement.contract_id}/exit`, contractId: settlement.contract_id,
+  });
+  return true;
 }

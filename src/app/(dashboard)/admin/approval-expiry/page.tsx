@@ -3,13 +3,16 @@ import { Hourglass } from "lucide-react";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { ExpiryDryRunTable } from "@/components/approvals/expiry-dry-run-table";
-import { APPROVAL_EXPIRY_DAYS, APPROVAL_EXPIRY_SETTING, EXPIRY_SOON_DAYS } from "@/lib/approval-expiry";
+import { APPROVAL_EXPIRY_DAYS, EXPIRY_SOON_DAYS } from "@/lib/approval-expiry";
 import { isApprovalExpiryEnabled } from "@/lib/approval-expiry-server";
 import { loadExpiryDryRun } from "@/lib/approval-expiry-dry-run";
+import { runApprovalExpiry } from "@/lib/approval-expiry-run";
+import { itemIdOf } from "@/lib/approval-expiry";
+import { ExpiryControls } from "@/components/approvals/expiry-controls";
 
 export const dynamic = "force-dynamic";
 
-/** Admin dry run of the 14-day approval expiry: what would lapse today, and soon. Changes nothing. */
+/** Admin page for the 14-day approval expiry: what lapses today and soon, plus the switch and "Run now". */
 export default async function ApprovalExpiryPage() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -18,8 +21,23 @@ export default async function ApprovalExpiryPage() {
   if (profile?.role !== "admin") redirect("/dashboard");
 
   const admin = createAdminClient();
-  const [enabled, run] = await Promise.all([isApprovalExpiryEnabled(admin), loadExpiryDryRun(admin, profile)]);
+  // The preview is the run itself in dry-run mode: it reads each item, so the count, the total and the
+  // "left for a person" list match what Run now and the nightly run will really do.
+  const [enabled, run, dry] = await Promise.all([
+    isApprovalExpiryEnabled(admin, { fresh: true }),
+    loadExpiryDryRun(admin, profile),
+    runApprovalExpiry(admin, { dryRun: true }),
+  ]);
   const now = run.now;
+  const preview = {
+    count: dry.expired.length,
+    total: dry.expired.reduce((sum, e) => sum + (e.amount ?? 0), 0),
+    skipped: dry.skipped.length,
+    overCap: dry.left_for_next_run,
+  };
+  const skipWhy = new Map(dry.skipped.map((e) => [`${e.kind}:${e.id}`, e.why]));
+  const willClose = run.lapseToday.filter((i) => !skipWhy.has(`${i.kind}:${itemIdOf(i)}`));
+  const leftForPerson = run.lapseToday.filter((i) => skipWhy.has(`${i.kind}:${itemIdOf(i)}`));
 
   return (
     <div className="max-w-6xl space-y-6 p-6 md:p-8">
@@ -30,14 +48,15 @@ export default async function ApprovalExpiryPage() {
           <h1 className="text-2xl font-semibold">Approval Expiry</h1>
         </div>
         <p className="text-sm text-muted-foreground">
-          A dry run: approvals with no decision {APPROVAL_EXPIRY_DAYS} days after they were sent would lapse, unless pinned.
-          Comp bookings, voucher replacements and booking charge waivers keep their own short deadlines and are left out.
-          Nothing on this page changes any request.
+          Approvals with no decision {APPROVAL_EXPIRY_DAYS} days after they were sent lapse, unless pinned: each is closed as a
+          reject and its requester is told. Comp bookings, voucher replacements and booking charge waivers keep their own short
+          deadlines and are left out. Special clauses, zero-deposit waivers and deposit refunds are left for a person.
         </p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Stat label="Expiry" value={enabled ? "On" : "Off"} hint={enabled ? "Lapsed items are closed each night" : `Switched on later (${APPROVAL_EXPIRY_SETTING})`} />
+      <ExpiryControls enabled={enabled} preview={preview} />
+
+      <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Would lapse today" value={String(run.lapseToday.length)} tone={run.lapseToday.length ? "red" : undefined} />
         <Stat label={`Within ${EXPIRY_SOON_DAYS} days`} value={String(run.lapseSoon.length)} tone={run.lapseSoon.length ? "amber" : undefined} />
         <Stat label="On the clock · pinned" value={`${run.counted} · ${run.pinned}`} />
@@ -50,9 +69,24 @@ export default async function ApprovalExpiryPage() {
       )}
 
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold">Would lapse today if expiry were on</h2>
-        <ExpiryDryRunTable items={run.lapseToday} now={now} empty={`Nothing has waited more than ${APPROVAL_EXPIRY_DAYS} days without being pinned.`} />
+        <h2 className="text-lg font-semibold">{enabled ? "Lapses on the next run" : "Would lapse today if expiry were on"}</h2>
+        <ExpiryDryRunTable items={willClose} now={now} empty={`Nothing has waited more than ${APPROVAL_EXPIRY_DAYS} days without being pinned.`} />
       </section>
+
+      {leftForPerson.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Lapsed, but left for a person</h2>
+          <p className="text-sm text-muted-foreground">The run will not close these. Decide them on the Approvals page.</p>
+          <ul className="space-y-1 rounded-xl border bg-card px-4 py-3 text-sm">
+            {leftForPerson.map((i) => (
+              <li key={i.id}>
+                <span className="font-medium">{i.title}</span>
+                <span className="text-muted-foreground"> · {skipWhy.get(`${i.kind}:${itemIdOf(i)}`)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="space-y-3">
         <h2 className="text-lg font-semibold">Lapses within {EXPIRY_SOON_DAYS} days</h2>
