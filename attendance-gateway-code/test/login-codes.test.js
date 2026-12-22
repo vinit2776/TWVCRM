@@ -353,16 +353,21 @@ test('enrolling with an email sends a link; no code until it is verified; then c
   assert.match((await phone.enter('EMP-077', lastCode())).url, /^\/dashboard/);
 });
 
-test('enrolling without an email, or when the email fails, gives a login code instead', async () => {
-  const { html } = await enrol(78, '');
-  assert.equal((await browser('10.1.2.1').enter('EMP-078', html.match(/Login code: (\d{6})</)[1])).url, '/email-setup');
+test('enrolling needs an email', async () => {
+  mail = [];
+  for (const email of ['', '  ', 'nope']) assert.match((await enrol(78, email)).html, /Enter a valid email address/);
+  assert.equal(await employee('EMP-078'), undefined);
+  assert.equal(mail.length, 0);
+});
+
+test('enrolling when the email fails to send gives a login code instead', async () => {
   const realError = console.error;
   console.error = () => {};
   mailFails = true;
   try {
     const failed = await enrol(79, 'nine@example.com');
     assert.match(failed.html, /couldn't be sent/);
-    assert.match(failed.html, /Login code: \d{6}</);
+    assert.equal((await browser('10.1.2.1').enter('EMP-079', failed.html.match(/Login code: (\d{6})</)[1])).url, '/email-setup');
     assert.match((await browser('10.1.2.2').post('/login/verify-email', { username: '79' })).html, /couldn't send the email/);
   } finally { mailFails = false; console.error = realError; }
 });

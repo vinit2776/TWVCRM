@@ -321,7 +321,7 @@ a new setting fails that test until it is classified.
   set the first, never the second. An emailed code lasts 30 minutes, takes 5 tries, and
   only works in the browser that asked for it.
 - An address is verified with a **link** (`email_verifications`), emailed when someone is
-  registered with an email, when a manager changes it or presses "Send verification
+  registered (an email is required), when a manager changes it or presses "Send verification
   email", and on request from the login page; or with a code while signed in
   (`email_codes`). The link lasts 7 days and asks for the employee ID, so a stranger who
   got it by a typo can't use it, and a mail scanner opening it changes nothing. The email

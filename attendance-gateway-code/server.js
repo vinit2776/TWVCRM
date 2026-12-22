@@ -5823,8 +5823,8 @@ ${employeeIdField(parseEmployeeNumber(nextId))}
           <input type="tel" name="mobile" required placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for login codes)</span></label>
-          <input type="email" name="email" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#5F6B78;">(for login codes)</span></label>
+          <input type="email" name="email" required maxlength="200" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
           <label style="display:block;font-size:0.8em;color:#7C8896;">Employment Type</label>
@@ -5865,8 +5865,8 @@ ${shiftFieldHtml()}
     </div>
     <div class="card" style="color:#7C8896;font-size:0.9em;">
       A login is created automatically (the employee ID). There are no passwords: each login sends a code to the
-      employee&rsquo;s email, once they have verified it with the link we send them. Without an email, you get a one-time login
-      code to give them instead. Use &ldquo;Give login code&rdquo; for anyone who can&rsquo;t get into their email. It also logs them out everywhere else, so use it for a lost phone too. The biometric device PIN is set
+      employee&rsquo;s email, once they have verified it with the link we send them. If that email can&rsquo;t be sent, you get a one-time
+      login code to give them instead. Use &ldquo;Give login code&rdquo; for anyone who can&rsquo;t get into their email. It also logs them out everywhere else, so use it for a lost phone too. The biometric device PIN is set
       separately from <a href="/admin/device-pins" style="color:#1565C0;">Device PINs</a>. Company holidays
       are managed from the <a href="/calendar?view=company" style="color:#1565C0;">Calendar</a> tab.
     </div>`;
@@ -8501,8 +8501,9 @@ async function handleRequest(req, res) {
     if (!mobile) {
       return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid 10-digit mobile number.'));
     }
-    if (email && !isValidEmail(email)) {
-      return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid email address.'));
+    // Without one they can't log in unless a manager gives them a code each time.
+    if (!isValidEmail(email) || email.length > 200) {
+      return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid email address. Their login codes are sent there.'));
     }
     if (role && !EMPLOYMENT_TYPES.includes(role)) {
       return sendHtml(res, await renderEmployeeRegistration(user, 'Unknown role.'));
@@ -8535,7 +8536,7 @@ async function handleRequest(req, res) {
       await db.batch([
         {
           sql: 'INSERT INTO employees (id, name, shift_start, shift_end, shift_custom, date_joined, role, designation, branch, reports_to, mobile, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          args: [id, name, shiftStart, shiftEnd, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email || null],
+          args: [id, name, shiftStart, shiftEnd, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email],
         },
         ...BALANCE_POOL_LEAVE_TYPES.map(type => ({
           sql: 'INSERT INTO leave_balances (employee_id, leave_type, balance) VALUES (?, ?, ?)',
@@ -8557,8 +8558,8 @@ async function handleRequest(req, res) {
     }
     await logAdminAction(user.username, 'add_employee', 'employee', id, `${name} (${accountRole})`);
     // This form again (not the dashboard) so the admin sees what to tell the employee.
-    // With an email on file they verify it by link; a code is only needed without one.
-    if (!email || !accountEmailOn()) return showLoginCode(id, false);
+    // They verify their email by link; a code is only needed when no email can be sent.
+    if (!accountEmailOn()) return showLoginCode(id, false);
     const registered = await getEmployee(id);
     if (await emailVerifyLink(registered)) {
       return showLoginCode(id, false, `${name} is registered, but the verification email to ${email} couldn't be sent. Check the address, and give them the login code below for now.`);
