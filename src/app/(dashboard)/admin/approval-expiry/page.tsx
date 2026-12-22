@@ -20,7 +20,7 @@ export default async function ApprovalExpiryPage() {
   if (profile?.role !== "admin") redirect("/dashboard");
 
   const admin = createAdminClient();
-  const [enabled, run] = await Promise.all([isApprovalExpiryEnabled(admin), loadExpiryDryRun(admin, profile)]);
+  const [enabled, run] = await Promise.all([isApprovalExpiryEnabled(admin, { fresh: true }), loadExpiryDryRun(admin, profile)]);
   const now = run.now;
   // What the next run would close, worked out the same way the run itself does.
   const plan = planExpiryRun(run.lapseToday, now);
