@@ -36,6 +36,20 @@ function setup() {
       id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id TEXT NOT NULL,
       start_ts TEXT NOT NULL, end_ts TEXT
     );
+    CREATE TABLE correction_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id TEXT NOT NULL, date TEXT NOT NULL,
+      kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT NOT NULL
+    );
+    CREATE TABLE overtime_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id TEXT NOT NULL, date TEXT NOT NULL,
+      planned_hours REAL, reason TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT NOT NULL
+    );
+    CREATE TABLE field_trips (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id TEXT NOT NULL, date TEXT NOT NULL,
+      recorded_at TEXT NOT NULL, from_address TEXT NOT NULL, to_address TEXT NOT NULL,
+      distance_km REAL NOT NULL, status TEXT NOT NULL DEFAULT 'pending', stops TEXT,
+      round_trip INTEGER NOT NULL DEFAULT 0, rate_per_km REAL, amount REAL
+    );
   `);
   const { buildReport } = createDailyReport(db, createAttendanceLogic(db));
   return { db, buildReport };
@@ -195,4 +209,161 @@ test('cron path: the report kind travels as a path segment, not a query string',
   ]) {
     assert.equal(reportKindFromPath(pathname, param), null, `${pathname} ?kind=${param}`);
   }
+});
+
+// --- The redesign: month-to-date counts, overtime, field trips, tints ---
+
+function punchOn(db, id, date, time, direction, source = 'biometric') {
+  db.prepare('INSERT INTO punches (employee_id, timestamp, direction, source, branch) VALUES (?, ?, ?, ?, ?)')
+    .run(id, `${date} ${time}:00`, direction, source, 'LGF');
+}
+// Every working day of October before DAY, so the history has something to read.
+const OCT_DAYS = Array.from({ length: 24 }, (_, i) => `2026-10-${String(i + 1).padStart(2, '0')}`)
+  .filter(d => new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
+
+test('morning: counts late days this month and absent days running', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Riya');
+  employee(db, 'E2', 'Dev');
+  employee(db, 'E3', 'Pooja', { shiftStart: '10:30', shiftEnd: '19:30' });
+  for (const d of OCT_DAYS) {
+    punchOn(db, 'E1', d, ['2026-10-05', '2026-10-12', '2026-10-19'].includes(d) ? '10:05' : '09:25', 'in');
+    if (d < '2026-10-23') punchOn(db, 'E2', d, '09:20', 'in'); // missed Fri 23 and Sat 24
+    punchOn(db, 'E3', d, '10:25', 'in');
+  }
+  punch(db, 'E1', '09:52', 'in');
+
+  const r = await buildReport('morning', DAY);
+  assert.deepEqual(names(r.late), ['Riya']);
+  assert.equal(r.late[0].lateThisMonth, 4);
+  assert.deepEqual(names(r.notIn), ['Dev']);
+  assert.equal(r.notIn[0].absentDays, 3);
+  assert.deepEqual(names(r.notStarted), ['Pooja']); // a 10:30 shift isn't missing at 10:00
+  assert.equal(r.present, 1);
+  assert.equal(r.expected, 3);
+
+  const { html, text } = renderReportEmail(r);
+  assert.ok(html.includes("Dev hasn't punched in and has no leave (day 3 running)"));
+  assert.ok(html.includes('No leave · day 3'));
+  assert.ok(html.includes('+22m · 4th this month'));
+  assert.ok(html.includes('#FCEEEE')); // Dev's row is the one tinted
+  assert.ok(text.includes('Riya: 9:52 AM (+22m, 4th this month)'));
+});
+
+test('morning: someone missing only today is not tinted', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Arjun');
+  for (const d of OCT_DAYS) punchOn(db, 'E1', d, '09:25', 'in');
+  const r = await buildReport('morning', DAY);
+  assert.equal(r.notIn[0].absentDays, 1);
+  const { html } = renderReportEmail(r);
+  assert.ok(html.includes('No punch yet'));
+  assert.ok(!html.includes('#FCEEEE'));
+});
+
+test('evening: overtime is split into approved, no request, and a later shift still going', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Aman', { shiftStart: '09:00', shiftEnd: '17:00' });
+  employee(db, 'E2', 'Vikram', { shiftStart: '09:00', shiftEnd: '17:00' });
+  employee(db, 'E3', 'Meera');
+  employee(db, 'E4', 'Kavya', { shiftStart: '11:00', shiftEnd: '20:00' });
+  punch(db, 'E1', '09:00', 'in'); punch(db, 'E1', '18:45', 'out');
+  punch(db, 'E2', '09:00', 'in'); punch(db, 'E2', '18:20', 'out');
+  punch(db, 'E3', '09:30', 'in'); // still in at 7 PM, shift ended 6:30
+  punch(db, 'E4', '11:00', 'in'); // still in, but her shift runs till 8
+  db.prepare("INSERT INTO overtime_requests (employee_id, date, planned_hours, status, requested_at) VALUES ('E1', ?, 2, 'approved', ?)")
+    .run(DAY, `${DAY} 08:00:00`);
+
+  const r = await buildReport('evening', DAY);
+  const aman = r.overtime.find(x => x.name === 'Aman');
+  const vikram = r.overtime.find(x => x.name === 'Vikram');
+  assert.equal(aman.overtimeMinutes, 105);
+  assert.equal(aman.overtimeApproved, true);
+  assert.equal(vikram.overtimeMinutes, 75);
+  assert.equal(vikram.overtimeApproved, false);
+  assert.equal(r.overtimeMinutes, 180);
+  const meera = r.stillIn.find(x => x.name === 'Meera');
+  assert.equal(meera.pastShiftEnd, true);
+  assert.equal(meera.overtimeApproved, false);
+  assert.equal(meera.autoOut, '18:45');
+  const kavya = r.stillIn.find(x => x.name === 'Kavya');
+  assert.equal(kavya.pastShiftEnd, false);
+
+  const { html, text } = renderReportEmail(r);
+  assert.ok(html.includes('OT +1h 45m · approved'));
+  assert.ok(html.includes('OT +1h 15m · no request'));
+  assert.ok(html.includes('Still in · no overtime request'));
+  assert.ok(html.includes('auto-out 6:45 PM'));
+  assert.ok(html.includes('On shift till 8:00 PM'));
+  assert.ok(html.includes('Past shift end with no overtime request: Meera, Vikram'));
+  assert.equal(html.split('background:#FCEEEE').length - 1, 2); // Meera and Vikram only
+  assert.ok(text.includes('Vikram: +1h 15m (no request)'));
+});
+
+test('evening: a corrected check-out never counts as overtime', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Imran');
+  punch(db, 'E1', '09:30', 'in');
+  punch(db, 'E1', '18:55', 'out', 'correction');
+  const r = await buildReport('evening', DAY);
+  assert.equal(r.overtime.length, 0);
+  assert.deepEqual(names(r.out), ['Imran']);
+});
+
+test('evening: field trips, attendance, branches, pending requests and return dates', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Neha', { branch: 'LGF' });
+  employee(db, 'E2', 'Sara', { branch: 'Arcade Center' });
+  employee(db, 'E3', 'Rohan', { branch: 'Arcade Center' });
+  for (const d of OCT_DAYS) { punchOn(db, 'E1', d, '09:20', 'in'); punchOn(db, 'E1', d, '18:40', 'out'); }
+  punch(db, 'E1', '09:25', 'in'); punch(db, 'E1', '18:31', 'out');
+  punch(db, 'E3', '09:25', 'in'); punch(db, 'E3', '18:35', 'out');
+  // Sick until Saturday 31 Oct; 1 Nov is a Sunday and 2 Nov a holiday, so back on the 3rd.
+  db.prepare("INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, status, requested_at) VALUES ('E2', 'Sick Leave', ?, '2026-10-31', 'approved', ?)")
+    .run(DAY, `${DAY} 08:00:00`);
+  db.prepare("INSERT INTO holidays (date, name) VALUES ('2026-11-02', 'Test holiday')").run();
+  db.prepare(`INSERT INTO field_trips (employee_id, date, recorded_at, from_address, to_address, distance_km, status, stops, amount)
+    VALUES ('E1', ?, ?, 'LGF', 'Client office', 42.04, 'pending', ?, 420)`)
+    .run(DAY, `${DAY} 17:00:00`, JSON.stringify([{ address: 'LGF' }, { address: 'Site' }, { address: 'Client office' }]));
+  db.prepare("INSERT INTO field_trips (employee_id, date, recorded_at, from_address, to_address, distance_km, status) VALUES ('E3', ?, ?, 'A', 'B', 5, 'rejected')")
+    .run(DAY, `${DAY} 17:00:00`);
+  db.prepare("INSERT INTO correction_requests (employee_id, date, kind, status, requested_at) VALUES ('E3', ?, 'check_out', 'pending', ?)")
+    .run(DAY, `${DAY} 08:00:00`);
+
+  const r = await buildReport('evening', DAY);
+  assert.equal(r.fieldTrips.length, 1); // the rejected one is left out
+  assert.equal(r.fieldTrips[0].stops, 3);
+  assert.equal(r.onLeave[0].backOn, '2026-11-03');
+  assert.equal(r.present, 2);
+  assert.equal(r.expected, 2);
+  assert.deepEqual(r.branches, [
+    { name: 'LGF', present: 1, expected: 1 },
+    { name: 'Arcade Center', present: 1, expected: 1 },
+  ]);
+  assert.equal(r.pending.correction, 1);
+  assert.equal(r.pending.fieldTrip, 1);
+  assert.ok(r.monthAverage > 0 && r.monthAverage < 1); // Neha came every day; Rohan and Sara didn't
+
+  const { html } = renderReportEmail(r, { appUrl: 'https://app.test' });
+  assert.ok(html.includes('3 stops · 42 km'));
+  assert.ok(html.includes('awaiting approval'));
+  assert.ok(html.includes('Sara (Sick Leave, back 3 Nov)'));
+  assert.ok(html.includes('LGF 1/1 · Arcade Center 1/1'));
+  assert.ok(html.includes('href="https://app.test/corrections"'));
+  assert.ok(html.includes('Full day (2)'));
+});
+
+test('evening: a little unrequested time past the shift is a full day, not overtime', async () => {
+  const { db, buildReport } = setup();
+  employee(db, 'E1', 'Neha');
+  employee(db, 'E2', 'Omar');
+  punch(db, 'E1', '09:15', 'in'); punch(db, 'E1', '18:40', 'out'); // 15 min over
+  punch(db, 'E2', '09:15', 'in'); punch(db, 'E2', '18:40', 'out');
+  db.prepare("INSERT INTO overtime_requests (employee_id, date, planned_hours, status, requested_at) VALUES ('E2', ?, 1, 'approved', ?)")
+    .run(DAY, `${DAY} 08:00:00`);
+  const r = await buildReport('evening', DAY);
+  assert.deepEqual(names(r.overtime), ['Omar']); // approved overtime shows at any length
+  const { html } = renderReportEmail(r);
+  assert.ok(html.includes('Full day (1)</span> &mdash; Neha'));
+  assert.ok(!html.includes('#FCEEEE'));
 });
