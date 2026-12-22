@@ -28,6 +28,7 @@ export async function POST(
   if (!payment) return NextResponse.json({ error: "Payment not found" }, { status: 404 });
   if (payment.status === "paid")     return NextResponse.json({ error: "Payment already paid" },     { status: 409 });
   if (payment.status === "approved") return NextResponse.json({ error: "Payment already approved" }, { status: 409 });
+  if (payment.status === "cancelled") return NextResponse.json({ error: "Payment was cancelled; add the month again from the lease page" }, { status: 409 });
 
   const { data, error } = await supabase
     .from("lease_payments")

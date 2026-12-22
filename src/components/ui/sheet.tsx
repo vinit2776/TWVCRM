@@ -30,11 +30,13 @@ interface SheetContentProps
   side?: "left" | "right" | "top" | "bottom";
 }
 
+// Side panels scroll by default so a tall panel never hides its buttons below the screen;
+// Panels with their own scrolling body never overflow, so this never kicks in for them.
 const sideClasses: Record<string, string> = {
   right:
-    "inset-y-0 right-0 h-full border-l data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right",
+    "inset-y-0 right-0 h-full border-l overflow-y-auto data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right",
   left:
-    "inset-y-0 left-0 h-full border-r data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left",
+    "inset-y-0 left-0 h-full border-r overflow-y-auto data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left",
   top:
     "inset-x-0 top-0 border-b data-[state=open]:slide-in-from-top data-[state=closed]:slide-out-to-top",
   bottom:

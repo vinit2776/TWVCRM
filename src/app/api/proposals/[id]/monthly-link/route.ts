@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_SEND_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS, RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
 
@@ -16,6 +18,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_SEND_ROLES, "Only admins, managers, sales reps, coordinators and accounts can create a payment link");
+  if (denied) return denied;
 
   const { data: proposal } = await supabase
     .from("proposals")
@@ -27,6 +31,9 @@ export async function POST(
 
   if (proposal.status === "superseded") {
     return NextResponse.json({ error: "This proposal has been replaced by a newer revision." }, { status: 409 });
+  }
+  if (proposal.status === "withdrawn") {
+    return NextResponse.json({ error: "This proposal was withdrawn. Make a new proposal instead." }, { status: 409 });
   }
 
   if (proposal.razorpay_payment_link_url) {
@@ -67,7 +74,8 @@ export async function POST(
     description: `Monthly Charge — ${proposal.proposal_number} — The WorkVilla`,
     reference_id: `${proposal.proposal_number}-MON`,
     expire_by: Math.floor(Date.now() / 1000) + RAZORPAY_MAX_LINK_VALIDITY_SECONDS,
-    notify: { sms: !!customerPhone, email: !!customerEmail },
+    // No button sends this; making the link must not message the customer.
+    notify: { sms: false, email: false },
     reminder_enable: true,
     notes: { proposal_id: id, proposal_number: proposal.proposal_number, type: "monthly_charge" },
     callback_url: `${appUrl}/proposals`,
@@ -94,7 +102,7 @@ export async function POST(
 
   const linkData = await rzpRes.json();
 
-  await supabase
+  await createAdminClient(user.id)
     .from("proposals")
     .update({
       razorpay_payment_link_id: linkData.id,

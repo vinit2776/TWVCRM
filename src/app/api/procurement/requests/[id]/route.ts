@@ -1,9 +1,15 @@
+import { exceedsProposalCap, proposalCapMessage } from "@/lib/procurement/proposal-cap";
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { getApprovalThreshold } from "@/lib/procurement/approval-threshold";
+import { isPaidEarlierRequest, recordSpendDecision } from "@/lib/task-spend-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { z } from "zod";
-import { PROCUREMENT_APPROVAL_THRESHOLDS, PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
+import { requestAccountFields, resolveRequestAccount } from "@/lib/procurement/request-account";
+import { loadAccount } from "@/lib/procurement/billing-accounts-server";
+import { PROCUREMENT_DEPARTMENTS, MR_EDITABLE_STATUSES, ITEM_UNITS, CENTER_SCOPED_DEPARTMENTS, PRICE_TOLERANCE_MAX_PERCENT } from "@/lib/constants";
 import { computeOrderedQtyMap } from "@/lib/procurement/pr-status";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
@@ -23,6 +29,8 @@ const patchPrSchema = z.discriminatedUnion("action", [
     // Admin-only escape hatch for repeat / pre-approved orders where a fresh
     // vendor quotation adds no value. Mirrors payment_override_reason on contracts.
     quotation_override_reason: z.string().min(1).optional(),
+    // Spend raised from a ticket only: whether a purchase order must be issued.
+    po_required: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("reject"),
@@ -83,6 +91,9 @@ const editPrSchema = z.object({
   amc_start_date: z.string().optional().nullable(),
   amc_end_date: z.string().optional().nullable(),
   amc_visits_covered: z.number().int().positive().optional().nullable(),
+  // Optional on edit: a form that doesn't send them must not wipe a running AMC's start.
+  opening_cycles: z.number().int().min(0).max(120).optional(),
+  opening_visits: z.number().int().min(0).max(500).optional(),
   amc_contact_name: z.string().optional().nullable(),
   amc_helpline_number: z.string().optional().nullable(),
   amc_contact_email: z.string().email().optional().nullable().or(z.literal("")),
@@ -93,6 +104,7 @@ const editPrSchema = z.object({
   advance_amount: z.number().min(0).optional().nullable(),
   advance_payment_mode: z.enum(["neft", "rtgs", "imps", "bank_transfer", "cheque", "cash"]).optional().nullable(),
   advance_notes: z.string().optional().nullable(),
+  ...requestAccountFields,
 }).refine((data) => data.tolerance_requested_percent === 0 || !!data.tolerance_reason, {
   message: "Say why the final invoice may differ from the estimate",
   path: ["tolerance_reason"],
@@ -115,20 +127,6 @@ const AMC_FIELDS = [
   "amc_escalation2_name", "amc_escalation2_phone", "advance_amount",
   "advance_payment_mode", "advance_notes",
 ] as const;
-
-/** Read approval threshold from app_settings, fall back to constant. */
-async function getApprovalThreshold(supabase: Awaited<ReturnType<typeof createClient>>): Promise<number> {
-  const { data } = await supabase
-    .from("app_settings")
-    .select("value")
-    .eq("key", "procurement_approval_threshold")
-    .maybeSingle();
-  if (data?.value) {
-    const parsed = parseInt(data.value, 10);
-    if (!isNaN(parsed)) return parsed;
-  }
-  return PROCUREMENT_APPROVAL_THRESHOLDS.ADMIN_REQUIRED_ABOVE;
-}
 
 /** Generate next signed approval code for PRs */
 async function generateApprovalCode(supabase: Awaited<ReturnType<typeof createClient>>, entityId: string): Promise<string> {
@@ -155,7 +153,7 @@ export async function GET(
     supabase
       .from("purchase_requests")
       .select(
-        `*, locations(id, name), companies(id, name, brand_name), requester:users!purchase_requests_requested_by_fkey(id, full_name, email), approver:users!purchase_requests_approved_by_fkey(id, full_name, email), purchase_request_items(*, linked_asset:facility_assets(id, name, asset_code), procurement_items(id, name, department, unit, description, gst_rate, standard_price)), material_request_quotations(id, vendor_name, amount, file_name, file_mime_type, notes, created_at, uploaded_by), linked_asset:facility_assets!linked_asset_id(id, name, asset_code), billable_contract:contracts!billable_contract_id(id, contract_number, tax_percentage, billing_mode, lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company)), reimbursement_statements:billing_statements!source_pr_id(id, statement_number, status, total_amount, voided_at, created_at, gst_invoice_number, supporting_documents:reimbursement_supporting_documents(id))`
+        `*, locations(id, name), companies(id, name, brand_name), requester:users!purchase_requests_requested_by_fkey(id, full_name, email), approver:users!purchase_requests_approved_by_fkey(id, full_name, email), purchase_request_items(*, linked_asset:facility_assets(id, name, asset_code, serial_number), procurement_items(id, name, department, unit, description, gst_rate, standard_price)), material_request_quotations(id, vendor_name, amount, file_name, file_mime_type, notes, created_at, uploaded_by), linked_asset:facility_assets!linked_asset_id(id, name, asset_code), billable_contract:contracts!billable_contract_id(id, contract_number, tax_percentage, billing_mode, lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company)), reimbursement_statements:billing_statements!source_pr_id(id, statement_number, status, total_amount, voided_at, created_at, gst_invoice_number, supporting_documents:reimbursement_supporting_documents(id))`
       )
       .eq("id", id)
       .single(),
@@ -163,6 +161,12 @@ export async function GET(
   ]);
 
   if (error || !data) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+
+  if (data.facility_issue_id) {
+    const { data: issue } = await supabase
+      .from("facility_issues").select("id, issue_number, title").eq("id", data.facility_issue_id).maybeSingle();
+    data.facility_issue = issue;
+  }
 
   // Only procurement roles can access
   if (!["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role)) {
@@ -186,7 +190,10 @@ export async function GET(
 
   await logView(supabase, { entityType: "purchase_request", entityId: id, performedBy: dbUser.id });
 
-  return NextResponse.json({ data, approval_threshold: approvalThreshold });
+  // Looked up separately so the request still loads before the column exists.
+  const billingAccount = data.billing_account_id ? await loadAccount(supabase, data.billing_account_id) : null;
+
+  return NextResponse.json({ data: { ...data, billing_account: billingAccount }, approval_threshold: approvalThreshold });
 }
 
 export async function PATCH(
@@ -198,7 +205,7 @@ export async function PATCH(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
+  const { data: dbUser } = await supabase.from("users").select("id, role, full_name").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
 
   // A closed cycle is read-only until an admin reopens it (see chain-lock.ts).
@@ -221,6 +228,11 @@ export async function PATCH(
 
   const { action } = parsed.data;
   let updatePayload: Record<string, unknown> = {};
+
+  // A record of money already paid is confirmed on its ticket, never approved or re-sent here.
+  if (pr.spend_paid_on && ["submit", "approve", "reject", "resubmit"].includes(action)) {
+    return NextResponse.json({ error: "This is a record of a past payment. Answer it on the ticket" }, { status: 422 });
+  }
 
   switch (action) {
     case "submit": {
@@ -294,6 +306,7 @@ export async function PATCH(
         tolerance_percent: 0,
         tolerance_decided_by: null,
         tolerance_decided_at: null,
+        ...(pr.facility_issue_id ? { spend_po_required: null } : {}),
       };
       break;
     }
@@ -312,6 +325,9 @@ export async function PATCH(
     case "approve": {
       if (pr.status !== "submitted") {
         return NextResponse.json({ error: "Only submitted PRs can be approved" }, { status: 422 });
+      }
+      if (pr.facility_issue_id && pr.requested_by === dbUser.id) {
+        return NextResponse.json({ error: "You raised this spend, so someone else has to approve it" }, { status: 403 });
       }
       const requiresAdmin = pr.total_estimated_amount > approvalThreshold;
       if (requiresAdmin && dbUser.role !== "admin") {
@@ -506,6 +522,9 @@ export async function PATCH(
         approved_at: new Date().toISOString(),
         rejection_reason: null,
         approval_code: approvalCode,
+        ...(pr.facility_issue_id
+          ? { spend_po_required: parsed.data.po_required ?? pr.spend_po_suggested ?? false }
+          : {}),
       };
       break;
     }
@@ -537,7 +556,7 @@ export async function PATCH(
         // Validate edits target items actually belonging to this PR.
         const { data: existingItems } = await supabase
           .from("purchase_request_items")
-          .select("id, quantity")
+          .select("id, quantity, proposal_line_total")
           .eq("pr_id", id);
         const itemsById = new Map((existingItems ?? []).map((it) => [it.id as string, it]));
         for (const edit of priceEdits) {
@@ -546,6 +565,11 @@ export async function PATCH(
               { error: `Line item ${edit.id} does not belong to this MR` },
               { status: 422 }
             );
+          }
+          // A proposal's value can be lowered but never raised, also when resubmitting.
+          const cap = itemsById.get(edit.id)!.proposal_line_total;
+          if (cap != null && exceedsProposalCap({ quantity: Number(itemsById.get(edit.id)!.quantity ?? 0), perCycleCost: edit.estimated_price, cap: Number(cap) }, Number(pr.opening_cycles ?? 0))) {
+            return NextResponse.json({ error: proposalCapMessage(Number(cap)) }, { status: 422 });
           }
         }
         // Apply: update each row's estimated_price + recompute its total_estimated.
@@ -669,6 +693,30 @@ export async function PATCH(
     changes: auditChanges,
   });
 
+  if (pr.facility_issue_id && (parsed.data.action === "approve" || parsed.data.action === "reject")) {
+    await recordSpendDecision(pr, {
+      approved: parsed.data.action === "approve",
+      poRequired: updatePayload.spend_po_required === true,
+      reason: parsed.data.action === "reject" ? parsed.data.rejection_reason : null,
+      decidedBy: dbUser.id,
+    });
+  } else if (parsed.data.action === "reject") {
+    // Task spends are told by recordSpendDecision above; every other MR is told here.
+    await notifyRequesterRejected({
+      requesterId: pr.requested_by,
+      actorId: dbUser.id,
+      actorName: dbUser.full_name,
+      thing: "Material request",
+      reference: pr.pr_number ?? "MR",
+      reason: parsed.data.rejection_reason,
+      nextStep: "You can fix it and resubmit.",
+      type: "material_request_rejected",
+      url: `/procurement/requests/${id}`,
+      entityType: "purchase_request",
+      entityId: id,
+    });
+  }
+
   return NextResponse.json({ data: updated });
 }
 
@@ -713,6 +761,9 @@ export async function PUT(
     .eq("id", id)
     .single();
   if (fetchError || !pr) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+  if (await isPaidEarlierRequest(supabase, id)) {
+    return NextResponse.json({ error: "A past payment cannot be edited. Withdraw it on the ticket and enter it again" }, { status: 422 });
+  }
 
   // A coordinator raises and edits their own requests only.
   if (dbUser.role === "coordinator" && pr.requested_by !== dbUser.id) {
@@ -740,7 +791,7 @@ export async function PUT(
     return NextResponse.json({ error: msg || "Invalid request data" }, { status: 400 });
   }
 
-  const { items, ...prData } = parsed.data;
+  const { items, billing_account_id, new_billing_account, ...prData } = parsed.data;
 
   // One line per asset — the same asset on two lines would double-count it.
   if (prData.department === "amc") {
@@ -792,9 +843,26 @@ export async function PUT(
   // with an opaque database error rather than something the user can act on.
   const { data: existingItems } = await supabase
     .from("purchase_request_items")
-    .select("id")
+    .select("id, linked_asset_id, proposal_line_total")
     .eq("pr_id", id);
   const existingItemIds = (existingItems ?? []).map((it) => it.id as string);
+
+  // A request set up from a proposal keeps its ceilings: the same assets, the value only lower.
+  const capByAsset = new Map<string, number>();
+  for (const it of existingItems ?? []) {
+    if (it.proposal_line_total != null && it.linked_asset_id) capByAsset.set(it.linked_asset_id as string, Number(it.proposal_line_total));
+  }
+  if (capByAsset.size > 0 && prData.department === "amc") {
+    const opening = prData.opening_cycles ?? Number(pr.opening_cycles ?? 0);
+    for (const item of items) {
+      const cap = item.linked_asset_id ? capByAsset.get(item.linked_asset_id) : undefined;
+      // An asset swapped in after the proposal was read has no proposal ceiling of its own.
+      if (cap === undefined) continue;
+      if (exceedsProposalCap({ quantity: item.quantity, perCycleCost: item.estimated_price ?? 0, cap }, opening)) {
+        return NextResponse.json({ error: proposalCapMessage(cap) }, { status: 422 });
+      }
+    }
+  }
   if (existingItemIds.length > 0) {
     const { count: linkedPoItems } = await supabase
       .from("purchase_order_items")
@@ -828,6 +896,7 @@ export async function PUT(
         total_estimated: item.estimated_price ? round2(item.quantity * item.estimated_price) : null,
         notes: item.notes || null,
         linked_asset_id: prData.department === "amc" ? item.linked_asset_id || null : null,
+        proposal_line_total: prData.department === "amc" && item.linked_asset_id ? capByAsset.get(item.linked_asset_id) ?? null : null,
       }))
     )
     .select("id");
@@ -860,10 +929,27 @@ export async function PUT(
     tolerance_requested_percent: isAmc ? 0 : prData.tolerance_requested_percent,
     tolerance_reason: isAmc || prData.tolerance_requested_percent === 0 ? null : prData.tolerance_reason ?? null,
   };
+  // NOT NULL columns: cleared to 0 when switching away from AMC, left alone when not sent.
+  if (!isAmc) {
+    updatePayload.opening_cycles = 0;
+    updatePayload.opening_visits = 0;
+  } else {
+    if (prData.opening_cycles !== undefined) updatePayload.opening_cycles = prData.opening_cycles;
+    if (prData.opening_visits !== undefined) updatePayload.opening_visits = prData.opening_visits;
+  }
   // Rewrite every AMC column each time so switching away from AMC clears stale values.
   for (const field of AMC_FIELDS) {
     const value = prData[field];
     updatePayload[field] = isAmc && value !== undefined && value !== "" ? value : null;
+  }
+
+  if (newDepartment !== "amc" && newDepartment !== "reimbursement") {
+    const account = await resolveRequestAccount(dbUser, { billing_account_id, new_billing_account });
+    if ("error" in account) return NextResponse.json({ error: account.error }, { status: account.status });
+    // Written when chosen, or to clear an earlier choice; never touched before the column exists.
+    if (account.accountId || pr.billing_account_id) updatePayload.billing_account_id = account.accountId;
+  } else if (pr.billing_account_id) {
+    updatePayload.billing_account_id = null;
   }
 
   const { data: updated, error: updateError } = await supabase

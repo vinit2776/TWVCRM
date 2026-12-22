@@ -1,3 +1,4 @@
+import { voRecipient, BILLING_PROFILE_EMBED } from "@/lib/vo-bill-recipient";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
@@ -128,7 +129,7 @@ export async function POST(
         lead:leads!proforma_invoices_lead_id_fkey(id, gst_number, first_name, last_name, company, email)
       ),
       case:cases!billing_statements_case_id_fkey(
-        id, case_number, bill_to, client_name, client_company_name, client_email, client_gst_number,
+        ${BILLING_PROFILE_EMBED}, id, case_number, bill_to, client_name, client_company_name, client_email, client_gst_number,
         aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, gst_number)
       ),
       aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, gst_number)
@@ -179,34 +180,9 @@ export async function POST(
     return NextResponse.json({ error: "A credit note has already been recorded for this invoice." }, { status: 409 });
   }
 
-  /** Synthesizes the same lead-like shape used elsewhere in this route from a
-   *  VO case or aggregator-consolidated statement — mirrors leadFromVoSource
-   *  in upload-gst-invoice/route.ts. */
-  function leadFromVoSource(s: typeof statement) {
-    if (s.case) {
-      const billToAggregator = s.case.bill_to === "aggregator" ? s.case.aggregator : null;
-      if (billToAggregator) {
-        return {
-          id: billToAggregator.id, gst_number: billToAggregator.gst_number,
-          first_name: null, last_name: null, company: billToAggregator.name, email: billToAggregator.primary_email,
-        };
-      }
-      return {
-        id: s.case.id, gst_number: s.case.client_gst_number,
-        first_name: null, last_name: null, company: s.case.client_company_name || s.case.client_name, email: s.case.client_email,
-      };
-    }
-    if (s.aggregator) {
-      return {
-        id: s.aggregator.id, gst_number: s.aggregator.gst_number,
-        first_name: null, last_name: null, company: s.aggregator.name, email: s.aggregator.primary_email,
-      };
-    }
-    return null;
-  }
 
   const partyId = statement.contract?.id ?? statement.proposal?.id ?? statement.invoice?.id ?? statement.case?.id ?? statement.aggregator?.id ?? "unknown";
-  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? leadFromVoSource(statement);
+  const partyLead = statement.contract?.lead ?? statement.proposal?.lead ?? statement.invoice?.lead ?? voRecipient(statement);
 
   // ── Full-amount match only — no partial credit notes ─────────────────────
   if (Math.round(Number(meta.credit_note_amount)) !== Math.round(Number(statement.total_amount))) {

@@ -1,3 +1,4 @@
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
 import { queryEntityDef } from "@/lib/queries/registry";
@@ -33,21 +34,21 @@ export function editedStamp(
 /** Checks a corrected pre-GST amount against the bill's PO (value or cycle cost, plus price tolerance). */
 export async function checkBillAmountAgainstPo(
   supabase: SupabaseClient,
-  bill: { id: string; po_id: string | null },
+  bill: { id: string; po_id: string | null; total_amount?: number | string | null },
   newTotal: number,
 ): Promise<CeilingResult> {
   if (!bill.po_id) return { ok: true, outcome: { kind: "ok" } };
 
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("po_type, total_ordered_amount, unit_cost_per_cycle, tolerance_percent")
+    .select("po_type, total_ordered_amount, unit_cost_per_cycle, previous_unit_cost_per_cycle, tolerance_percent")
     .eq("id", bill.po_id)
     .single();
   if (!po) return { ok: true, outcome: { kind: "ok" } };
 
   const isService = po.po_type === "service";
   const ceiling = isService && po.unit_cost_per_cycle
-    ? Number(po.unit_cost_per_cycle)
+    ? maxCycleCost(po)
     : Number(po.total_ordered_amount ?? 0);
 
   let priorInvoiced = 0;
@@ -61,7 +62,7 @@ export async function checkBillAmountAgainstPo(
     priorInvoiced = (others ?? []).reduce((sum, b) => sum + Number(b.total_amount), 0);
   }
 
-  return checkAmountAgainstCeiling({ newTotal, isService, ceiling, priorInvoiced, tolerancePercent: po.tolerance_percent });
+  return checkAmountAgainstCeiling({ newTotal, isService, ceiling, priorInvoiced, tolerancePercent: po.tolerance_percent, currentTotal: bill.total_amount == null ? null : Number(bill.total_amount) });
 }
 
 /**

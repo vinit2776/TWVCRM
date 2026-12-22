@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { generateSignedApprovalCode } from "@/lib/procurement/approval-code";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
+import { notifyRequesterRejected } from "@/lib/notify-rejected";
 import { flagTransferLine } from "@/lib/procurement/transfer-line-flags";
 import { CENTER_SCOPED_DEPARTMENTS } from "@/lib/constants";
 import { z } from "zod";
@@ -443,7 +444,7 @@ export async function PATCH(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { data: dbUser } = await supabase.from("users").select("id, role").eq("auth_id", user.id).single();
+  const { data: dbUser } = await supabase.from("users").select("id, role, full_name").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
 
   const { data: transfer, error: fetchError } = await supabase
@@ -653,6 +654,20 @@ export async function PATCH(
           status: { old: "pending_approval", new: "draft" },
           rejection_notes: { old: null, new: parsed.data.notes },
         },
+      });
+
+      await notifyRequesterRejected({
+        requesterId: transfer.initiated_by,
+        actorId: dbUser.id,
+        actorName: dbUser.full_name,
+        thing: "Stock transfer",
+        reference: transfer.transfer_number ?? "transfer",
+        reason: parsed.data.notes,
+        nextStep: "It is back in draft: fix it and submit again.",
+        type: "transfer_rejected",
+        url: `/procurement/transfers/${id}`,
+        entityType: "stock_transfer",
+        entityId: id,
       });
 
       return NextResponse.json({ data: { id, status: "draft" } });

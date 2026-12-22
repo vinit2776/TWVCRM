@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
+import { createAdminClient } from "@/lib/supabase/server";
+import { pettySpendBlockReason } from "@/lib/task-spend-server";
+import { spendContext } from "@/lib/task-spend-access";
 
 const createEntrySchema = z.object({
   date: z.string().min(1, "Date is required"),
@@ -10,6 +13,8 @@ const createEntrySchema = z.object({
   description: z.string().min(1, "Description is required"),
   receipt_url: z.string().optional(),
   po_id: z.string().uuid().optional(),
+  // Pays an approved task spend that has no PO.
+  task_spend_pr_id: z.string().uuid().optional(),
 });
 
 function generateEntryNumber(count: number): string {
@@ -49,7 +54,7 @@ export async function GET(request: NextRequest) {
   let query = supabase
     .from("petty_cash_entries")
     .select(
-      `*, book:petty_cash_books!petty_cash_entries_book_id_fkey(id, user_id, current_balance, owner:users!petty_cash_books_user_id_fkey(id, full_name, email)), category:petty_cash_categories!petty_cash_entries_category_id_fkey(id, name), submitter:users!petty_cash_entries_submitted_by_fkey(id, full_name, email), purchase_order:purchase_orders!petty_cash_entries_po_id_fkey(id, po_number)`,
+      `*, book:petty_cash_books!petty_cash_entries_book_id_fkey(id, user_id, current_balance, owner:users!petty_cash_books_user_id_fkey(id, full_name, email)), category:petty_cash_categories!petty_cash_entries_category_id_fkey(id, name), submitter:users!petty_cash_entries_submitted_by_fkey(id, full_name, email), purchase_order:purchase_orders!petty_cash_entries_po_id_fkey(id, po_number), attachments:petty_cash_attachments!petty_cash_attachments_entry_id_fkey(id)`,
       { count: "exact" }
     )
     .order("created_at", { ascending: false })
@@ -131,6 +136,23 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // An expense for a task spend: it must fit what was approved, and the person must be working on the task.
+  if (parsed.data.task_spend_pr_id) {
+    const block = await pettySpendBlockReason(createAdminClient(), parsed.data.task_spend_pr_id, parsed.data.amount);
+    if (block.reason) return NextResponse.json({ error: block.reason }, { status: 422 });
+    const ctx = await spendContext(block.issueId!);
+    if ("error" in ctx || !ctx.canRaise) {
+      return NextResponse.json({ error: "Only people working on this task can pay for it from petty cash" }, { status: 403 });
+    }
+  }
+
+  // Tag the expense with the submitter's location when they have exactly one primary
+  // location (analytics by centre). Ambiguous people stay untagged rather than guessed.
+  const { data: primaryLocs } = await supabase
+    .from("user_locations").select("location_id")
+    .eq("user_id", dbUser.id).eq("responsibility", "primary");
+  const locationId = primaryLocs?.length === 1 ? primaryLocs[0].location_id : null;
+
   // Generate entry number
   const { count } = await supabase
     .from("petty_cash_entries").select("id", { count: "exact", head: true });
@@ -147,6 +169,8 @@ export async function POST(request: NextRequest) {
       description: parsed.data.description,
       receipt_url: parsed.data.receipt_url || null,
       po_id: parsed.data.po_id || null,
+      ...(parsed.data.task_spend_pr_id ? { task_spend_pr_id: parsed.data.task_spend_pr_id } : {}),
+      location_id: locationId,
       status: "pending_manager",
       submitted_by: dbUser.id,
     })

@@ -1,5 +1,7 @@
 "use client";
 
+import { DoorOfflineNotice } from "@/components/admin/door-offline-notice";
+import { doorState } from "@/lib/door-health";
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
@@ -24,6 +26,8 @@ interface CosecDevice {
   is_enabled: boolean;
   last_ping_at: string | null;
   last_ping_success: boolean | null;
+  offline_since?: string | null;
+  consecutive_failures?: number | null;
 }
 
 interface AccessLog {
@@ -75,7 +79,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 // ── Device Info Card ─────────────────────────────────────────────────────────
 
 function DeviceInfoCard({ device }: { device: CosecDevice }) {
-  const isOnline = device.last_ping_success === true;
+  const isOnline = device.last_ping_success === true && doorState(device) !== "offline";
   const isUnknown = device.last_ping_at === null;
 
   return (
@@ -113,6 +117,8 @@ function DeviceInfoCard({ device }: { device: CosecDevice }) {
             )}
           </div>
         </div>
+
+        <DoorOfflineNotice device={device} label={device.label} />
 
         {/* Detail rows */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
@@ -392,7 +398,7 @@ export function SpaceAccessTab({ deviceId, spaceId }: { deviceId: string | null;
     setLoading(true);
     supabase
       .from("cosec_devices")
-      .select("id, label, device_ip, device_port, device_category, supports_biometric, is_enabled, last_ping_at, last_ping_success")
+      .select("*")
       .eq("id", deviceId)
       .single()
       .then(({ data }) => {

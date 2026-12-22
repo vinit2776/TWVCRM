@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { amcNotReceived, assetsNeedingDetails, linesWithoutAsset, AMC_NOT_RECEIVED_WARNING, type AssetForAmc } from "@/lib/procurement/amc-received";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useCurrentUser } from "@/providers/current-user-provider";
@@ -21,7 +22,12 @@ import type { ServicePoBillingCycle } from "@/lib/constants";
 import { billingProgress, CYCLE_UNIT_LABEL } from "@/lib/procurement/amc-billing";
 import type { AmcStatus, Company } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { BreakdownRows } from "@/components/procurement/breakdown-list";
+import { AmcReportActions, BreakdownChips, ReportStateChip, type ReportRow } from "@/components/procurement/amc-report-actions";
+import { canRecordServiceReport, hidesAmcAmounts } from "@/lib/procurement/amc-access";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { VendorUploadsReview } from "@/components/procurement/vendor-uploads-review";
+import { TODO_LABEL, TODO_ORDER, todoGroup, type TodoGroup } from "@/lib/procurement/amc-todo";
 
 interface ServiceEvent {
   id: string;
@@ -44,6 +50,8 @@ interface AmcRow {
   amc_end_date: string | null;
   amc_visits_covered: number | null;
   amc_visits_used: number;
+  /** Counted visits logged without a report file; they never hold up payment. */
+  visits_without_report?: number;
   amc_contact_name: string | null;
   amc_helpline_number: string | null;
   amc_contact_email: string | null;
@@ -52,15 +60,20 @@ interface AmcRow {
   procurement_vendors: { id: string; name: string } | null;
   locations: { id: string; name: string } | null;
   purchase_requests: { id: string; pr_number: string; department: string; expenditure_type: string } | null;
-  purchase_order_items: Array<{ id: string; item_name: string; unit: string; linked_asset?: { id: string; name: string; asset_code: string } | null }>;
-  linked_asset: { id: string; name: string; asset_code: string } | null;
+  purchase_order_items: Array<{ id: string; item_name: string; unit: string; linked_asset?: ({ id: string; name: string; asset_code: string } & AssetForAmc) | null }>;
+  linked_asset: ({ id: string; name: string; asset_code: string } & AssetForAmc) | null;
   amc_scope_covered: string | null;
   amc_scope_exclusions: string | null;
   payment_state: "paid" | "partially_paid" | "unpaid" | "no_bill";
   billing_cycle: ServicePoBillingCycle | null;
   cycle_count: number | null;
+  opening_cycles?: number;
   unit_cost_per_cycle: number | null;
   bills_raised: number;
+  service_start_date?: string | null;
+  service_reports: ReportRow["service_reports"];
+  report_state: ReportRow["report_state"];
+  breakdowns?: ReportRow["breakdowns"];
 }
 
 const EVENT_TYPE_LABEL: Record<ServiceEvent["event_type"], string> = {
@@ -149,9 +162,9 @@ function VisitsBar({ used, covered }: { used: number; covered: number | null }) 
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
+      <div className="flex items-center justify-between gap-3 text-xs">
         <span className="text-muted-foreground">{used} / {covered} preventive visits used</span>
-        <span className={pct >= 100 ? "text-red-600 font-medium" : "text-muted-foreground"}>{pct}%</span>
+        <span className={"shrink-0 " + (pct >= 100 ? "text-red-600 font-medium" : "text-muted-foreground")}>{pct}%</span>
       </div>
       <div className="h-1.5 bg-muted rounded-full overflow-hidden">
         <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
@@ -174,10 +187,16 @@ export default function AmcRegisterPage() {
   const router = useRouter();
   const { user } = useCurrentUser();
   const canSeeBudget = ["admin", "manager"].includes(user?.role ?? "");
+  const canRecord = canRecordServiceReport(user?.role);
+  // The order page carries amounts, so these users work from this list alone.
+  const listOnly = hidesAmcAmounts(user?.role);
   const [rows, setRows] = useState<AmcRow[]>([]);
+  const [terminatedCount, setTerminatedCount] = useState(0);
   const [budget, setBudget] = useState<AmcBudget | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<AmcStatus | "all">("all");
+  // Opens on what needs doing; "All contracts" is the full list with its status filters.
+  const [view, setView] = useState<"todo" | "all">("todo");
   const [search, setSearch] = useState("");
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState<string>(""); // "" = all companies
@@ -214,6 +233,7 @@ export default function AmcRegisterPage() {
       const res = await fetch(`/api/procurement/amc?${params}`);
       const json = await res.json();
       setRows(json.data ?? []);
+      setTerminatedCount(json.terminated_count ?? 0);
       // budgetSummary is only computed server-side when company_id is set —
       // clear any stale figure from a previous selection rather than keep
       // showing it once "All companies" is chosen.
@@ -245,6 +265,17 @@ export default function AmcRegisterPage() {
     );
   });
 
+  // To do: one group per contract, most urgent first.
+  const groupOf = new Map<string, TodoGroup>();
+  for (const r of filtered) {
+    const g = todoGroup(r, user?.role);
+    if (g) groupOf.set(r.id, g);
+  }
+  const todoRows = TODO_ORDER.flatMap((g) => filtered.filter((r) => groupOf.get(r.id) === g));
+  const todoCount = (g: TodoGroup) => todoRows.filter((r) => groupOf.get(r.id) === g).length;
+  const shown = view === "todo" ? todoRows : filtered;
+  const firstOfGroup = new Set(TODO_ORDER.map((g) => todoRows.find((r) => groupOf.get(r.id) === g)?.id).filter(Boolean) as string[]);
+
   // Counts per status for the tab chips
   const counts: Record<string, number> = {};
   for (const r of rows) {
@@ -259,13 +290,31 @@ export default function AmcRegisterPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">AMC Contracts</h1>
           <p className="text-muted-foreground text-sm">
-            Track all Annual Maintenance Contracts — visits, contact details, and service history
+            Vendor came? Upload the report. That is what releases the payment.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={fetchAmc}>
-          <RefreshCw className="h-4 w-4 mr-1.5" />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-3">
+          <Button variant="outline" size="sm" onClick={fetchAmc}>
+            <RefreshCw className="h-4 w-4 mr-1.5" />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {/* Views */}
+      <div className="flex items-center gap-1 border-b">
+        {([["todo", `To do (${todoRows.length})`], ["all", "All contracts"]] as const).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setView(key)}
+            className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${view === key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          >
+            {label}
+          </button>
+        ))}
+        <Link href="/procurement/amc/help" className="ml-auto px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:underline">
+          How it works
+        </Link>
       </div>
 
       {/* ── AMC Annual Budget Banner ─────────────────────────────────────── */}
@@ -346,11 +395,11 @@ export default function AmcRegisterPage() {
       )}
 
       {/* Status filter chips */}
-      <div className="flex items-center gap-2 flex-wrap">
-        {(["all", "active", "expiring", "exhausted", "expired", "inactive"] as const).map((s) => {
+      {view === "all" && <div className="flex items-center gap-2 flex-wrap">
+        {(["all", "active", "expiring", "exhausted", "expired", "inactive", "terminated"] as const).map((s) => {
           const isAll = s === "all";
           const active = statusFilter === s;
-          const count = isAll ? rows.length : (counts[s] ?? 0);
+          const count = s === "terminated" ? terminatedCount : isAll ? rows.length : (counts[s] ?? 0);
           return (
             <button
               key={s}
@@ -367,7 +416,7 @@ export default function AmcRegisterPage() {
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {/* Search + company filter */}
       <div className="flex items-center gap-2 flex-wrap">
@@ -393,11 +442,22 @@ export default function AmcRegisterPage() {
         </Select>
       </div>
 
+      {/* Files vendors sent by QR, waiting for a check */}
+      {view === "todo" && canRecord && <VendorUploadsReview onChanged={fetchAmc} />}
+
       {/* List */}
-      {loading ? (
+      {loading && rows.length === 0 ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
+      ) : view === "todo" && shown.length === 0 && filtered.length > 0 ? (
+        <Card>
+          <CardContent className="py-16 text-center text-muted-foreground">
+            <CheckCircle2 className="h-8 w-8 mx-auto mb-3 opacity-30" />
+            <p className="font-medium">Nothing needs doing</p>
+            <p className="text-sm mt-1">Every contract is up to date. Switch to All contracts to see them.</p>
+          </CardContent>
+        </Card>
       ) : filtered.length === 0 ? (
         <Card>
           <CardContent className="py-16 text-center text-muted-foreground">
@@ -419,17 +479,23 @@ export default function AmcRegisterPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {filtered.map((row) => {
+          {shown.map((row) => {
             const days = daysRemaining(row.amc_end_date);
             const itemName = row.purchase_order_items[0]?.item_name ?? "—";
             const missingContact = !row.amc_contact_name && !row.amc_helpline_number;
             const missingDates = !row.amc_start_date;
 
             return (
+              <Fragment key={row.id}>
+              {view === "todo" && firstOfGroup.has(row.id) && (
+                <h2 className="pt-2 text-sm font-semibold text-muted-foreground">
+                  {TODO_LABEL[groupOf.get(row.id)!]} ({todoCount(groupOf.get(row.id)!)})
+                </h2>
+              )}
               <div
-                key={row.id}
-                className="border rounded-lg bg-card hover:bg-accent/30 cursor-pointer transition-colors"
+                className={`border rounded-lg bg-card ${listOnly ? "" : "hover:bg-accent/30 cursor-pointer transition-colors"}`}
                 onClick={() => {
+                  if (listOnly) return;
                   pushTrailEntry({ href: `/procurement/orders/${row.id}`, label: row.po_number });
                   router.push(`/procurement/orders/${row.id}`);
                 }}
@@ -446,12 +512,39 @@ export default function AmcRegisterPage() {
                           {AMC_STATUS_ICON[row.amc_status]}
                           {AMC_STATUS_LABELS[row.amc_status]}
                         </span>
+                        <ReportStateChip row={row} />
+                        <BreakdownChips row={row} />
                         {PAYMENT_STATE_BADGE[row.payment_state] && (
                           <span
                             className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium ${PAYMENT_STATE_BADGE[row.payment_state]!.className}`}
                           >
                             <IndianRupee className="h-3 w-3" />
                             {PAYMENT_STATE_BADGE[row.payment_state]!.label}
+                          </span>
+                        )}
+                        {!listOnly && row.amc_status !== "terminated" && assetsNeedingDetails([
+                          ...row.purchase_order_items.map((i) => i.linked_asset).filter(Boolean) as AssetForAmc[],
+                          ...(row.linked_asset ? [row.linked_asset] : []),
+                        ]).length > 0 && (
+                          <Link
+                            href={`/procurement/orders/${row.id}`}
+                            title="Open the contract to see which details are missing and fix them"
+                            className="inline-flex items-center gap-1 text-xs text-amber-600 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full hover:bg-amber-100 hover:underline"
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            Asset details missing · fix
+                          </Link>
+                        )}
+                        {row.amc_status !== "terminated" && !row.linked_asset && linesWithoutAsset(row.purchase_order_items).length > 0 && (
+                          <span className="inline-flex items-center gap-1 text-xs text-amber-600 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                            <AlertTriangle className="h-3 w-3" />
+                            Not linked to an asset
+                          </span>
+                        )}
+                        {amcNotReceived(row) && (
+                          <span className="inline-flex items-center gap-1 text-xs text-amber-600 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full" title={AMC_NOT_RECEIVED_WARNING}>
+                            <AlertTriangle className="h-3 w-3" />
+                            Not received yet
                           </span>
                         )}
                         {(missingContact || missingDates) && row.amc_status !== "expired" && (
@@ -504,7 +597,7 @@ export default function AmcRegisterPage() {
 
                       {/* Billing progress — only meaningful for multi-cycle contracts */}
                       {(() => {
-                        const progress = billingProgress(row.bills_raised, row.cycle_count, row.unit_cost_per_cycle);
+                        const progress = billingProgress(row.bills_raised, row.cycle_count, row.unit_cost_per_cycle, row.opening_cycles);
                         if (!progress || !row.billing_cycle) return null;
                         const unit = CYCLE_UNIT_LABEL[row.billing_cycle];
                         return (
@@ -545,19 +638,44 @@ export default function AmcRegisterPage() {
 
                     {/* Right: visits + amount */}
                     <div className="shrink-0 text-right space-y-2 min-w-[140px]">
-                      <div className="text-sm font-semibold">
-                        {formatCurrency(row.total_ordered_amount)}
-                      </div>
+                      {!listOnly && (
+                        <div className="text-sm font-semibold">{formatCurrency(row.total_ordered_amount)}</div>
+                      )}
                       {/* A monthly contract reads as a lump sum without this. */}
-                      {row.billing_cycle && row.cycle_count && row.cycle_count > 1 && (
+                      {!listOnly && row.billing_cycle && row.cycle_count && row.cycle_count > 1 && (
                         <div className="text-xs text-muted-foreground">
                           {formatCurrency(Number(row.unit_cost_per_cycle ?? 0))}/
                           {CYCLE_UNIT_LABEL[row.billing_cycle]}
                         </div>
                       )}
                       <VisitsBar used={row.amc_visits_used} covered={row.amc_visits_covered} />
+                      {(row.visits_without_report ?? 0) > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {row.visits_without_report} visit report{row.visits_without_report === 1 ? "" : "s"} still to add. Payment does not wait for {row.visits_without_report === 1 ? "it" : "them"}.
+                        </p>
+                      )}
+                      <AmcReportActions
+                        row={row}
+                        canRecord={canRecord}
+                        showCallButton={listOnly}
+                        assets={coveredAssets(row).length ? coveredAssets(row) : row.linked_asset ? [row.linked_asset] : []}
+                        defaultAssetId={row.linked_asset?.id ?? null}
+                        onChanged={() => { setEventsCache(new Map()); setExpandedIds(new Set()); fetchAmc(); }}
+                      />
                     </div>
                   </div>
+
+                  {(row.breakdowns?.length ?? 0) > 0 && (
+                    <div className="mt-3">
+                      <BreakdownRows
+                        compact
+                        poId={row.id}
+                        rows={row.breakdowns ?? []}
+                        role={user?.role}
+                        onChanged={() => { setEventsCache(new Map()); setExpandedIds(new Set()); fetchAmc(); }}
+                      />
+                    </div>
+                  )}
 
                   {/* Scope: what's covered / not covered */}
                   {(row.amc_scope_covered || row.amc_scope_exclusions) && (
@@ -624,7 +742,7 @@ export default function AmcRegisterPage() {
                       ? `${row.amc_visits_used} preventive visit${row.amc_visits_used !== 1 ? "s" : ""} · view all`
                       : "View visits"}
                   </button>
-                  <Link
+                  {!listOnly && <Link
                     href={`/procurement/orders/${row.id}`}
                     className="flex items-center gap-1 text-primary font-medium hover:underline"
                     onClick={(e) => {
@@ -632,8 +750,8 @@ export default function AmcRegisterPage() {
                       pushTrailEntry({ href: `/procurement/orders/${row.id}`, label: row.po_number });
                     }}
                   >
-                    View & Log Events <ChevronRight className="h-3.5 w-3.5" />
-                  </Link>
+                    Open contract <ChevronRight className="h-3.5 w-3.5" />
+                  </Link>}
                 </div>
 
                 {/* Expandable events panel */}
@@ -684,6 +802,7 @@ export default function AmcRegisterPage() {
                   </div>
                 )}
               </div>
+              </Fragment>
             );
           })}
         </div>
@@ -692,8 +811,8 @@ export default function AmcRegisterPage() {
       {/* Help note */}
       <p className="text-xs text-muted-foreground">
         AMC contracts are purchase orders linked to an{" "}
-        <Link href="/procurement/requests" className="underline">AMC Material Request</Link>.
-        Open any contract to log service events or update contact details.
+        <Link href="/procurement/requests" className="underline">AMC Material Request</Link>.{" "}
+        {listOnly ? "Use the buttons on each contract to upload a report, report a breakdown or log a scheduled visit." : "Open any contract to log visits or update contact details."}
       </p>
     </div>
   );

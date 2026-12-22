@@ -1,7 +1,18 @@
+import { refreshAgreementInvoiceRef } from "@/lib/agreement-invoice-refresh";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { updateCaseSchema } from "@/lib/validations";
 import { logAudit, diffChanges } from "@/lib/audit";
+import { caseAddressText } from "@/lib/agreement-address-gate";
+import {
+  AGREEMENT_RESET_MIN_REASON,
+  AGREEMENT_RESET_ROLES,
+  cancelOpenSigningRequests,
+  findSignedAgreements,
+  resetAgreementsForNewAddress,
+  type SignedAgreementRow,
+} from "@/lib/agreement-reset";
+import { redactCaseChanges, redactCaseSecrets } from "@/lib/case-pii";
 import { caseEndDate } from "@/lib/case-workflow";
 import { generateDocumentChecklist } from "@/lib/compliance";
 import type { EntityType, VoPurpose } from "@/types";
@@ -26,7 +37,7 @@ export async function GET(
       supabase
         .from("cases")
         .select(
-          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, billing_method, billing_mode), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
+          "*, aggregator:aggregators!cases_aggregator_id_fkey(id, name, company_name, code, primary_email, email_domain, billing_method, billing_mode), billing_profile:aggregator_billing_profiles!cases_billing_profile_id_fkey(invoice_email), aggregator_contact:aggregator_contacts!cases_aggregator_contact_id_fkey(id, name, email, phone), location:locations!cases_location_id_fkey(id, name, code), assignee:users!cases_assigned_to_fkey(id, full_name, email)"
         )
         .eq("id", id)
         .single(),
@@ -79,7 +90,7 @@ export async function GET(
 
   return NextResponse.json({
     data: {
-      ...caseRes.data,
+      ...redactCaseSecrets(caseRes.data),
       documents: docsRes.data || [],
       compliance_checks: complianceRes.data || [],
       agreement: agreementRes.data?.[0] || null,
@@ -121,18 +132,86 @@ export async function PATCH(
     .eq("id", id)
     .single();
 
+  // Who the client is (name, company name, entity type) cannot be edited once an agreement is signed: the signed papers name that
+  // party, so a change needs an addendum with approval, the customer's signature and the name change fee. Re-saving the same
+  // values is fine, because the Edit form sends every field each time.
+  if (oldCase) {
+    const norm = (v: unknown) => (v == null ? "" : String(v)).trim();
+    const identityChanged = (["client_name", "client_company_name", "client_entity_type"] as const)
+      .filter((k) => k in result.data && norm((result.data as Record<string, unknown>)[k]) !== norm((oldCase as Record<string, unknown>)[k]));
+    if (identityChanged.length > 0 && (await findSignedAgreements(await createAdminClient(), id)).length > 0) {
+      return NextResponse.json(
+        {
+          error: "This case has a signed agreement, so the client's name and entity type can't be edited here. Use Change name or entity on the case page.",
+          code: "ADDENDUM_REQUIRED",
+          fields: identityChanged,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   // Keep the expiry honest when either of its inputs moves. A stale end_date
   // would leave the renewal cron chasing the wrong date rather than none.
   const patch: Record<string, unknown> = { ...result.data };
-  const touchesTerm = "start_date" in patch || "tenure_months" in patch;
+  const touchesTerm = "start_date" in patch || "tenure_months" in patch || "tenure_extra_days" in patch;
   if (touchesTerm) {
     const startDate = (patch.start_date as string | undefined) ?? oldCase?.start_date;
     const tenure = (patch.tenure_months as number | undefined) ?? oldCase?.tenure_months;
-    const derived = caseEndDate(startDate, tenure);
+    const extraDays = (patch.tenure_extra_days as number | undefined) ?? (oldCase?.tenure_extra_days as number | undefined) ?? 0;
+    const derived = caseEndDate(startDate, tenure, extraDays);
     // Renewal advances end_date beyond the original term, so only ever move
     // it forward — never pull a renewed case back to its first term's end.
     if (derived && (!oldCase?.end_date || derived > oldCase.end_date)) {
       patch.end_date = derived;
+    }
+  }
+
+  // A signed (or out-for-signature) agreement carries the old address. Changing
+  // the address would invalidate that signature, so it needs an explicit,
+  // reasoned acceptance from admin/manager first; nothing is changed until then.
+  let signedToReset: SignedAgreementRow[] = [];
+  let newAddress = "";
+  let resetReason = "";
+  let addressChanged = false;
+  const touchesAddress = ["client_address", "client_city", "client_state", "client_pincode"].some((k) => k in patch);
+  if (touchesAddress && oldCase) {
+    newAddress = caseAddressText({ ...oldCase, ...patch } as Record<string, string | null>);
+    const squash = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+    const changed = !!newAddress && squash(newAddress) !== squash(caseAddressText(oldCase as Record<string, string | null>));
+    addressChanged = changed;
+    if (changed) {
+      const adminForReset = await createAdminClient();
+      signedToReset = await findSignedAgreements(adminForReset, id);
+      if (signedToReset.length > 0) {
+        const { data: actor } = await supabase.from("users").select("role").eq("auth_id", user.id).single();
+        if (!actor || !AGREEMENT_RESET_ROLES.includes(actor.role)) {
+          return NextResponse.json(
+            { error: "This case has a signed agreement. Only an admin, manager or sales rep can change the client address, which requires the agreement to be signed again." },
+            { status: 403 }
+          );
+        }
+        const req = body as { confirm_agreement_reset?: unknown; agreement_reset_reason?: unknown };
+        if (req.confirm_agreement_reset !== true) {
+          return NextResponse.json(
+            {
+              error: "Changing the address will reset the signed agreement. It must be signed again.",
+              code: "AGREEMENT_RESET_REQUIRED",
+              agreements: signedToReset.map((a) => ({ type: a.type, status: a.status })),
+            },
+            { status: 409 }
+          );
+        }
+        resetReason = typeof req.agreement_reset_reason === "string" ? req.agreement_reset_reason.trim() : "";
+        if (resetReason.length < AGREEMENT_RESET_MIN_REASON) {
+          return NextResponse.json(
+            { error: `Give a reason of at least ${AGREEMENT_RESET_MIN_REASON} characters for resetting the signed agreement.` },
+            { status: 400 }
+          );
+        }
+        const cancelErr = await cancelOpenSigningRequests(signedToReset);
+        if (cancelErr) return NextResponse.json({ error: cancelErr }, { status: 502 });
+      }
     }
   }
 
@@ -185,6 +264,14 @@ export async function PATCH(
     }
   }
 
+  if (result.data.agreement_fee_display !== undefined || result.data.agreement_print_format !== undefined) {
+    await refreshAgreementInvoiceRef(await createAdminClient(), id);
+  }
+
+  // An address change never rebuilds an agreement by itself. The stored
+  // agreement is now out of step with the case, which locks send/sign/upload
+  // (caseAgreementGateError) until a person clicks Regenerate on the agreement tab.
+
   // Audit log
   const { data: dbUser } = await supabase
     .from("users")
@@ -192,20 +279,56 @@ export async function PATCH(
     .eq("auth_id", user.id)
     .single();
 
+  if (signedToReset.length > 0) {
+    const outcome = await resetAgreementsForNewAddress(await createAdminClient(), id, signedToReset, resetReason);
+    if (dbUser?.id) {
+      for (const agreementId of outcome.reset) {
+        logAudit(supabase, {
+          entityType: "case_agreement",
+          entityId: agreementId,
+          action: "update",
+          performedBy: dbUser.id,
+          changes: { action: { old: null, new: "reset_for_address_change" }, reason: { old: null, new: resetReason } },
+        });
+      }
+    }
+    if (outcome.failed.length > 0) {
+      return NextResponse.json(
+        { data: redactCaseSecrets(data), warning: "The address was saved, but the signed agreement could not be reset. Try saving the case again." },
+        { status: 207 }
+      );
+    }
+  }
+
   if (dbUser?.id && oldCase) {
     logAudit(supabase, {
       entityType: "case",
       entityId: id,
       action: "update",
       performedBy: dbUser.id,
-      changes: diffChanges(
-        oldCase as Record<string, unknown>,
-        result.data as Record<string, unknown>
+      changes: redactCaseChanges(
+        diffChanges(
+          oldCase as Record<string, unknown>,
+          result.data as Record<string, unknown>
+        ),
+        result.data.represented_by_id_type ?? oldCase.represented_by_id_type
       ),
     });
   }
 
-  return NextResponse.json({ data });
+  // Tell the form which tab now holds an agreement waiting to be regenerated.
+  let regenerateTab: "agreement" | "proposal" | null = null;
+  if (addressChanged) {
+    const { data: unsigned } = await supabase
+      .from("case_agreements")
+      .select("type")
+      .eq("case_id", id)
+      .not("status", "in", "(executed,signing)");
+    const types = (unsigned ?? []).map((a) => a.type);
+    regenerateTab = types.includes("leave_license") ? "agreement" : types.includes("proposal") ? "proposal" : null;
+  }
+
+  return NextResponse.json({ data: redactCaseSecrets(data), ...(regenerateTab ? { regenerate_tab: regenerateTab } : {}) });
 }
 
 export async function DELETE(
@@ -323,7 +446,7 @@ export async function DELETE(
       entityId: id,
       action: "delete",
       performedBy: dbUser.id,
-      changes: { record: { old: oldCase, new: null } },
+      changes: { record: { old: oldCase ? redactCaseSecrets(oldCase) : oldCase, new: null } },
     });
   }
 

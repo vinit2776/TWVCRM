@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import Link from "next/link";
 import {
@@ -15,11 +15,21 @@ import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
 import { emitApprovalChanged, onApprovalChanged } from "@/lib/approval-events";
 import { formatCurrency, apiErrorMessage } from "@/lib/utils";
-import { poValidity, PO_VALIDITY_CLASS, waitingSince } from "@/lib/approval-display";
-import { computeBatchDate, formatBatchDate, type PaymentBatchType } from "@/lib/payment-batch";
-import { PAYMENT_BATCH_TYPES, PAYMENT_BATCH_TYPE_LABELS } from "@/lib/constants";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Receipt } from "lucide-react";
+import { useWaitingForMe } from "@/hooks/use-waiting-for-me";
+import { ApprovalInbox } from "@/components/approvals/approval-inbox";
+import { ApprovalCard } from "@/components/approvals/approval-card";
+import { CleanUpOldDialog } from "@/components/approvals/clean-up-old-dialog";
+import { OnHoldSection } from "@/components/approvals/on-hold-section";
+import { ExpiryProvider } from "@/components/approvals/expiry-parts";
+import { MyRequests } from "@/components/approvals/my-requests";
+import {
+  LARGE_AMOUNT,
+  PRIORITY_HINTS,
+  PRIORITY_LABELS,
+  priorityOf,
+  type ApprovalPriority,
+  type WaitingItem,
+} from "@/lib/waiting-for-me-types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -43,17 +53,6 @@ interface ApprovalRequest {
   expires_at: string | null;
   requester?: { id: string; full_name: string; email: string; role: string } | null;
   actor?: { id: string; full_name: string } | null;
-}
-
-interface PendingBill {
-  id: string;
-  bill_number: string;
-  total_amount: number;
-  created_at: string;
-  due_date: string | null;
-  notes: string | null;
-  procurement_vendors: { name: string } | null;
-  purchase_orders: { id: string; po_number: string; expected_delivery_date: string | null } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,6 +88,7 @@ const TYPE_LABELS: Record<string, string> = {
   escalation_reduction: "Escalation Reduction",
   escalation_waiver:    "Escalation Waiver",
   unifi_adhoc_voucher:  "WiFi Voucher",
+  voucher_replacement:  "Voucher Replacement",
 };
 
 const ESCALATION_APPROVAL_TYPES = ["escalation_reduction", "escalation_waiver"];
@@ -418,258 +418,188 @@ function EscalationApprovalRow({
 }
 
 // ---------------------------------------------------------------------------
-// Vendor bill row
+// Page
 // ---------------------------------------------------------------------------
 
-function VendorBillRow({
-  bill,
-  canAct,
-  selected,
-  onToggleSelect,
-  onActed,
-}: {
-  bill: PendingBill;
-  canAct: boolean;
-  selected: boolean;
-  onToggleSelect: (id: string, checked: boolean) => void;
-  onActed: () => void;
-}) {
-  const [acting, setActing] = useState(false);
-  const [rejecting, setRejecting] = useState(false);
-  const [rejectionReason, setRejectionReason] = useState("");
-  // Approve is two-step: first click reveals the payment batch chooser,
-  // picking a batch fires the request (batch_type is mandatory on the API).
-  const [choosingBatch, setChoosingBatch] = useState(false);
+const PRIORITY_ORDER: ApprovalPriority[] = ["urgent", "week", "routine", "old"];
 
-  const validity = poValidity(bill.purchase_orders?.expected_delivery_date);
-  const waiting = waitingSince(bill.created_at);
-
-  const handleAction = async (action: "approve" | "reject", batchType?: PaymentBatchType) => {
-    if (action === "reject" && !rejectionReason.trim()) {
-      toast.error("Please provide a rejection reason");
-      return;
-    }
-    if (action === "approve" && !batchType) {
-      toast.error("Select a payment batch schedule");
-      return;
-    }
-    setActing(true);
-    try {
-      const res = await fetch(`/api/procurement/bills/${bill.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action,
-          ...(action === "approve" ? { batch_type: batchType } : {}),
-          ...(action === "reject" ? { rejection_reason: rejectionReason.trim() } : {}),
-        }),
-      });
-      if (!res.ok) {
-        const json = await res.json().catch(() => null);
-        toast.error(apiErrorMessage(json?.error, `Failed to ${action} bill`));
-        return;
-      }
-      toast.success(action === "approve" ? `${bill.bill_number} approved` : `${bill.bill_number} rejected`);
-      setChoosingBatch(false);
-      emitApprovalChanged();
-      onActed();
-    } finally {
-      setActing(false);
-    }
-  };
-
+/** Everything waiting for this approver, by priority: desk inbox on wide screens, cards on a phone. */
+function WaitingForMe() {
+  const { expiryEnabled } = useWaitingForMe(true);
+  const { user } = useCurrentUser();
+  // Pins are open to admins and managers on any item (a sales rep here only sees VO addenda they didn't ask for).
+  const canPin = user?.role === "admin" || user?.role === "manager";
   return (
-    <div className="border border-border rounded-lg p-4 space-y-3 hover:bg-muted/10 transition-colors">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2">
-          {canAct && (
-            <Checkbox
-              checked={selected}
-              onCheckedChange={(c) => onToggleSelect(bill.id, !!c)}
-              aria-label={`Select ${bill.bill_number}`}
-              className="mt-1"
-            />
-          )}
-          <Receipt className="h-4 w-4 text-purple-600 shrink-0 mt-0.5" />
-          <div>
-            <Link
-              href={`/procurement/bills/${bill.id}`}
-              className="font-medium text-sm hover:underline"
-            >
-              {bill.bill_number}
-            </Link>
-            <p className="text-xs text-muted-foreground">
-              {bill.procurement_vendors?.name || "Unknown vendor"}
-              {bill.purchase_orders?.po_number && ` · PO ${bill.purchase_orders.po_number}`}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-col items-end gap-1">
-          <span className="font-semibold text-sm">{formatCurrency(bill.total_amount)}</span>
-          {waiting && <span className="text-[10px] text-amber-700">{waiting}</span>}
-        </div>
-      </div>
-
-      {validity && (
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className={`text-[10px] ${PO_VALIDITY_CLASS[validity.tone]}`}>
-            {validity.label}
-          </Badge>
-        </div>
-      )}
-
-      {canAct && (
-        <div className="space-y-2">
-          {rejecting && (
-            <Input
-              autoFocus
-              placeholder="Reason for rejection (required)"
-              value={rejectionReason}
-              onChange={(e) => setRejectionReason(e.target.value)}
-              className="h-8 text-xs"
-            />
-          )}
-          {choosingBatch && !rejecting && (
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">When should accounts process this payment?</p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {PAYMENT_BATCH_TYPES.map((bt) => (
-                  <button
-                    key={bt}
-                    type="button"
-                    disabled={acting}
-                    onClick={() => handleAction("approve", bt)}
-                    className="rounded-md border border-emerald-200 bg-emerald-50/50 px-2 py-1.5 text-left hover:bg-emerald-100 transition-colors disabled:opacity-50"
-                  >
-                    <p className="text-xs font-semibold">{PAYMENT_BATCH_TYPE_LABELS[bt]}</p>
-                    <p className="text-[10px] text-muted-foreground">{formatBatchDate(computeBatchDate(bt))}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <div className="flex gap-2">
-            {!rejecting ? (
-              choosingBatch ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="flex-1 h-8 text-xs"
-                  disabled={acting}
-                  onClick={() => setChoosingBatch(false)}
-                >
-                  {acting ? <Loader2 className="h-3 w-3 animate-spin" /> : "Cancel"}
-                </Button>
-              ) : (
-              <>
-                <Button
-                  size="sm"
-                  className="flex-1 h-8 text-xs bg-emerald-600 hover:bg-emerald-700"
-                  disabled={acting}
-                  onClick={() => setChoosingBatch(true)}
-                >
-                  {acting ? <Loader2 className="h-3 w-3 animate-spin" /> : (<><CheckCircle2 className="h-3 w-3 mr-1" />Approve</>)}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="flex-1 h-8 text-xs text-destructive hover:text-destructive"
-                  onClick={() => { setRejecting(true); setRejectionReason(""); }}
-                >
-                  <XCircle className="h-3 w-3 mr-1" />Reject
-                </Button>
-              </>
-              )
-            ) : (
-              <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="flex-1 h-8 text-xs"
-                  onClick={() => { setRejecting(false); setRejectionReason(""); }}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  className="flex-1 h-8 text-xs bg-destructive hover:bg-destructive/90"
-                  disabled={acting}
-                  onClick={() => handleAction("reject")}
-                >
-                  {acting ? <Loader2 className="h-3 w-3 animate-spin" /> : "Confirm Reject"}
-                </Button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
+    <ExpiryProvider enabled={expiryEnabled} canPin={canPin}>
+      <WaitingList />
+    </ExpiryProvider>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Page
-// ---------------------------------------------------------------------------
+function WaitingList() {
+  const { items, loaded, failedKinds, onHold } = useWaitingForMe(true);
+  const [kind, setKind] = useState<string>("all");
+  const [showOld, setShowOld] = useState(false);
+  const [phoneTab, setPhoneTab] = useState<ApprovalPriority>("urgent");
+  const [cleanUpOpen, setCleanUpOpen] = useState(false);
+  const { user } = useCurrentUser();
+  const isAdmin = user?.role === "admin";
+  // Fixed when the page opens: priorities shift by days, not while you look.
+  const [now] = useState(() => Date.now());
+
+  const kinds = useMemo(() => {
+    const m = new Map<string, number>();
+    items.forEach((i) => m.set(i.label, (m.get(i.label) ?? 0) + 1));
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [items]);
+
+  const groups = useMemo(() => {
+    const shown = kind === "all" ? items : items.filter((i) => i.label === kind);
+    const by = new Map<ApprovalPriority, WaitingItem[]>(PRIORITY_ORDER.map((p) => [p, []]));
+    shown.forEach((i) => by.get(priorityOf(i, now))!.push(i));
+    // Urgent: late-due and largest first. Others: newest first, so the live work is on top.
+    by.get("urgent")!.sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0));
+    (["week", "routine", "old"] as const).forEach((p) =>
+      by.get(p)!.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
+    );
+    return PRIORITY_ORDER.map((p) => ({ priority: p, items: by.get(p)! })).filter((g) => g.items.length > 0);
+  }, [items, kind, now]);
+
+  if (!loaded) {
+    return (
+      <div className="flex items-center justify-center py-12 text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin mr-2" />
+        <span className="text-sm">Loading…</span>
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <div className="space-y-4">
+        <Card>
+          <CardContent className="py-12 text-center">
+            <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
+            <p className="text-sm font-medium">All clear</p>
+            <p className="text-xs text-muted-foreground mt-1">Nothing is waiting for you.</p>
+          </CardContent>
+        </Card>
+        <OnHoldSection items={onHold} />
+      </div>
+    );
+  }
+
+  const count = (p: ApprovalPriority) => groups.find((g) => g.priority === p)?.items.length ?? 0;
+  const phoneGroup = groups.find((g) => g.priority === phoneTab);
+  const oldItems = groups.find((g) => g.priority === "old")?.items ?? [];
+  const canCleanUp = isAdmin && oldItems.length > 0;
+
+  return (
+    <div className="space-y-4">
+      {failedKinds.length > 0 && (
+        <p className="text-xs rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+          Some approvals could not be loaded just now, so this list may be short. Try refreshing.
+        </p>
+      )}
+
+      <div className="grid grid-cols-4 gap-2">
+        {PRIORITY_ORDER.map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => { setPhoneTab(p); if (p === "old") setShowOld(true); }}
+            className={`rounded-lg border bg-card px-3 py-2 text-left transition-colors hover:bg-muted/40 ${phoneTab === p ? "md:ring-0 ring-2 ring-primary" : ""}`}
+          >
+            <p className={`text-xl font-bold ${p === "urgent" ? "text-red-700" : p === "week" ? "text-amber-700" : p === "old" ? "text-slate-400" : ""}`}>{count(p)}</p>
+            <p className="text-[11px] text-muted-foreground leading-tight">{PRIORITY_LABELS[p]}</p>
+          </button>
+        ))}
+      </div>
+      <p className="hidden md:block text-xs text-muted-foreground">
+        <b className="text-red-700">Urgent</b>: {PRIORITY_HINTS.urgent} (₹{LARGE_AMOUNT.toLocaleString("en-IN")} or more).{" "}
+        <b>Over 60 days old</b> are folded away: {PRIORITY_HINTS.old}.
+      </p>
+
+      <div className="flex flex-wrap gap-1.5">
+        {[["all", items.length] as const, ...kinds].map(([k, n]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setKind(k)}
+            className={`rounded-full border px-2.5 py-1 text-xs ${kind === k ? "border-foreground bg-foreground text-background" : "bg-card hover:bg-muted/40"}`}
+          >
+            {k === "all" ? "All" : k} <b className="ml-0.5">{n}</b>
+          </button>
+        ))}
+      </div>
+
+      {/* Desk: inbox with a detail panel */}
+      <div className="hidden md:block">
+        <ApprovalInbox
+          groups={groups}
+          showOld={showOld}
+          onShowOld={() => setShowOld(true)}
+          onCleanUp={canCleanUp ? () => setCleanUpOpen(true) : undefined}
+        />
+      </div>
+
+      {/* Phone: one priority at a time, as decision cards */}
+      <div className="md:hidden space-y-3">
+        <p className="text-xs text-muted-foreground">{PRIORITY_LABELS[phoneTab]}: {PRIORITY_HINTS[phoneTab]}.</p>
+        {phoneTab === "old" && canCleanUp && (
+          <Button variant="outline" className="h-9 w-full" onClick={() => setCleanUpOpen(true)}>Clean up…</Button>
+        )}
+        {phoneGroup ? (
+          phoneGroup.items.map((i) => <ApprovalCard key={i.id} item={i} priority={phoneTab} />)
+        ) : (
+          <p className="py-8 text-center text-sm text-muted-foreground">Nothing here.</p>
+        )}
+      </div>
+
+      <OnHoldSection items={onHold} />
+
+      {canCleanUp && <CleanUpOldDialog items={oldItems} open={cleanUpOpen} onOpenChange={setCleanUpOpen} />}
+    </div>
+  );
+}
 
 export default function ApprovalsPage() {
   const { user, loading: userLoading } = useCurrentUser();
   const userRole = user?.role ?? null;
   const userId = user?.id ?? null;
-  const [requests, setRequests]     = useState<ApprovalRequest[]>([]);
-  const [escalationRequests, setEscalationRequests] = useState<ApprovalRequest[]>([]);
-  const [history, setHistory]       = useState<ApprovalRequest[]>([]);
-  const [pendingBills, setPendingBills] = useState<PendingBill[]>([]);
-  const [selectedBillIds, setSelectedBillIds] = useState<Set<string>>(new Set());
-  const [bulkApproving, setBulkApproving] = useState(false);
-  const [bulkBatchType, setBulkBatchType] = useState<PaymentBatchType | "">("");
-  const [loading, setLoading]       = useState(true);
+  const [requests, setRequests] = useState<ApprovalRequest[]>([]);
+  const [history, setHistory] = useState<ApprovalRequest[]>([]);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const { reload } = useWaitingForMe(false);
 
   const isApprover = userRole === "admin" || userRole === "manager";
-  const canActOnBills = userRole === "admin";
+  // A sales rep keeps the requester view below and gets a Waiting for me tab for the VO addenda they may approve.
+  const isSalesRep = userRole === "sales_rep";
+  const [tab, setTab] = useState<string | null>(null);
+  const activeTab = tab ?? (isApprover || isSalesRep ? "waiting" : "pending");
 
   const fetchData = useCallback(async () => {
     try {
-      // Fetch pending
-      const pendingRes = await fetch("/api/approval-requests?status=pending&limit=50");
-      if (pendingRes.ok) {
-        const json = await pendingRes.json();
-        const all = (json.data || []) as ApprovalRequest[];
-        // Floor managers only see their own comp requests
-        setRequests(
-          isApprover
-            ? all.filter(r => r.approval_type === "comp_request")
-            : all.filter(r => r.approval_type === "comp_request" && r.requested_by === userId)
-        );
-        // Escalation reduction/waiver requests can only be acted on by
-        // admin/manager (see PATCH /api/approval-requests/[id]), so only
-        // approvers need to see them here.
-        setEscalationRequests(
-          isApprover ? all.filter(r => ESCALATION_APPROVAL_TYPES.includes(r.approval_type)) : []
-        );
-      }
-
-      // Fetch pending vendor bills (only admins/managers see them — admins can act)
-      if (isApprover) {
-        const billsRes = await fetch("/api/procurement/bills?approval_status=pending&limit=50");
-        if (billsRes.ok) {
-          const json = await billsRes.json();
-          setPendingBills((json.data || []) as PendingBill[]);
+      // People who can't approve track their own comp requests here.
+      if (!isApprover) {
+        const pendingRes = await fetch("/api/approval-requests?status=pending&limit=50");
+        if (pendingRes.ok) {
+          const json = await pendingRes.json();
+          const all = (json.data || []) as ApprovalRequest[];
+          setRequests(all.filter((r) => r.approval_type === "comp_request" && r.requested_by === userId));
         }
-      } else {
-        setPendingBills([]);
       }
 
-      // Fetch recent resolved (last 30 days)
+      // Recent resolved (last 30 days)
       const historyRes = await fetch("/api/approval-requests?limit=100");
       if (historyRes.ok) {
         const json = await historyRes.json();
         const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
         const resolved = ((json.data || []) as ApprovalRequest[]).filter(
-          r => (r.approval_type === "comp_request" || ESCALATION_APPROVAL_TYPES.includes(r.approval_type))
+          (r) => (r.approval_type === "comp_request" || r.approval_type === "voucher_replacement" || ESCALATION_APPROVAL_TYPES.includes(r.approval_type))
             && r.status !== "pending"
             && new Date(r.created_at) > cutoff
-            && (isApprover || r.requested_by === userId)
+            && (isApprover || r.requested_by === userId),
         );
         setHistory(resolved);
       }
@@ -682,65 +612,19 @@ export default function ApprovalsPage() {
     if (!userLoading && userRole !== null) fetchData();
   }, [userLoading, userRole, fetchData]);
 
-  // Listen for approval mutations from elsewhere in the app so this page
-  // stays in sync without the user clicking refresh.
+  // Stay in sync with approvals recorded anywhere else in the app.
   useEffect(() => {
     return onApprovalChanged(() => { fetchData(); });
   }, [fetchData]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await fetchData();
+    await Promise.all([fetchData(), isApprover || isSalesRep ? reload() : Promise.resolve()]);
     setRefreshing(false);
   };
 
-  const toggleBillSelected = (id: string, checked: boolean) => {
-    setSelectedBillIds(prev => {
-      const next = new Set(prev);
-      if (checked) next.add(id); else next.delete(id);
-      return next;
-    });
-  };
-
-  const toggleAllBills = (checked: boolean) => {
-    setSelectedBillIds(checked ? new Set(pendingBills.map(b => b.id)) : new Set());
-  };
-
-  const handleBulkApprove = async () => {
-    if (selectedBillIds.size === 0) return;
-    if (!bulkBatchType) {
-      toast.error("Select a payment batch schedule for the selected bills");
-      return;
-    }
-    setBulkApproving(true);
-    const ids = Array.from(selectedBillIds);
-    const results = await Promise.allSettled(
-      ids.map(id =>
-        fetch(`/api/procurement/bills/${id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "approve", batch_type: bulkBatchType }),
-        }).then(async r => {
-          if (!r.ok) {
-            const json = await r.json().catch(() => null);
-            throw new Error(apiErrorMessage(json?.error, "Failed"));
-          }
-        })
-      )
-    );
-    const ok = results.filter(r => r.status === "fulfilled").length;
-    const failed = results.length - ok;
-    if (ok > 0) toast.success(`${ok} bill${ok === 1 ? "" : "s"} approved`);
-    if (failed > 0) toast.error(`${failed} failed — open them individually to see why`);
-    setSelectedBillIds(new Set());
-    emitApprovalChanged();
-    await fetchData();
-    setBulkApproving(false);
-  };
-
   return (
-    <div className="container max-w-3xl py-6 space-y-6">
-      {/* Page header */}
+    <div className={`container py-6 space-y-5 ${isApprover ? "max-w-6xl" : "max-w-3xl"}`}>
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2">
@@ -749,196 +633,83 @@ export default function ApprovalsPage() {
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
             {isApprover
-              ? "Review and act on pending approval requests."
+              ? "What each request is for, who asked and when, sorted by priority."
               : "Track the status of your approval requests."}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
+        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing} aria-label="Refresh">
           {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
         </Button>
       </div>
 
-      {loading ? (
+      {loading && !isApprover ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" />
           <span className="text-sm">Loading…</span>
         </div>
       ) : (
-        <Tabs defaultValue="pending">
-          <TabsList className="w-full">
-            <TabsTrigger value="pending" className="flex-1">
-              Pending
-              {(requests.length + pendingBills.length + escalationRequests.length) > 0 && (
-                <Badge className="ml-2 text-[10px] bg-amber-100 text-amber-700 hover:bg-amber-100 border border-amber-200">
-                  {requests.length + pendingBills.length + escalationRequests.length}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="history" className="flex-1">
-              History
-              {history.length > 0 && (
-                <Badge variant="secondary" className="ml-2 text-[10px]">{history.length}</Badge>
-              )}
+        <Tabs value={activeTab} onValueChange={setTab}>
+          <TabsList className={isApprover ? "" : "w-full"}>
+            {isApprover || isSalesRep ? <TabsTrigger value="waiting" className={isSalesRep ? "flex-1" : ""}>Waiting for me</TabsTrigger> : null}
+            {isApprover ? null : (
+              <TabsTrigger value="pending" className="flex-1">
+                Pending
+                {requests.length > 0 && (
+                  <Badge className="ml-2 text-[10px] bg-amber-100 text-amber-700 hover:bg-amber-100 border border-amber-200">{requests.length}</Badge>
+                )}
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="mine" className={isApprover ? "" : "flex-1"}>My requests</TabsTrigger>
+            <TabsTrigger value="history" className={isApprover ? "" : "flex-1"}>
+              Decided
+              {history.length > 0 && <Badge variant="secondary" className="ml-2 text-[10px]">{history.length}</Badge>}
             </TabsTrigger>
           </TabsList>
 
-          {/* Pending tab */}
-          <TabsContent value="pending" className="mt-4 space-y-6">
-            {requests.length === 0 && pendingBills.length === 0 && escalationRequests.length === 0 ? (
-              <Card>
-                <CardContent className="py-12 text-center">
-                  <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
-                  <p className="text-sm font-medium">All clear</p>
-                  <p className="text-xs text-muted-foreground mt-1">No pending approval requests.</p>
-                </CardContent>
-              </Card>
-            ) : (
-              <>
-                {/* Vendor Bills section */}
-                {pendingBills.length > 0 && (
-                  <section className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Receipt className="h-4 w-4 text-purple-600" />
-                        <h2 className="text-sm font-semibold">
-                          Vendor Bills <span className="text-muted-foreground font-normal">({pendingBills.length})</span>
-                        </h2>
-                      </div>
-                      {canActOnBills && (
-                        <div className="flex items-center gap-2">
-                          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-                            <Checkbox
-                              checked={pendingBills.length > 0 && selectedBillIds.size === pendingBills.length}
-                              onCheckedChange={(c) => toggleAllBills(!!c)}
-                            />
-                            Select all
-                          </label>
-                          <Button
-                            size="sm"
-                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
-                            disabled={selectedBillIds.size === 0 || !bulkBatchType || bulkApproving}
-                            onClick={handleBulkApprove}
-                          >
-                            {bulkApproving ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <><CheckCircle2 className="h-3 w-3 mr-1" />Approve {selectedBillIds.size > 0 ? `${selectedBillIds.size} selected` : "Selected"}</>
-                            )}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                    {canActOnBills && selectedBillIds.size > 0 && (
-                      <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2">
-                        <span className="text-xs text-muted-foreground shrink-0">Payment batch:</span>
-                        <div className="flex gap-1.5">
-                          {PAYMENT_BATCH_TYPES.map((bt) => (
-                            <button
-                              key={bt}
-                              type="button"
-                              onClick={() => setBulkBatchType(bt)}
-                              className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                                bulkBatchType === bt
-                                  ? "border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold"
-                                  : "border-muted hover:bg-muted/50"
-                              }`}
-                            >
-                              {PAYMENT_BATCH_TYPE_LABELS[bt]}
-                              <span className="ml-1 text-[10px] text-muted-foreground">
-                                {formatBatchDate(computeBatchDate(bt))}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {pendingBills.map(bill => (
-                      <VendorBillRow
-                        key={bill.id}
-                        bill={bill}
-                        canAct={canActOnBills}
-                        selected={selectedBillIds.has(bill.id)}
-                        onToggleSelect={toggleBillSelected}
-                        onActed={fetchData}
-                      />
-                    ))}
-                  </section>
-                )}
+          {isApprover || isSalesRep ? (
+            <TabsContent value="waiting" className="mt-4">
+              <WaitingForMe />
+            </TabsContent>
+          ) : null}
+          {isApprover ? null : (
+            <TabsContent value="pending" className="mt-4 space-y-3">
+              {requests.length === 0 ? (
+                <Card>
+                  <CardContent className="py-12 text-center">
+                    <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
+                    <p className="text-sm font-medium">All clear</p>
+                    <p className="text-xs text-muted-foreground mt-1">You have no requests waiting.</p>
+                  </CardContent>
+                </Card>
+              ) : (
+                requests.map((req) => <CompRequestRow key={req.id} req={req} canAct={false} onActed={fetchData} />)
+              )}
+            </TabsContent>
+          )}
 
-                {/* Escalation Approvals section — blocks contract activation until acted on */}
-                {escalationRequests.length > 0 && (
-                  <section className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <Percent className="h-4 w-4 text-purple-600" />
-                      <h2 className="text-sm font-semibold">
-                        Escalation Approvals <span className="text-muted-foreground font-normal">({escalationRequests.length})</span>
-                      </h2>
-                    </div>
-                    {escalationRequests.map(req => (
-                      <EscalationApprovalRow
-                        key={req.id}
-                        req={req}
-                        canAct={isApprover}
-                        onActed={fetchData}
-                      />
-                    ))}
-                  </section>
-                )}
-
-                {/* Comp Requests section */}
-                {requests.length > 0 && (
-                  <section className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <Gift className="h-4 w-4 text-emerald-600" />
-                      <h2 className="text-sm font-semibold">
-                        Comp Requests <span className="text-muted-foreground font-normal">({requests.length})</span>
-                      </h2>
-                    </div>
-                    {requests.map(req => (
-                      <CompRequestRow
-                        key={req.id}
-                        req={req}
-                        canAct={isApprover}
-                        onActed={fetchData}
-                      />
-                    ))}
-                  </section>
-                )}
-              </>
-            )}
+          <TabsContent value="mine" className="mt-4">
+            <MyRequests />
           </TabsContent>
 
-          {/* History tab */}
           <TabsContent value="history" className="mt-4 space-y-3">
             {history.length === 0 ? (
               <Card>
                 <CardContent className="py-12 text-center">
-                  <p className="text-sm text-muted-foreground">No resolved requests in the last 30 days.</p>
+                  <p className="text-sm text-muted-foreground">Nothing decided in the last 30 days.</p>
                 </CardContent>
               </Card>
             ) : (
-              history.map(req => (
+              history.map((req) =>
                 ESCALATION_APPROVAL_TYPES.includes(req.approval_type) ? (
-                  <EscalationApprovalRow
-                    key={req.id}
-                    req={req}
-                    canAct={false}
-                    onActed={fetchData}
-                  />
+                  <EscalationApprovalRow key={req.id} req={req} canAct={false} onActed={fetchData} />
                 ) : (
-                  <CompRequestRow
-                    key={req.id}
-                    req={req}
-                    canAct={false}
-                    onActed={fetchData}
-                  />
-                )
-              ))
+                  <CompRequestRow key={req.id} req={req} canAct={false} onActed={fetchData} />
+                ),
+              )
             )}
-
             {history.length > 0 && (
               <p className="text-xs text-center text-muted-foreground py-2">
-                Showing resolved requests from the last 30 days.
+                Comp, escalation and voucher requests decided in the last 30 days.
               </p>
             )}
           </TabsContent>

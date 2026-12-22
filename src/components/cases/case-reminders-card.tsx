@@ -1,5 +1,6 @@
 "use client";
 
+import { caseBillingOf } from "@/lib/case-billing";
 /**
  * The Renewal tab's two controls that depend on how a case is billed:
  *
@@ -27,6 +28,8 @@ interface CaseInfo {
   end_date: string | null;
   renewal_notices_enabled: boolean | null;
   aggregator_id: string | null;
+  billing_profile_id?: string | null;
+  payment_timing?: string | null;
   aggregator?: { billing_method?: string | null } | null;
 }
 
@@ -74,7 +77,7 @@ export function CaseRemindersCard({
   }
   if (!info || !info.end_date || !LIVE.includes(info.status)) return null;
 
-  const postpaid = !!info.aggregator_id && info.aggregator?.billing_method === "postpaid";
+  const postpaid = caseBillingOf(info).postpaid;
   const canToggle = role === "admin" || role === "manager";
   const canRenewPartner = role === "admin" || role === "manager" || role === "sales_rep";
   const enabled = !!info.renewal_notices_enabled;

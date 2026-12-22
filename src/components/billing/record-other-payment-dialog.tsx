@@ -37,6 +37,8 @@ export interface OtherReceivableRow {
   reminder_count: number;
   href: string | null;
   parent_id?: string | null;
+  part_id?: string | null;
+  part_label?: string | null;
 }
 
 export const OTHER_KIND_STYLE: Record<OtherReceivableRow["kind"], { label: string; cls: string }> = {
@@ -46,6 +48,8 @@ export const OTHER_KIND_STYLE: Record<OtherReceivableRow["kind"], { label: strin
 };
 
 const PAYMENT_MODES = ["bank_transfer", "upi", "cheque", "cash", "card", "other"];
+
+const todayIst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 
 export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
   row: OtherReceivableRow;
@@ -57,14 +61,13 @@ export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [proof, setProof] = useState<File | null>(null);
-  const [shortfallApproved, setShortfallApproved] = useState(false);
+  const [receivedOn, setReceivedOn] = useState(todayIst);
   const [submitting, setSubmitting] = useState(false);
 
   const kindLabel = OTHER_KIND_STYLE[row.kind].label;
-  // A deposit recorded below the required amount needs explicit sign-off
-  // (and the server rejects anything more than 10% short outright).
-  const shortfall = row.balance_due - (parseFloat(amount) || 0);
-  const needsShortfallApproval = row.kind === "deposit" && shortfall > 0;
+  const isPart = row.kind === "deposit" && !!row.part_id;
+  // A receipt is whatever arrived; anything short of the balance stays due.
+  const remaining = row.balance_due - (parseFloat(amount) || 0);
   // The top-up settle endpoint closes out a fixed pending amount, so the
   // figure isn't the operator's to change there.
   const amountEditable = row.kind !== "topup";
@@ -75,18 +78,27 @@ export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
       toast.error("Enter a valid amount");
       return;
     }
+    if (row.kind === "deposit" && notes.trim().length < 10) {
+      toast.error("Add a note for accounts (at least 10 characters)");
+      return;
+    }
     setSubmitting(true);
     try {
       let res: Response;
       if (row.kind === "deposit") {
         const fd = new FormData();
         fd.append("amount", String(amt));
+        fd.append("payment_date", receivedOn);
         fd.append("payment_medium", mode);
         if (reference) fd.append("reference", reference);
-        if (notes) fd.append("notes", notes);
+        fd.append("notes", notes.trim());
         if (proof) fd.append("payment_proof", proof);
-        if (shortfallApproved) fd.append("shortfall_approved", "true");
-        res = await fetch(`/api/proposals/${row.id}/deposit-payment`, { method: "POST", body: fd });
+        res = await fetch(
+          isPart
+            ? `/api/proposals/${row.id}/deposit-instalments/${row.part_id}/payment`
+            : `/api/proposals/${row.id}/deposit-payment`,
+          { method: "POST", body: fd },
+        );
       } else if (row.kind === "topup") {
         if (!row.parent_id) throw new Error("Top-up is missing its contract reference");
         const fd = new FormData();
@@ -126,6 +138,7 @@ export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
           <p className="text-sm text-muted-foreground">
             {kindLabel} · {row.party_name} · outstanding {formatCurrency(row.balance_due)}
           </p>
+          {row.part_label && <p className="text-xs text-muted-foreground">{row.part_label}</p>}
 
           <div>
             <Label>Amount received</Label>
@@ -136,11 +149,19 @@ export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
               onChange={(e) => setAmount(e.target.value)}
             />
             {!amountEditable && (
-              <p className="text-xs text-muted-foreground mt-1">
-                A top-up settles for its full pending amount.
-              </p>
+              <p className="text-xs text-muted-foreground mt-1">A top-up settles for its full pending amount.</p>
+            )}
+            {row.kind === "deposit" && remaining > 0 && (parseFloat(amount) || 0) > 0 && (
+              <p className="text-xs text-amber-800 mt-1">{formatCurrency(remaining)} will stay due after this receipt.</p>
             )}
           </div>
+
+          {row.kind === "deposit" && (
+            <div>
+              <Label>Date received in bank</Label>
+              <Input type="date" max={todayIst()} value={receivedOn} onChange={(e) => setReceivedOn(e.target.value)} />
+            </div>
+          )}
 
           <div>
             <Label>Payment mode</Label>
@@ -163,24 +184,10 @@ export function RecordOtherPaymentDialog({ row, onClose, onDone }: {
           {row.kind !== "topup" && (
             <div>
               <Label>Notes</Label>
-              <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="optional" />
+              <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={row.kind === "deposit" ? "required, at least 10 characters" : "optional"} />
             </div>
           )}
 
-          {needsShortfallApproval && (
-            <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
-              <input
-                type="checkbox"
-                checked={shortfallApproved}
-                onChange={(e) => setShortfallApproved(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                Approve a shortfall of {formatCurrency(shortfall)} against the required deposit.
-                Admin or manager only; anything more than 10% short is rejected.
-              </span>
-            </label>
-          )}
 
           {row.kind !== "adhoc_invoice" && (
             <div>

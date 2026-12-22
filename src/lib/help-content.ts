@@ -28,6 +28,7 @@ import {
   Handshake,
   Wallet,
   Bell,
+  LogOut,
   type LucideIcon,
 } from "lucide-react";
 
@@ -161,6 +162,39 @@ export const HELP_CONTENT: HelpContentData = {
         "This section highlights the latest features and improvements added to The WorkVilla CRM. Check here when you hear about a new feature — each update is explained in plain language with simple steps to get started.",
       workflows: [
         {
+          title: "🛠️ AMC: change the payment cycle of a running contract (December 2026)",
+          steps: [
+            { step: 1, title: "What changed", description: "An AMC that already has reports or invoices can now change its payment cycle part-way, for example from quarterly to half-yearly. Cycles that already have a report, a visit report, an invoice or an opening entry stay exactly as they are. The rest of the contract is split again from a start point you choose, and the contract total never changes." },
+            { step: 2, title: "How to use it", description: "Open the AMC's purchase order and click 'Correct payment cycle and visits' on the Service Contract card. Pick the new payment cycle, check the start point and the preview table, give a reason and apply. Admin, manager and office admin can do this." },
+            { step: 3, title: "Limits", description: "Only whole cycles are offered, so a cycle that does not divide the remaining months is greyed out. A contract can be changed once; if the new cycles already have a report it cannot be changed again. Invoices for the cycles that stay keep their old amount." },
+          ],
+        },
+        {
+          title: "🛠️ AMC: correct the payment cycle and visits (December 2026)",
+          steps: [
+            { step: 1, title: "What it is", description: "If an AMC was set up with the wrong payment cycle (for example yearly instead of half-yearly) or the wrong number of visits, an admin, manager or office admin can now correct it." },
+            { step: 2, title: "How to use it", description: "Open the AMC's purchase order and click 'Correct payment cycle and visits' on the Service Contract card. Pick the new payment cycle, check the preview of the new cycles, give a reason and click Apply correction.", hint: "The contract total stays the same. The cost per cycle is recalculated." },
+            { step: 3, title: "When you can't", description: "Only a contract with no service report, visit report or invoice yet can be corrected this way. The button explains what is in the way. Running contracts will follow." },
+          ],
+        },
+        {
+          title: "🛠️ AMC: payment cycle and service visits are separate (December 2026)",
+          steps: [
+            { step: 1, title: "What changed", description: "An AMC can be paid half-yearly and still have 4 visits a year. The invoice for a payment cycle opens after any ONE visit report in that cycle. You no longer wait for every visit before uploading the invoice." },
+            { step: 2, title: "What you do", description: "Upload each visit's report from AMC Contracts as before. The first report in a payment cycle opens that cycle's invoice, and the invoice can be uploaded straight away. Reports for the other visits can follow; they are listed under 'Visit reports to add' and never hold up payment.", hint: "A payment cycle with no visit in it (for example 4 visits a year paid monthly) still needs one report, as before." },
+            { step: 3, title: "Setting it up", description: "When you create an AMC, 'Payment Frequency' is how often the vendor invoices and 'Service visits covered' is how often the vendor comes. A line under them shows how the visits fall across the payments." },
+          ],
+        },
+        {
+          title: "🚪 Exits & Deposit Refunds (December 2026)",
+          steps: [
+            { step: 1, title: "What it is", description: "Every customer exit now runs through the same six steps, ending in the deposit refund: 1 Complete the exit, 2 Sales clearance, 3 Floor inspection & claims, 4 Manager verifies claims, 5 Accounts invoices the claims and settles dues, 6 Refund. Steps 2 and 3 run at the same time." },
+            { step: 2, title: "Where to find it", description: "Open 'Exits & refunds' in the sidebar. It lists every open exit with the step it's on and who it's waiting on. The number on it counts the exits waiting on you. Click 'Open exit' to see the steps and buttons.", hint: "Check it every day. A step left for 7 days turns red and goes to the managers in the daily digest." },
+            { step: 3, title: "What changed", description: "On the customer's Contracts tab, 'Terminate' is now 'Start exit…'. Terminating or letting a contract expire also opens an exit automatically, so no deposit is forgotten. Damage claims are now checked by a manager and invoiced with 18% GST before the refund goes out.", hint: "The customer is never contacted automatically. Accounts tells them the charges before raising the invoice." },
+            { step: 4, title: "Learn the steps", description: "See the 'Exits & Deposit Refunds' section of this Help page for each step, button by button, and answers for unusual cases." },
+          ],
+        },
+        {
           title: "✨ WhatsApp Document Delivery (April 2025)",
           steps: [
             { step: 1, title: "What it is", description: "You can now send Proposals, Proforma Invoices, and GST Invoices directly to a customer's WhatsApp as a PDF — in addition to email." },
@@ -178,6 +212,7 @@ export const HELP_CONTENT: HelpContentData = {
         },
       ],
       tips: [
+        "Exits: open 'Exits & refunds' in the sidebar daily — the number shows exits waiting on you.",
         "The WhatsApp checkbox is off by default — you decide when to use it.",
         "Make sure leads have a phone number saved, otherwise the WhatsApp option won't appear.",
         "The notification bell works on all pages — you don't need to stay on the Dashboard.",
@@ -574,8 +609,8 @@ export const HELP_CONTENT: HelpContentData = {
         { question: "Why can't I activate a contract?", answer: "Contracts require a linked, completed proposal before activation. The proposal must have: (1) security deposit paid (if deposit months > 0), and (2) pro-rata / first invoice paid. If you see a 'Cannot activate' error, check the contract lifecycle timeline — it shows exactly which payments are still outstanding." },
         { question: "What is the 'Awaiting Activation' callout on the contract timeline?", answer: "This amber callout appears when both proposal payments are collected but the contract is still in draft or accepted status. It's a reminder that the customer has paid and is likely already in the space — the contract should be activated promptly so billing starts correctly." },
         { question: "Do renewals also require a proposal?", answer: "No. Renewal contracts carry the security deposit forward from the parent contract. The proposal gate is skipped automatically for renewals — you can activate a renewal contract directly once the addendum is signed." },
-        { question: "What happens when a contract ends?", answer: "When a contract reaches its end date, you can renew it using the Renew Contract button on the contract detail page. A renewal draft is created with escalated rates and carries over KYC and facilities. Alternatively, you can update the status to 'Completed' if the customer is not renewing." },
-        { question: "Can I cancel an active contract?", answer: "Yes. Change the contract status to 'Terminated'. A termination reason is required. Active WiFi vouchers are automatically revoked and IT is notified." },
+        { question: "What happens when a contract ends?", answer: "Before the end date you can renew it using the Renew Contract button on the contract detail page. A renewal draft is created with escalated rates and carries over KYC and facilities. If the customer is leaving, start an exit instead; see Exits & Deposit Refunds for the six steps that return the deposit." },
+        { question: "Can I cancel an active contract?", answer: "Start an exit from the contract ('Start exit') rather than terminating it. The exit removes door access and WiFi on the last day, releases the seats and leads to the deposit refund. Sales can only terminate a contract that already has an exit in notice; see Exits & Deposit Refunds." },
         { question: "How do I send the signed agreement to the client?", answer: "Use the 'Send to Client' action on the contract. The system will automatically generate the agreement PDF and email it directly to the client's registered email address." },
         { question: "Can I renew a contract before it ends?", answer: "Yes. Any active contract can be renewed at any time during its tenure. The renewal start date defaults to the day after the current contract ends, but you can adjust it." },
         { question: "What is the escalation percentage?", answer: "The escalation percentage is the annual rate increase applied when renewing. For example, 10% escalation on a ₹15,000/mo contract produces ₹16,500/mo (rounded to nearest ₹1). You can negotiate this up or down during renewal." },
@@ -583,6 +618,91 @@ export const HELP_CONTENT: HelpContentData = {
         { question: "What happens to the parent contract when I create a renewal?", answer: "The parent contract stays Active. It only transitions to 'Renewed' status when the renewal draft is activated. If the renewal draft is deleted, the parent remains unaffected." },
         { question: "Can I waive the escalation?", answer: "Yes, but only admins can do this. After creating the renewal draft, open it and use the 'Escalation Waiver' section in the sidebar to waive the increase. A reason must be provided." },
         { question: "What is the Contract History strip?", answer: "The blue strip at the top of a contract page shows the full chain of contracts for that customer — from the original agreement through all renewals. It helps you trace the customer's history, spot gaps, and compare rates over time." },
+      ],
+      roles: null,
+    },
+
+    /* ============================================================== */
+    /*  Exits & deposit refunds                                        */
+    /* ============================================================== */
+    {
+      id: "exits",
+      title: "Exits & Deposit Refunds",
+      icon: LogOut,
+      overview:
+        "When a customer leaves, every exit runs through the same six steps, whether it starts with a notice, a termination or a contract that expired: 1 Complete the exit, 2 Sales clearance, 3 Floor inspection & claims, 4 Manager verifies claims, 5 Accounts: invoice & adjust, 6 Refund. Steps 2 and 3 run at the same time. Each team does its own step, and the refund can only go out once all of them are done. Open 'Exits & refunds' in the sidebar every day: a number on it means an exit is waiting on you. The customer is never contacted automatically at any step.",
+      workflows: [
+        {
+          title: "Starting an Exit",
+          steps: [
+            { step: 1, title: "Customer gives notice", description: "Sales opens the contract and clicks 'Start exit', or uses 'Start exit…' on the lead's Contracts tab. Enter the date the notice came in, the last day and an internal reason, then click 'Start exit and notify team'.", hint: "Door access and seats stay on until the exit is completed on the last day." },
+            { step: 2, title: "Contract is terminated", description: "Nothing extra to do. Sales can only terminate a contract that already has an exit in notice; managers and admins can terminate any contract. Terminating completes the exit, or opens one if the customer still has deposit and no other live contract." },
+            { step: 3, title: "Contract expires", description: "Nothing to do. The daily expiry check completes the exit in notice, or opens one if the customer still has deposit and no other live contract. To open it sooner, click 'Release deposit' on the contract.", hint: "Every new exit sends the team a 'Deposit to return' notice." },
+          ],
+        },
+        {
+          title: "Step 1 · Complete the Exit (Sales, manager or admin)",
+          steps: [
+            { step: 1, title: "Wait for the last day", description: "The 'Complete exit' button opens on the last day. To finish earlier, click 'Edit notice' and move the last day forward first." },
+            { step: 2, title: "Click 'Complete exit'", description: "Door access and WiFi stop at once, IT is emailed, seats are released and the contract ends. The team gets an exit-completed notice and the floor inspection opens.", hint: "If the customer is taking a new contract with us, have it ready first: seats are released straight away." },
+          ],
+        },
+        {
+          title: "Step 2 · Sales Clearance (Sales)",
+          steps: [
+            { step: 1, title: "Confirm with the customer", description: "Make sure the customer knows the last day and how the exit and refund work, and that there's no renewal, move or downsizing on the table.", hint: "This step can be done during the notice period, alongside the floor inspection." },
+            { step: 2, title: "Tick both boxes and clear", description: "On the exit page, tick both boxes, add an internal note if useful, then click 'Give sales clearance'. Bank details are not asked for yet; they come at step 6." },
+          ],
+        },
+        {
+          title: "Step 3 · Floor Inspection & Claims (Floor Incharge)",
+          steps: [
+            { step: 1, title: "Walk the space", description: "This opens once the exit is completed and the space is empty." },
+            { step: 2, title: "Add each claim", description: "Click 'Add claim' and choose the type (Breakage, Painting, Carpet repair, Furniture repair, Missing item, Extra use or Other), describe what and where (e.g. 'Chair, 2 units') and enter the amount before GST.", hint: "GST at 18% is added later, on the invoice accounts raises." },
+            { step: 3, title: "Submit to the manager", description: "Click 'Submit claims to the manager'. If the space is fine, click 'No claims: space is fine' instead — step 4 is then skipped and accounts is told directly.", hint: "Submitted claims lock: nobody can add, edit or remove one unless the manager sends them back." },
+          ],
+        },
+        {
+          title: "Step 4 · Manager Verifies Claims (Manager, not whoever listed them)",
+          steps: [
+            { step: 1, title: "Check each claim", description: "Compare each claim and amount with the photos or the space. You can lower an amount, with a reason. Amounts can only go down, never up." },
+            { step: 2, title: "Approve or send back", description: "Click 'Approve ₹… of claims' to pass them to accounts. If something is wrong or missing, click 'Send back to Floor Incharge' and say what to change.", hint: "You can't approve claims you listed or changed yourself — another manager or an admin must." },
+          ],
+        },
+        {
+          title: "Step 5 · Accounts: Invoice & Adjust (Accounts)",
+          steps: [
+            { step: 1, title: "Tell the customer the charges", description: "Call or email the customer with the approved claims plus GST. Then record the date, how you told them (e.g. 'Email with photos') and their reply if any, and click 'Record'." },
+            { step: 2, title: "Raise the GST invoice", description: "Click 'Raise GST invoice for ₹…'. It is raised at 18% GST and shows as unpaid on the exit page.", hint: "This button stays disabled until you record that the customer was told." },
+            { step: 3, title: "Settle what's unpaid", description: "For the damage invoice and any other unpaid invoice, click 'Record payment' if the customer paid, or 'Use deposit' to take it from the deposit. Any usage not yet invoiced must be raised in Billing, under Unbilled.", hint: "Using the deposit needs a second person's approval. With no claims and nothing unpaid, step 5 is already done." },
+          ],
+        },
+        {
+          title: "Step 6 · Refund (Sales sends, another admin approves, accounts pays)",
+          steps: [
+            { step: 1, title: "Sales decides where the deposit goes", description: "Check the releasable deposit (what's left after charges). It can be split between: Refund to the customer (enter account name, account number and IFSC), Move to another customer (who already has a contract, with a reason and the customer's letter if you have it), and Kept for this customer (for a customer with another contract)." },
+            { step: 2, title: "Send for approval", description: "Click 'Send for approval'. Everything locks once sent. No money moves until an admin approves." },
+            { step: 3, title: "Admin approves", description: "An admin opens it from Waiting for me (or Finance → Acc Payables) and clicks 'Approve', or 'Return for changes' with a note.", hint: "The admin who sent a refund can't approve it — another admin must." },
+            { step: 4, title: "Accounts pays", description: "Accounts transfers the money, then clicks 'Record payment' with the bank UTR, the date and the account it was paid from. The exit is then finished.", hint: "For deposit moved to another customer, click 'Apply pooled deposit' on that customer's new contract." },
+          ],
+        },
+      ],
+      tips: [
+        "Open 'Exits & refunds' in the sidebar daily. The badge counts exits waiting on you; 'Step now' and 'Waiting on' show what each one needs.",
+        "A step waiting 7 days turns red and goes to the managers in the daily digest.",
+        "The exit page always shows the current step, who it's waiting on and exactly what is still blocking the refund.",
+        "Two-person rules: the person who listed or changed claims can't approve them, the admin who sent a refund can't approve it, and using the deposit against an invoice needs a second person.",
+        "The customer is never contacted automatically. Every message to the customer is sent by a person.",
+      ],
+      faqs: [
+        { question: "The customer changed their mind. How do I stop the exit?", answer: "Before the exit is completed, click 'Cancel exit' and give a reason. The contract keeps its status and any claims stay in the record." },
+        { question: "The customer's last day changed.", answer: "Click 'Edit notice' on the exit page and change the last day. The change is recorded." },
+        { question: "The refund is ₹0. Do I still need to send it?", answer: "Yes. The deposit went on dues, or is held for the customer's other contracts. Sales still sends it for approval: that is what closes the exit." },
+        { question: "What if the charges are more than the deposit?", answer: "The refund card shows what the customer still owes after the deposit. Accounts raises an invoice for it and marks it raised." },
+        { question: "The admin returned the refund. What now?", answer: "Sales changes what the admin asked for on the exit page and sends it again." },
+        { question: "The deposit should go to a sister company.", answer: "Use 'Move to another customer' at step 6. The receiving customer must already have a contract. Once approved, click 'Apply pooled deposit' on that contract." },
+        { question: "Why can't I approve the claims?", answer: "You listed or changed them. Another manager or an admin has to approve them, so every amount charged gets a second check." },
+        { question: "Why is 'Send for approval' disabled?", answer: "Steps 1 to 5 aren't all done. The refund card lists exactly what is still blocking it, such as sales clearance, the inspection, the damage invoice or an unpaid invoice." },
       ],
       roles: null,
     },

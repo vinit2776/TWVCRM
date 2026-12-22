@@ -2,18 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, setCardNumber, employeeCosecId, generatePin } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { provisionFlags } from "@/lib/device-capabilities";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
 const schema = z.object({
   employee_id: z.string().uuid(),
+  // Enrollment is per location. Defaults to the employee's own location.
+  location_id: z.string().uuid().optional(),
 });
 
 /**
  * POST /api/cosec/provision-employee-all-locations
  *
- * Provisions an employee on every enabled entry_point COSEC device across
- * all locations. Idempotent — skips devices where the employee is already
+ * Provisions an employee on every enabled entry_point COSEC device at ONE
+ * location (the given one, else the employee's own), a main unit and its child
+ * units. Never spreads to other locations; other sites are enrolled from their
+ * own door pages. Idempotent — skips devices where the employee is already
  * enrolled. Also sets the NFC card on all devices if the employee already
  * has a card assigned.
  *
@@ -33,7 +38,7 @@ export async function POST(request: NextRequest) {
   // Load employee
   const { data: emp, error: empErr } = await admin
     .from("employees")
-    .select("id, full_name, cosec_ref_id, nfc_card_number, is_active")
+    .select("id, full_name, cosec_ref_id, nfc_card_number, is_active, location_id")
     .eq("id", employee_id)
     .single();
 
@@ -41,15 +46,22 @@ export async function POST(request: NextRequest) {
   if (!emp.is_active) return NextResponse.json({ error: "Employee is inactive" }, { status: 400 });
   if (!emp.cosec_ref_id) return NextResponse.json({ error: "Employee has no cosec_ref_id assigned" }, { status: 400 });
 
-  // Load all enabled entry_point devices
+  const locationId = parsed.data.location_id ?? (emp.location_id as string | null);
+  if (!locationId) {
+    return NextResponse.json({ error: "This person has no location. Enroll them from the page of the door they use." }, { status: 400 });
+  }
+
+  // Enabled entry_point devices at that location only
   const { data: devices, error: devErr } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, label, location_id, location:locations(name)")
+    // "*": supports_card / supports_pin may not exist until their migration is applied.
+    .select("*, location:locations(name)")
     .eq("is_enabled", true)
-    .eq("device_category", "entry_point");
+    .eq("device_category", "entry_point")
+    .eq("location_id", locationId);
 
   if (devErr || !devices || devices.length === 0) {
-    return NextResponse.json({ error: "No enabled entry_point devices found" }, { status: 404 });
+    return NextResponse.json({ error: "No enabled entry-point doors at that location" }, { status: 404 });
   }
 
   // Load existing enrollments for this employee to skip already-provisioned devices
@@ -91,7 +103,9 @@ export async function POST(request: NextRequest) {
       continue;
     }
 
-    const pin = generatePin();
+    // No keypad, no PIN: a door with no display gets none generated, pushed or stored.
+    const flags = provisionFlags(dev);
+    const pin = flags.pin ? generatePin() : null;
 
     try {
       await provisionUser(device, {
@@ -99,10 +113,10 @@ export async function POST(request: NextRequest) {
         cosecRefId,
         name,
         userActive: true,
-        pin,
-        byPassFinger: true, // employees can use card or PIN without biometric requirement
+        pin: pin ?? undefined,
+        byPassFinger: flags.byPassFinger, // card or PIN can stand in until the fingerprint is enrolled; not on a fingerprint-only door
         card1: emp.nfc_card_number ?? undefined,
-        selfEnrollmentEnable: true,
+        selfEnrollmentEnable: flags.selfEnrollmentEnable,
       });
     } catch (err) {
       failed.push({

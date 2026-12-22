@@ -32,6 +32,10 @@ import { CommunicationSentDialog } from "@/components/communications/communicati
 import { RecentCommunicationsCard } from "@/components/communications/recent-communications-card";
 import type { CommunicationLogEntry } from "@/types";
 import { canRecordPayments } from "@/lib/constants";
+import { ActionFacts, ActionTip } from "@/components/click-confidence/action-tip";
+import { useActionCheck } from "@/components/click-confidence/action-check";
+import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
+import { BILLING_ACTIONS, canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
 import Link from "next/link";
 import { bookingChargeTotals, type BookingChargeView } from "@/lib/booking-usage-line";
 
@@ -222,6 +226,9 @@ export function ViewStatementDialog({
 
   // Void / Cancel-Tally state
   const [showVoidConfirm, setShowVoidConfirm] = useState(false);
+  // Check box before amber/red clicks, and the receipt after them.
+  const { confirm: confirmClick, dialog: clickCheckDialog } = useActionCheck();
+  const [receipt, setReceipt] = useState<{ title: string; detail?: string; next?: ReceiptNext } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidSubmitting, setVoidSubmitting] = useState(false);
 
@@ -349,6 +356,8 @@ export function ViewStatementDialog({
       .catch(() => setGstModeReady(true)); // fail open — don't block UI on settings error
   }, [open]);
 
+  useEffect(() => { setReceipt(null); }, [statementId, open]);
+
   const handleStatusTransition = async (newStatus: "finalized" | "exported") => {
     if (!statementId) return;
     setActioning(true);
@@ -360,6 +369,13 @@ export function ViewStatementDialog({
       });
       if (res.ok) {
         toast.success(newStatus === "finalized" ? "Statement finalized" : "Statement exported");
+        if (newStatus === "finalized") {
+          setReceipt({
+            title: `${statement?.statement_number ?? "Statement"} finalized.`,
+            detail: "If a mobile number is on file, the customer was sent a WhatsApp or SMS that it's ready. Nothing was emailed.",
+            next: { text: BILLING_ACTIONS.finalize.next },
+          });
+        }
         onStatusChange();
         // Refresh statement in dialog
         const refreshed = await fetch(`/api/billing-statements/${statementId}`);
@@ -395,6 +411,15 @@ export function ViewStatementDialog({
             ? "Handed to accounts — GST invoice will be issued from the Tally Inbox"
             : json.emailedTo ? `Proforma sent to ${json.emailedTo}` : "Proforma generated (no email on file)",
         );
+        if (!json.handedToAccounts && !json.commLogEntry) {
+          setReceipt({
+            title: json.emailedTo ? `Proforma sent to ${json.emailedTo}.` : "Proforma made, but no email is on file.",
+            detail: json.emailedTo
+              ? "Razorpay also sends the customer its own SMS and email with the payment link."
+              : "Nothing was emailed. Add an email on the lead, or share the payment link yourself.",
+            next: { text: BILLING_ACTIONS.sendProforma.next },
+          });
+        }
         onStatusChange();
         const refreshed = await fetch(`/api/billing-statements/${statementId}`);
         if (refreshed.ok) { const j = await refreshed.json(); setStatement(j.data || null); }
@@ -536,6 +561,11 @@ export function ViewStatementDialog({
       const json = await res.json();
       if (res.ok) {
         toast.success("Statement reverted to draft — edits are now open");
+        setReceipt({
+          title: `${statement?.statement_number ?? "Statement"} is a draft again.`,
+          detail: "Nobody was told. Anything already sent to the customer stays sent.",
+          next: { text: BILLING_ACTIONS.revertToDraft.next },
+        });
         onStatusChange();
         const refreshed = await fetch(`/api/billing-statements/${statementId}`);
         if (refreshed.ok) {
@@ -563,7 +593,9 @@ export function ViewStatementDialog({
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success(json.message || "Statement voided and replacement draft created");
+        toast.success(json.message || "Statement voided and replacement draft created", {
+          description: `Nobody was told; the old payment link no longer works. Next: ${BILLING_ACTIONS.voidReissue.next}`,
+        });
         setShowVoidConfirm(false);
         setVoidReason("");
         onStatusChange();
@@ -751,6 +783,13 @@ export function ViewStatementDialog({
         body: JSON.stringify({}),
       });
       const json = await res.json();
+      if (res.status === 409 && "voParty" in json) {
+        toast.error(json.error, {
+          duration: 10000,
+          action: { label: "Open reminders", onClick: () => { window.location.href = `/aggregators/reminders${json.voParty ? `?party=${encodeURIComponent(json.voParty)}` : ""}`; } },
+        });
+        return;
+      }
       if (!res.ok) throw new Error(json.error || "Failed");
       const channels = [json.emailSent && "email", json.whatsAppSent && "WhatsApp"].filter(Boolean).join(" + ");
       toast.success(`${json.toneLabel} sent via ${channels || "no channel"}`);
@@ -851,6 +890,9 @@ export function ViewStatementDialog({
           </div>
         ) : statement ? (
           <div className="space-y-5">
+            {receipt && (
+              <ActionReceipt title={receipt.title} detail={receipt.detail} next={receipt.next} onDismiss={() => setReceipt(null)} />
+            )}
             {/* Supplemental cross-reference — this statement tops up an
                 already-sent/paid original for the same contract+period. The
                 original itself is never reopened or edited; this banner is
@@ -864,7 +906,21 @@ export function ViewStatementDialog({
             {/* Universal handoff lifecycle (visible on every statement,
                 regardless of tally_handoff_v2 state — the panel reads from
                 /api/accounting/inbox?id=… and gracefully degrades). */}
-            <StatementLifecyclePanel statementId={statement.id} fallbackStatus={statement.status} />
+            <StatementLifecyclePanel
+              statementId={statement.id}
+              fallbackStatus={statement.status}
+              nextStepFacts={{
+                status: statement.status,
+                dueDate: statement.due_date ?? null,
+                proformaSentAt: statement.proforma_sent_at ?? null,
+                since: statement.proforma_sent_at ?? statement.finalized_at ?? null,
+                writtenOff: !!statement.written_off_at,
+                partyName: customerName || null,
+                billingMode: statement.contract?.billing_mode ?? null,
+                totalAmount: statement.total_amount,
+                paymentStatus: statement.payment_status ?? null,
+              }}
+            />
 
             {/* Collapsible chronological history — fetches timeline events
                 only when the user expands the disclosure. */}
@@ -916,7 +972,11 @@ export function ViewStatementDialog({
                   accounted={statement.accounted}
                   finalized_at={statement.finalized_at}
                   gst_invoice_number={statement.gst_invoice_number}
-                  variant="full"
+                  proforma_sent_at={statement.proforma_sent_at}
+                  pi_cancelled_at={statement.pi_cancelled_at}
+                  // The next-step bar above says what to do next; a second hint
+                  // here only repeats it, or contradicts it.
+                  hideNext
                 />
               </div>
               <div>
@@ -1577,56 +1637,78 @@ export function ViewStatementDialog({
           {(statement?.status === "finalized" || statement?.status === "exported") && statement?.payment_status !== "paid" && onRecordPayment && mayRecordPayment && (() => {
             const balanceDue = computeSettlement(statement.total_amount, statement.billing_payments).balanceDue;
             return (
-              <Button
-                variant="default"
-                className="bg-teal-700 hover:bg-teal-800"
-                onClick={() => onRecordPayment(statement.id, balanceDue)}
-              >
-                <IndianRupee className="mr-2 h-4 w-4" />
-                Record Payment{balanceDue > 0 ? ` — ${formatCurrency(balanceDue)} due` : ""}
-              </Button>
+              <ActionTip action={BILLING_ACTIONS.recordPayment}>
+                <Button
+                  variant="default"
+                  className="bg-teal-700 hover:bg-teal-800"
+                  onClick={() => onRecordPayment(statement.id, balanceDue)}
+                >
+                  <IndianRupee className="mr-2 h-4 w-4" />
+                  Record Payment{balanceDue > 0 ? ` — ${formatCurrency(balanceDue)} due` : ""}
+                </Button>
+              </ActionTip>
             );
           })()}
           {/* Revert to Draft — admin/manager only, finalized statements */}
           {canRevertToDraft && (
-            <Button
-              variant="outline"
-              className="border-amber-400 text-amber-700 hover:bg-amber-50"
-              onClick={handleRevertToDraft}
-              disabled={revertingToDraft}
-            >
-              {revertingToDraft ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <RotateCcw className="mr-2 h-4 w-4" />
-              )}
-              Revert to Draft
-            </Button>
+            <ActionTip action={BILLING_ACTIONS.revertToDraft}>
+              <Button
+                variant="outline"
+                className="border-amber-400 text-amber-700 hover:bg-amber-50"
+                onClick={handleRevertToDraft}
+                disabled={revertingToDraft}
+              >
+                {revertingToDraft ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <RotateCcw className="mr-2 h-4 w-4" />
+                )}
+                Revert to Draft
+              </Button>
+            </ActionTip>
           )}
-          {statement?.status === "draft" && (
-            <Button onClick={() => handleStatusTransition("finalized")} disabled={actioning}>
-              {actioning ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle className="mr-2 h-4 w-4" />}
-              Finalize
-            </Button>
+          {/* Finalize texts the customer, so it's limited to the roles that send bills (the server checks the same). */}
+          {statement?.status === "draft" && canFinalizeStatement(userRole) && (
+            <ActionTip action={BILLING_ACTIONS.finalize}>
+              <Button
+                onClick={() => confirmClick({
+                  action: BILLING_ACTIONS.finalize,
+                  confirmLabel: `Finalize ${statement.statement_number}`,
+                  subject: `${statement.statement_number} · ${formatCurrency(statement.total_amount)}`,
+                  run: () => handleStatusTransition("finalized"),
+                })}
+                disabled={actioning}
+              >
+                {actioning ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle className="mr-2 h-4 w-4" />}
+                Finalize
+              </Button>
+            </ActionTip>
           )}
           {/* Finalized: Send / Resend proforma — only when PI not yet cancelled */}
           {(statement?.status === "finalized" || statement?.status === "exported") && !statement?.gst_invoice_number && !statement?.pi_cancelled_at && statement?.contract?.billing_mode !== "gst_direct" && userRole && ["admin", "manager", "accounts", "sales_rep"].includes(userRole) && !showResendChoice && (
-            <Button
-              onClick={() => {
-                // First send: go directly. Resend: offer link-renewal choice.
-                if (statement?.proforma_sent_at && statement?.razorpay_payment_link_url && statement?.payment_status !== "paid") {
-                  setShowResendChoice(true);
-                } else {
-                  handleSendProforma();
-                }
-              }}
-              disabled={sendingProforma || reissuingLink || !!statement?.held_at}
-              title={statement?.held_at ? `On hold: ${statement.hold_reason}` : undefined}
-              variant={statement?.proforma_sent_at ? "outline" : "default"}
-            >
-              {(sendingProforma || reissuingLink) ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
-              {statement?.proforma_sent_at ? "Resend Proforma" : "Send Proforma + Payment Link"}
-            </Button>
+            <ActionTip action={statement?.proforma_sent_at ? BILLING_ACTIONS.resendProforma : BILLING_ACTIONS.sendProforma}>
+              <Button
+                onClick={() => {
+                  // First send: check first, then send. Resend: offer link-renewal choice.
+                  if (statement?.proforma_sent_at && statement?.razorpay_payment_link_url && statement?.payment_status !== "paid") {
+                    setShowResendChoice(true);
+                  } else {
+                    confirmClick({
+                      action: statement?.proforma_sent_at ? BILLING_ACTIONS.resendProforma : BILLING_ACTIONS.sendProforma,
+                      confirmLabel: `Send to ${statement?.lead?.company || [statement?.lead?.first_name, statement?.lead?.last_name].filter(Boolean).join(" ") || "the customer"}`,
+                      subject: `${statement?.statement_number ?? ""} · ${formatCurrency(statement?.total_amount ?? 0)}`,
+                      run: handleSendProforma,
+                    });
+                  }
+                }}
+                disabled={sendingProforma || reissuingLink || !!statement?.held_at}
+                title={statement?.held_at ? `On hold: ${statement.hold_reason}` : undefined}
+                variant={statement?.proforma_sent_at ? "outline" : "default"}
+              >
+                {(sendingProforma || reissuingLink) ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
+                {statement?.proforma_sent_at ? "Resend Proforma" : "Send Proforma + Payment Link"}
+              </Button>
+            </ActionTip>
           )}
           {/* Inline resend-choice panel — appears when Resend Proforma is clicked and a link already exists */}
           {(statement?.status === "finalized" || statement?.status === "exported") && !statement?.gst_invoice_number && !statement?.pi_cancelled_at && statement?.contract?.billing_mode !== "gst_direct" && showResendChoice && userRole && ["admin", "manager", "accounts", "sales_rep"].includes(userRole) && (
@@ -1635,7 +1717,7 @@ export function ViewStatementDialog({
                 A payment link was previously sent. How would you like to resend?
               </p>
               <p className="text-xs text-blue-600">
-                If the customer&apos;s link has expired, generate a fresh one — it cancels the old link and emails a new invoice with a new 15-day payment link.
+                If the customer&apos;s link has expired, generate a fresh one — it cancels the old link and emails a new invoice with a new 180-day payment link.
               </p>
               <div className="flex gap-2 pt-1">
                 <Button
@@ -1918,16 +2000,19 @@ export function ViewStatementDialog({
             </div>
           )}
           {/* Void / Cancel — admin only, finalized or exported statements */}
-          {canVoid && !showVoidConfirm && (
-            <Button
-              variant="outline"
-              className="border-red-300 text-red-600 hover:bg-red-50"
-              onClick={() => setShowVoidConfirm(true)}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              {statement?.issuance_channel === "tally" ? "Cancel Invoice" : "Void & Re-issue"}
-            </Button>
-          )}
+          {canVoid && !showVoidConfirm && (() => {
+            const voidButton = (
+              <Button
+                variant="outline"
+                className="border-red-300 text-red-600 hover:bg-red-50"
+                onClick={() => setShowVoidConfirm(true)}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                {statement?.issuance_channel === "tally" ? "Cancel Invoice" : "Void & Re-issue"}
+              </Button>
+            );
+            return statement?.issuance_channel === "tally" ? voidButton : <ActionTip action={BILLING_ACTIONS.voidReissue}>{voidButton}</ActionTip>;
+          })()}
           {canVoid && showVoidConfirm && (
             <div className="flex w-full flex-col gap-2 rounded-md border border-red-200 bg-red-50 p-3">
               <p className="text-sm font-medium text-red-700">
@@ -1935,6 +2020,11 @@ export function ViewStatementDialog({
                   ? "This will queue a Credit Note in Tally. The invoice voids once Tally confirms."
                   : "This will void the statement and create a fresh draft for correction."}
               </p>
+              {statement?.issuance_channel !== "tally" && (
+                <div className="rounded-md border border-red-200 bg-white p-2 text-xs">
+                  <ActionFacts action={BILLING_ACTIONS.voidReissue} />
+                </div>
+              )}
               <Textarea
                 placeholder="Reason for void / cancellation (required)"
                 value={voidReason}
@@ -2025,6 +2115,7 @@ export function ViewStatementDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {clickCheckDialog}
 
     {/* Early GST override confirmation dialog */}
     {statement && (

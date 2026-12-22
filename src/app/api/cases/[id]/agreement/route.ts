@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { caseClauseGateError } from "@/lib/special-clause/case-gate";
+import { LL_MARK_EXECUTED_REFUSAL } from "@/lib/agreement-signature-state";
+import { caseAgreementGateError } from "@/lib/agreement-gate";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { previousAgreementDocumentId } from "@/lib/agreement-reset";
 import {
   getTemplateKey,
   mergeVariables,
@@ -9,7 +11,6 @@ import {
 } from "@/lib/agreement-generator";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { dltSms } from "@/lib/whatsapp";
-import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
 import { applyDraftWatermark, isDraftAgreement } from "@/lib/draft-watermark";
 
 /**
@@ -181,7 +182,9 @@ export async function POST(
     );
   }
 
-  // Create document record for the PDF
+  // Create document record for the PDF. A regenerate supersedes the previous
+  // proposal's file, which stays reachable as the earlier version.
+  const supersededDocId = await previousAgreementDocumentId(supabase, caseId, "proposal");
   const { data: docRecord } = await supabase
     .from("documents")
     .insert({
@@ -192,6 +195,7 @@ export async function POST(
       size_bytes: pdfBuffer.length,
       category: "case_document",
       uploaded_by: dbUser?.id,
+      ...(supersededDocId ? { parent_document_id: supersededDocId } : {}),
     })
     .select("id")
     .single();
@@ -447,20 +451,12 @@ export async function PATCH(
     );
   }
 
-  // Prepaid aggregators and direct clients (no aggregator) both require a
-  // paid VO case invoice before the Leave & License Agreement can execute —
-  // see src/lib/case-invoicing.ts. This replaces the earlier manual
-  // "approved Payment Proof document" gate with the real, Tally-issued
-  // invoice's payment status.
   if (action === "mark_executed" && currentAgreement.type === "leave_license") {
-    const gateError = await checkVoExecutionPaymentGate(supabase, caseId);
-    if (gateError) {
-      return NextResponse.json({ error: gateError }, { status: 400 });
-    }
+    return NextResponse.json({ error: LL_MARK_EXECUTED_REFUSAL }, { status: 400 });
   }
 
   if (["send_to_client", "initiate_signing", "mark_executed"].includes(action)) {
-    const clauseBlock = await caseClauseGateError(supabase, caseId, agreementId);
+    const clauseBlock = await caseAgreementGateError(supabase, caseId, agreementId);
     if (clauseBlock) return NextResponse.json({ error: clauseBlock }, { status: 409 });
   }
 
@@ -500,6 +496,11 @@ export async function PATCH(
       );
   }
 
+  if (action === "send_to_client") {
+    const sent = await emailAgreementToClient(currentAgreement);
+    if (!sent.ok) return NextResponse.json({ error: sent.error }, { status: 502 });
+  }
+
   const { data, error } = await supabase
     .from("case_agreements")
     .update(updateData)
@@ -520,18 +521,62 @@ export async function PATCH(
       .eq("id", caseId);
   }
 
-  // Send email to client when agreement is sent to them
-  if (action === "send_to_client" && data) {
+
+  // DLT SMS: Contract Welcome when agreement is executed
+  if (action === "mark_executed" && data) {
     try {
+      const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
+      const clientPhone = String(vars.client_phone || "");
+      const clientName = String(vars.client_name || "Client");
+      const startDate = vars.start_date_formatted
+        ? String(vars.start_date_formatted)
+        : vars.start_date
+          ? new Date(String(vars.start_date)).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
+          : new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" });
+
+      if (clientPhone && body.send_sms !== false) {
+        dltSms.contractWelcome(clientPhone, clientName, startDate, caseId).catch(console.error);
+      }
+    } catch (smsErr) {
+      console.error("Failed to send contract welcome SMS:", smsErr);
+    }
+  }
+
+  // Audit
+  if (dbUser?.id && data) {
+    logAudit(supabase, {
+      entityType: "case_agreement",
+      entityId: agreementId,
+      action: "update",
+      performedBy: dbUser.id,
+      changes: { action: { old: null, new: action }, status: { old: null, new: data.status } },
+    });
+  }
+
+  return NextResponse.json({ data });
+}
+
+/**
+ * Emails the agreement to the client. Called BEFORE the status changes, so a
+ * send that fails (or can't happen, with no client email) leaves the agreement
+ * where it was and tells the user, instead of marking it "sent to client" while
+ * the client got nothing.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function emailAgreementToClient(currentAgreement: any): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
       const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
       const clientEmail = String(vars.client_email || "");
       const clientName = String(vars.client_name || "Client");
-      const agreementNumber = currentAgreement.agreement_number || data.agreement_number || "";
+      const agreementNumber = currentAgreement.agreement_number || "";
       const rateFormatted = String(vars.rate_formatted || vars.rate || "");
       const tenureMonths = String(vars.tenure_months || "");
       const startDateFormatted = String(vars.start_date_formatted || "");
 
-      if (clientEmail) {
+      if (!clientEmail) {
+        return { ok: false, error: "This agreement has no client email, so it can't be sent. Add the client's email to the agreement first." };
+      }
+      {
         const adminSupabase = await createAdminClient();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -564,7 +609,7 @@ export async function PATCH(
           }
         }
 
-        await resend.emails.send({
+        const sent = await resend.emails.send({
           from: EMAIL_FROM,
           replyTo: EMAIL_REPLY_TO,
           to: clientEmail,
@@ -600,43 +645,11 @@ export async function PATCH(
           `,
           attachments: pdfAttachment ? [pdfAttachment] : undefined,
         });
+        if (sent.error) return { ok: false, error: `The email to ${clientEmail} failed: ${sent.error.message}` };
+        return { ok: true };
       }
-    } catch (emailErr) {
-      // Log but don't fail the status update
-      console.error("Failed to send agreement email to client:", emailErr);
-    }
+  } catch (emailErr) {
+    console.error("Failed to send agreement email to client:", emailErr);
+    return { ok: false, error: "The agreement email could not be sent. Nothing was changed; try again." };
   }
-
-  // DLT SMS: Contract Welcome when agreement is executed
-  if (action === "mark_executed" && data) {
-    try {
-      const vars = (currentAgreement.variables || {}) as Record<string, unknown>;
-      const clientPhone = String(vars.client_phone || "");
-      const clientName = String(vars.client_name || "Client");
-      const startDate = vars.start_date_formatted
-        ? String(vars.start_date_formatted)
-        : vars.start_date
-          ? new Date(String(vars.start_date)).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
-          : new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" });
-
-      if (clientPhone && body.send_sms !== false) {
-        dltSms.contractWelcome(clientPhone, clientName, startDate, caseId).catch(console.error);
-      }
-    } catch (smsErr) {
-      console.error("Failed to send contract welcome SMS:", smsErr);
-    }
-  }
-
-  // Audit
-  if (dbUser?.id && data) {
-    logAudit(supabase, {
-      entityType: "case_agreement",
-      entityId: agreementId,
-      action: "update",
-      performedBy: dbUser.id,
-      changes: { action: { old: null, new: action }, status: { old: null, new: data.status } },
-    });
-  }
-
-  return NextResponse.json({ data });
 }

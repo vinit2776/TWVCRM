@@ -18,10 +18,13 @@
  */
 
 import { useState, useEffect, useMemo, useCallback, Fragment } from "react";
+import { DepositRequestHistory } from "@/components/proposals/deposit-request-history";
+import { RazorpayNote } from "@/components/click-confidence/razorpay-note";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { INVOICE_TYPE_COLORS, INVOICE_TYPE_LABELS, describeInvoiceType, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -73,7 +76,7 @@ interface Contract {
   id: string;
   contract_number: string;
   title?: string;
-  billing_mode?: "proforma_first" | "gst_direct" | null;
+  billing_mode?: InvoiceType | null;
   lead?: Lead;
 }
 
@@ -99,6 +102,7 @@ interface AggregatorRef {
   primary_email?: string | null;
   primary_phone?: string | null;
   gst_number?: string | null;
+  billing_mode?: InvoiceType | null;
 }
 
 interface CaseRef {
@@ -110,6 +114,8 @@ interface CaseRef {
   client_phone?: string | null;
   client_gst_number?: string | null;
   bill_to?: "aggregator" | "client" | null;
+  case_source?: "aggregator" | "direct" | null;
+  billing_mode?: InvoiceType | null;
   aggregator?: AggregatorRef | null;
 }
 
@@ -130,8 +136,36 @@ function leadFromCase(c: CaseRef): Lead {
   };
 }
 
+interface BookingRef {
+  id: string;
+  booking_number: string | null;
+  guest_name?: string | null;
+  guest_email?: string | null;
+  guest_phone?: string | null;
+  guest_company?: string | null;
+  lead?: Lead | null;
+}
+
+/** A booking's PI is raised for its lead, or for a guest who has no lead. */
+function leadFromBooking(b: BookingRef): Lead {
+  if (b.lead) return b.lead;
+  return {
+    id: b.id,
+    company: b.guest_company || b.guest_name || undefined,
+    email: b.guest_email || undefined,
+    phone: b.guest_phone || undefined,
+  };
+}
+
 function leadFromAggregator(a: AggregatorRef): Lead {
   return { id: a.id, company: a.name, email: a.primary_email ?? undefined, phone: a.primary_phone ?? undefined };
+}
+
+interface BookingAggregatorRef {
+  id: string;
+  name: string;
+  billing_email: string;
+  contact_mobile: string;
 }
 
 /** Normalizes a row's owner (contract, proposal PI, ad-hoc lead invoice, VO
@@ -143,10 +177,10 @@ interface Party {
   lead?: Lead;
   href: string;
   isProposal: boolean;
-  kind: "contract" | "proposal" | "invoice" | "case" | "aggregator" | "unknown";
+  kind: "contract" | "proposal" | "invoice" | "booking" | "case" | "aggregator" | "unknown";
 }
 
-function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null; invoice?: InvoiceRef | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): Party {
+function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null; invoice?: InvoiceRef | null; booking?: BookingRef | null; booking_aggregator?: BookingAggregatorRef | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): Party {
   if (row.contract) {
     return { id: row.contract.id, number: row.contract.contract_number, lead: row.contract.lead, href: `/contracts/${row.contract.id}`, isProposal: false, kind: "contract" };
   }
@@ -155,6 +189,14 @@ function partyOf(row: { contract: Contract | null; proposal?: ProposalRef | null
   }
   if (row.invoice) {
     return { id: row.invoice.id, number: row.invoice.invoice_number, lead: row.invoice.lead, href: `/leads/${row.invoice.lead?.id ?? ""}`, isProposal: false, kind: "invoice" };
+  }
+  if (row.booking && row.booking_aggregator) {
+    // The aggregator owes it; the booking is just which event.
+    const a = row.booking_aggregator;
+    return { id: a.id, number: row.booking.booking_number ?? "Booking", lead: { id: a.id, company: a.name, email: a.billing_email, phone: a.contact_mobile }, href: `/bookings/${row.booking.id}`, isProposal: false, kind: "booking" };
+  }
+  if (row.booking) {
+    return { id: row.booking.id, number: row.booking.booking_number ?? "Booking", lead: leadFromBooking(row.booking), href: `/bookings/${row.booking.id}`, isProposal: false, kind: "booking" };
   }
   if (row.case) {
     return { id: row.case.id, number: row.case.case_number, lead: leadFromCase(row.case), href: `/cases/${row.case.id}`, isProposal: false, kind: "case" };
@@ -209,8 +251,12 @@ interface ReceivableRow {
   contract: Contract | null;
   proposal?: ProposalRef | null;
   invoice?: InvoiceRef | null;
+  booking?: BookingRef | null;
+  booking_aggregator?: BookingAggregatorRef | null;
   case?: CaseRef | null;
   aggregator?: AggregatorRef | null;
+  /** Type stamped when the invoice was raised (00760); null on older invoices. */
+  invoice_type?: InvoiceType | null;
 }
 
 /**
@@ -280,6 +326,23 @@ function customerName(lead?: Lead): string {
   if (!lead) return "—";
   if (lead.company) return lead.company;
   return `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "—";
+}
+
+/** The invoice type a receivable follows, and whose setting it comes from.
+ *  Contract rows carry the contract's mode; VO case rows follow the aggregator
+ *  for aggregator cases (resolveCaseInvoiceType); aggregator rows carry the
+ *  aggregator's. Proposal / ad-hoc / booking rows have no choice, so no badge. */
+function rowInvoiceType(row: { invoice_type?: InvoiceType | null; contract?: Contract | null; case?: CaseRef | null; aggregator?: AggregatorRef | null }): { type: InvoiceType; tip: string } | null {
+  let current: { type: InvoiceType; from: string } | null = null;
+  if (row.case) {
+    const r = resolveCaseInvoiceType(row.case);
+    current = { type: r.type, from: r.source === "aggregator" ? `Aggregator ${row.case.aggregator?.name ?? ""}`.trim() : "This case" };
+  } else if (row.aggregator) {
+    current = { type: row.aggregator.billing_mode === "proforma_first" ? "proforma_first" : "gst_direct", from: `Aggregator ${row.aggregator.name}` };
+  } else if (row.contract?.billing_mode) {
+    current = { type: row.contract.billing_mode, from: `Contract ${row.contract.contract_number}` };
+  }
+  return describeInvoiceType(row.invoice_type, current);
 }
 
 /** gst_direct contracts never have a proforma stage — the invoice route is
@@ -494,8 +557,13 @@ export default function AccountsReceivablePage() {
    * saved correctly; there was just nothing rendering it.
    */
   const reportsForOtherRow = useCallback(
-    (row: OtherReceivableRow): PendingPaymentReport[] =>
-      row.kind === "deposit" ? reportsByEntity.get(`proposal_deposit:${row.id}`) ?? [] : [],
+    (row: OtherReceivableRow): PendingPaymentReport[] => {
+      if (row.kind !== "deposit") return [];
+      const all = reportsByEntity.get(`proposal_deposit:${row.id}`) ?? [];
+      // Reports hang off the proposal, so with several parts out each one would
+      // appear under every part. Keep a part's own: the report for its amount.
+      return row.part_id ? all.filter((r) => Math.abs(Number(r.amount) - row.total_amount) <= 1) : all;
+    },
     [reportsByEntity],
   );
 
@@ -533,7 +601,7 @@ export default function AccountsReceivablePage() {
     if (filter === "overdue")    r = r.filter((x) => x.days_overdue !== null && x.days_overdue >= 0);
     if (filter === "overdue_30") r = r.filter((x) => x.days_overdue !== null && x.days_overdue >= 30);
     if (filter === "reported")   r = r.filter((x) => reportsForOtherRow(x).length > 0);
-    // fetchOtherReceivables() already excludes paid/cancelled rows, and
+    // fetchOtherReceivables() already excludes draft/paid/cancelled rows, and
     // there's no partial-payment concept for these entity kinds yet — so
     // neither "Partially paid" nor "Paid" has anything to show here.
     if (filter === "partial" || filter === "paid") r = [];
@@ -642,15 +710,40 @@ export default function AccountsReceivablePage() {
   const sendReminder = async (row: ReceivableRow) => {
     setRemindingId(row.id);
     try {
-      const res = await fetch(`/api/billing-statements/${row.id}/send-reminder`, {
+      // One email covers everything this booking aggregator has not paid.
+      if (row.booking_aggregator) {
+        const res = await fetch(`/api/booking-aggregators/${row.booking_aggregator.id}/reminder`, { method: "POST" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || "Failed");
+        toast.success(`Reminder sent to ${row.booking_aggregator.name} for ${json.data.count} booking(s)`);
+        await load();
+        return;
+      }
+      // A booking's PI is reminded through the receivable route, which knows how to
+      // find its customer; the statement route would refuse it.
+      const url = row.booking
+        ? `/api/accounting/receivables/booking_pi/${row.id}/reminder`
+        : `/api/billing-statements/${row.id}/send-reminder`;
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
       const json = await res.json();
+      if (res.status === 409 && "voParty" in json) {
+        toast.error(json.error, {
+          duration: 10000,
+          action: { label: "Open reminders", onClick: () => { window.location.href = `/aggregators/reminders${json.voParty ? `?party=${encodeURIComponent(json.voParty)}` : ""}`; } },
+        });
+        return;
+      }
       if (!res.ok) throw new Error(json.error || "Failed");
-      const channels = [json.emailSent && "email", json.whatsAppSent && "WhatsApp"].filter(Boolean).join(" + ");
-      toast.success(`${json.toneLabel} sent via ${channels || "no channel"}`);
+      // The two routes answer in different shapes.
+      const sent = json.data ?? json;
+      const emailSent = sent.email_sent ?? sent.emailSent;
+      const whatsAppSent = sent.whatsapp_sent ?? sent.whatsAppSent;
+      const channels = [emailSent && "email", whatsAppSent && "WhatsApp"].filter(Boolean).join(" + ");
+      toast.success(`${sent.tone ?? sent.toneLabel} sent via ${channels || "no channel"}`);
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to send reminder");
@@ -1037,12 +1130,28 @@ export default function AccountsReceivablePage() {
                                 {party.kind === "invoice" && (
                                   <Badge variant="outline" className="text-[10px]">Ad-hoc Invoice</Badge>
                                 )}
+                                {party.kind === "booking" && (
+                                  <Badge variant="outline" className="text-[10px]">Booking PI</Badge>
+                                )}
                                 {party.kind === "case" && (
                                   <Badge variant="outline" className="text-[10px]">VO Case</Badge>
                                 )}
                                 {party.kind === "aggregator" && (
                                   <Badge variant="outline" className="text-[10px]">Aggregator</Badge>
                                 )}
+                                {(() => {
+                                  const it = rowInvoiceType(r);
+                                  if (!it) return null;
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${INVOICE_TYPE_COLORS[it.type]}`}
+                                      title={it.tip}
+                                    >
+                                      {INVOICE_TYPE_LABELS[it.type]}
+                                    </Badge>
+                                  );
+                                })()}
                                 <span className="text-sm text-gray-700">— {customerName(party.lead)}</span>
                               </div>
 
@@ -1479,10 +1588,11 @@ export default function AccountsReceivablePage() {
                       />
                       <span className="text-sm text-blue-900">
                         <span className="font-medium">Generate fresh payment link</span>
-                        <span className="text-blue-600 text-xs block">Cancel the old link · create a new 15-day link · resend invoice with new QR code</span>
+                        <span className="text-blue-600 text-xs block">Cancel the old link · create a new 180-day link · resend invoice with new QR code</span>
                       </span>
                     </label>
                   </div>
+                  {resendNewLink && <RazorpayNote />}
                 </div>
               )}
               <div>
@@ -1694,7 +1804,7 @@ function OtherReceivablesCard({ rows, totalCount, canRecordPayment, onRecorded, 
               {rows.map((r) => {
                 const style = OTHER_KIND_STYLE[r.kind];
                 return (
-                  <Fragment key={`${r.kind}-${r.id}`}>
+                  <Fragment key={`${r.kind}-${r.id}-${r.part_id ?? ""}`}>
                   <tr className="border-b last:border-0 hover:bg-gray-50">
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="flex items-center gap-2">
@@ -1708,6 +1818,7 @@ function OtherReceivablesCard({ rows, totalCount, canRecordPayment, onRecorded, 
                         )}
                       </div>
                       <Badge variant="outline" className={`text-[10px] mt-1 ${style.cls}`}>{style.label}</Badge>
+                      {r.part_label && <div className="mt-1 max-w-[16rem] whitespace-normal text-[11px] text-muted-foreground">{r.part_label}</div>}
                     </td>
                     <td className="px-4 py-3">{r.party_name}</td>
                     <td className="px-4 py-3 whitespace-nowrap">
@@ -1787,9 +1898,10 @@ function OtherReceivablesCard({ rows, totalCount, canRecordPayment, onRecorded, 
                           size="sm"
                           variant="ghost"
                           onClick={() => setHistoryRow(r)}
-                          title="View reminder history"
+                          title={r.kind === "deposit" ? "See every deposit request and reminder sent to the customer, with the full email" : "View reminder history"}
                         >
                           <History className="h-3.5 w-3.5" />
+                          {r.kind === "deposit" && <span className="ml-1">What was sent</span>}
                         </Button>
                         {r.payment_link_url && (
                           <a
@@ -1865,6 +1977,9 @@ function OtherReminderHistoryDialog({ row, onClose }: {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // A deposit's history (request emails and reminders, with content) is loaded
+    // by DepositRequestHistory instead.
+    if (row.kind === "deposit") return;
     let cancelled = false;
     (async () => {
       try {
@@ -1877,6 +1992,22 @@ function OtherReminderHistoryDialog({ row, onClose }: {
     })();
     return () => { cancelled = true; };
   }, [row.kind, row.id]);
+
+  if (row.kind === "deposit") {
+    return (
+      <Dialog open onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>What was sent — {row.reference}</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Every deposit request and reminder sent to {row.party_name}, newest first. Open one to see the email as the customer got it.
+          </p>
+          <DepositRequestHistory proposalId={row.id} refreshKey={row.id} variant="dialog" />
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

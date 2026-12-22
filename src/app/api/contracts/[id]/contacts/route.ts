@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { CONTRACT_PAPERWORK_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 /**
  * GET /api/contracts/[id]/contacts
@@ -38,6 +40,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_PAPERWORK_ROLES, "You do not have permission to add contacts");
+  if (denied) return denied;
 
   const { data: dbUser } = await supabase
     .from("users").select("id").eq("auth_id", user.id).single();
@@ -92,6 +96,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_PAPERWORK_ROLES, "You do not have permission to change contacts");
+  if (denied) return denied;
 
   const body = await request.json();
   if (!body.contact_id) {
@@ -153,6 +159,8 @@ export async function DELETE(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_PAPERWORK_ROLES, "You do not have permission to remove contacts");
+  if (denied) return denied;
 
   const body = await request.json();
   if (!body.contact_id) {

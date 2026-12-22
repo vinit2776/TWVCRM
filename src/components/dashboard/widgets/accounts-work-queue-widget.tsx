@@ -23,6 +23,7 @@ import {
   type QueueItem,
   type QueueType,
 } from "@/lib/accounts-queue";
+import { PRE_APPROVED_LABEL } from "@/components/procurement/pre-approved-badge";
 
 /**
  * The accounts desk: one colour-coded queue of everything waiting on accounts,
@@ -137,6 +138,7 @@ async function loadQueries(role: string, today: string): Promise<SourceResult> {
 interface BillRow {
   id: string;
   bill_number: string;
+  auto_approved?: boolean | null;
   total_amount: number;
   due_date: string | null;
   payment_batch_date: string | null;
@@ -161,7 +163,7 @@ async function loadBills(today: string): Promise<SourceResult> {
       key: b.id,
       type: "ven",
       title: b.procurement_vendors?.name ?? "Vendor",
-      subtitle: `${b.bill_number} · ${formatCurrency(b.total_amount)}`,
+      subtitle: `${b.bill_number} · ${formatCurrency(b.total_amount)}${b.auto_approved ? ` · ${PRE_APPROVED_LABEL}` : ""}`,
       href: `/accounting/vendor-payments/${b.id}`,
       ...dueDateUrgency(when, today),
     });

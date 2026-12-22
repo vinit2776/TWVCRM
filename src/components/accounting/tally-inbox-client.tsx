@@ -14,7 +14,7 @@
  */
 
 import { Fragment, useEffect, useMemo, useState, useCallback, useRef, memo } from "react";
-import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, Search, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban } from "lucide-react";
+import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, Search, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban, RotateCcw } from "lucide-react";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
 import { InboxQueryButton } from "@/components/queries/inbox-query-button";
 import { formatCurrency, formatDate, bookingWindowHours } from "@/lib/utils";
@@ -37,13 +37,21 @@ import {
   type InboxResponse,
   type InboxRow,
   isRealCompanyName,
+  accountsNoteFor,
   leadAddress,
   voBillParty,
 } from "@/lib/tally-handoff";
 import { TallyInboxUploadForm } from "./tally-inbox-upload-form";
 import { BookingGstUploadForm } from "./booking-gst-upload-form";
+import { groupInboxRows, cycleLabel, rowCycle, ONE_OFF_CYCLE, INBOX_GROUP_BY_OPTIONS, type InboxGroupBy } from "@/lib/inbox-grouping";
+import { InvoiceReasonStamp } from "./invoice-reason-stamp";
+import { invoiceReasonFor } from "@/lib/invoice-reason";
+import { AccountsNote } from "./accounts-note";
 import { InboxSendDialog } from "./inbox-send-dialog";
+import type { CustomerEmailPreviewData } from "./customer-email-preview";
+import { buildInboxSendEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
 import { StatementHistoryDialog } from "./statement-history-dialog";
+import { BookingPaymentsToVerify } from "@/components/accounting/booking-payments-to-verify";
 import { ToVerifyPanel } from "./to-verify-panel";
 import { ReportedPaymentSheet } from "@/components/queries/reported-payment-sheet";
 import { paymentModeLabel as reportedModeLabel } from "@/components/billing/payment-collected-panel";
@@ -54,6 +62,11 @@ import { StatementPaymentPanel, paymentModeLabel } from "@/components/billing/pa
 import { DepositGuardWarning, DepositOverrideField, looksLikeDepositAdjustment } from "@/components/billing/deposit-guard-notice";
 import { DEPOSIT_OVERRIDE_MIN_REASON_LENGTH } from "@/lib/deposit-payment-guard";
 import { CreditNoteUploadDialog } from "@/components/billing/credit-note-upload-dialog";
+import { ActionFacts, ActionTip, SizeDot } from "@/components/click-confidence/action-tip";
+import { useActionCheck } from "@/components/click-confidence/action-check";
+import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
+import { TALLY_INBOX_ACTIONS as A } from "@/lib/click-confidence/tally-inbox-actions";
+import { statementSteps } from "@/lib/click-confidence/statement-next-step";
 
 type FilterTab = "all" | "cancellations" | "gst_to_issue" | "payment_to_record" | "to_verify" | "discrepancy" | "closed";
 
@@ -68,7 +81,11 @@ type CompletionInfo = {
   amount: number;
   invoiceNumber: string | null;
   emailedTo: string | null;
-  action: "invoice_sent" | "marked_complete";
+  action: "invoice_sent" | "marked_complete" | "payment_recorded" | "deposit_requested" | "resent" | "reopened";
+  /** Statement already paid when the invoice went out (PI flow). */
+  paid?: boolean;
+  /** What is still owed after a payment was recorded. */
+  balanceLeft?: number;
 };
 
 const FILTER_TABS: { key: FilterTab; label: string }[] = [
@@ -120,6 +137,20 @@ function bucketLabel(bucket: HandoffBucket): string {
   }
 }
 
+/** The step an in-flight invoice is waiting on, so accounts can tell "my move" from "customer's move". */
+function statusLabel(row: InboxRow): string {
+  if (row.bucket === "in_flight" && !row.has_discrepancy) {
+    switch (row.handoff_state) {
+      case "ready_to_send": return "Ready to send";
+      case "gst_sent_awaiting_payment":
+      case "pi_awaiting_payment": return "Awaiting payment";
+      case "gst_sent": return "Mark as done";
+      case "name_check_pending": return "Name check";
+    }
+  }
+  return bucketLabel(row.bucket);
+}
+
 function paymentStatusBadge(status: string): { label: string; cls: string } {
   switch (status) {
     case "paid":
@@ -143,42 +174,48 @@ function paymentStatusBadge(status: string): { label: string; cls: string } {
  */
 type ActionGroupKey = "cancel_credit_note" | "discrepancy" | "upload_gst" | "send_to_customer" | "record_payment" | "mark_accounted";
 
-const ACTION_GROUPS: { key: ActionGroupKey; title: string; caption: string; wrapCls: string }[] = [
+const ACTION_GROUPS: { key: ActionGroupKey; title: string; caption: string; wrapCls: string; headCls: string }[] = [
   {
     key: "cancel_credit_note",
     title: "Cancellations — upload credit note",
     caption: "An admin or manager asked to cancel these GST invoices. Issue the credit note in Tally and upload it here.",
-    wrapCls: "bg-red-50 border-red-300",
+    wrapCls: "bg-red-50 border-red-400",
+    headCls: "bg-red-800",
   },
   {
     key: "discrepancy",
     title: "Discrepancies to resolve",
     caption: "Amount, name, or GST number doesn't match what Tally expects. Always cleared first.",
-    wrapCls: "bg-red-50/60 border-red-200",
+    wrapCls: "bg-red-50 border-red-300",
+    headCls: "bg-red-700",
   },
   {
     key: "upload_gst",
     title: "Upload GST invoice",
     caption: "Payment's in, or GST was requested direct — issue the invoice in Tally and upload it here.",
-    wrapCls: "bg-blue-50/60 border-blue-200",
+    wrapCls: "bg-blue-50 border-blue-300",
+    headCls: "bg-blue-700",
   },
   {
     key: "send_to_customer",
     title: "Send to customer",
     caption: "GST invoice is uploaded and name-matched — one click sends it on.",
-    wrapCls: "bg-violet-50/60 border-violet-200",
+    wrapCls: "bg-violet-50 border-violet-300",
+    headCls: "bg-violet-700",
   },
   {
     key: "record_payment",
     title: "Record payment",
     caption: "Customer already has the invoice. Bank statement in hand? Log it here.",
-    wrapCls: "bg-amber-50/60 border-amber-200",
+    wrapCls: "bg-amber-50 border-amber-300",
+    headCls: "bg-amber-700",
   },
   {
     key: "mark_accounted",
     title: "Mark as accounted",
     caption: "GST already sent and payment already collected via the PI — just needs closing out.",
-    wrapCls: "bg-green-50/60 border-green-200",
+    wrapCls: "bg-green-50 border-green-300",
+    headCls: "bg-green-700",
   },
 ];
 
@@ -224,13 +261,22 @@ export function TallyInboxClient() {
   // Open payment reports waiting on a bank check. Only meaningful (and only
   // shown) for the roles that can settle them — see canReviewPaymentReport.
   const canVerifyPayments = canReviewPaymentReport(currentUserRole);
-  const [toVerifyCount, setToVerifyCount] = useState<number | null>(null);
+  const [reportsToVerify, setReportsToVerify] = useState<number | null>(null);
+  const [bookingPaymentsToVerify, setBookingPaymentsToVerify] = useState(0);
+  // Open reports that hang off a booking (a subset of reportsToVerify).
+  const [bookingReportsToVerify, setBookingReportsToVerify] = useState(0);
   const loadToVerifyCount = useCallback(async () => {
     try {
-      const res = await fetch("/api/queries?stats=true", { cache: "no-store" });
+      const [res, bookingRes] = await Promise.all([
+        fetch("/api/queries?stats=true", { cache: "no-store" }),
+        fetch("/api/accounting/booking-payments-pending", { cache: "no-store" }),
+      ]);
       if (!res.ok) return;
-      const json = (await res.json()) as { stats?: { to_verify?: number } };
-      setToVerifyCount(json.stats?.to_verify ?? 0);
+      const json = (await res.json()) as { stats?: { to_verify?: number; to_verify_bookings?: number } };
+      const bookingJson = bookingRes.ok ? ((await bookingRes.json()) as { items?: unknown[] }) : null;
+      setReportsToVerify(json.stats?.to_verify ?? 0);
+      setBookingReportsToVerify(json.stats?.to_verify_bookings ?? 0);
+      setBookingPaymentsToVerify(bookingJson?.items?.length ?? 0);
     } catch {
       // The tab simply shows no count.
     }
@@ -242,6 +288,11 @@ export function TallyInboxClient() {
   // These are backed by entirely different tables (billing_statements vs
   // booking_gst_tasks) and were previously stacked in one unlabeled list.
   const [activeType, setActiveType] = useState<"contracts" | "bookings">("contracts");
+  // Booking payments only make sense under Bookings; the rest are contract-side.
+  const toVerifyCount =
+    reportsToVerify === null
+      ? null
+      : reportsToVerify + (activeType === "bookings" ? bookingPaymentsToVerify : 0);
   const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   // Statement row state
@@ -264,6 +315,21 @@ export function TallyInboxClient() {
   // discrepancy appearing) open on their own without clobbering a group the
   // user deliberately collapsed.
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
+  // How the open list is grouped. Remembered per browser; "action" is the default.
+  const [groupBy, setGroupByState] = useState<InboxGroupBy>("action");
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("tallyInbox.groupBy");
+      if (saved === "customer" || saved === "cycle" || saved === "none") setGroupByState(saved);
+    } catch { /* storage unavailable: keep the default */ }
+  }, []);
+  const setGroupBy = useCallback((g: InboxGroupBy) => {
+    setGroupByState(g);
+    try { window.localStorage.setItem("tallyInbox.groupBy", g); } catch { /* not remembered */ }
+  }, []);
+  // Click a cycle pill or a customer name to narrow the list to it.
+  const [focusCycle, setFocusCycle] = useState<string | null>(null);
+  const [focusCustomer, setFocusCustomer] = useState<string | null>(null);
   // Completion confirmations — kept visible until the user dismisses them,
   // even after the underlying row drops out of the "open" list.
   const [completions, setCompletions] = useState<CompletionInfo[]>([]);
@@ -273,11 +339,13 @@ export function TallyInboxClient() {
   const dismissCompletion = useCallback((id: string) => {
     setCompletions((prev) => prev.filter((x) => x.id !== id));
   }, []);
+  // Check box before amber/red clicks (click-confidence step 1).
+  const { confirm: confirmClick, dialog: checkDialog } = useActionCheck();
   // History dialog (timeline + communications) — shared across open/closed rows.
   const [historyRow, setHistoryRow] = useState<{ id: string; statement_number: string | null } | null>(null);
   // Pre-send dialog
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
-  const [pendingSend, setPendingSend] = useState<{ type: "statement"; id: string; recipients: string[] } | { type: "booking"; id: string; recipients: string[] } | null>(null);
+  const [pendingSend, setPendingSend] = useState<{ type: "statement"; id: string; recipients: string[]; preview: Omit<CustomerEmailPreviewData, "to"> } | { type: "booking"; id: string; recipients: string[] } | null>(null);
   // Record Payment dialog state
   const [payRow, setPayRow] = useState<{ id: string; statement_number: string | null; balance_due: number } | null>(null);
   const [payAmount, setPayAmount] = useState("");
@@ -386,9 +454,11 @@ export function TallyInboxClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refetch when tab or search term changes
+  // Refetch when tab or search term changes. A new search starts the Closed
+  // list back at page 1 (results are paged after the search).
   useEffect(() => {
-    void load();
+    setClosedPage(1);
+    void load({ page: 1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, searchTerm]);
 
@@ -423,6 +493,15 @@ export function TallyInboxClient() {
   // refresh of `data` must not re-open a row they closed.
   const handledOpenParam = useRef(false);
   const [openNotice, setOpenNotice] = useState<string | null>(null);
+  // "Go to the row" on a receipt. The row may be on another tab or filtered out.
+  const goToRow = useCallback((id: string) => {
+    const el = document.querySelector<HTMLElement>(`[data-statement-id="${CSS.escape(id)}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    setOpenNotice("That row isn't in the list you're looking at. Clear the search or open the All open tab to find it.");
+  }, []);
   useEffect(() => {
     if (handledOpenParam.current || !data || loading) return;
     const openId = new URLSearchParams(window.location.search).get("open");
@@ -456,7 +535,26 @@ export function TallyInboxClient() {
       lead?.email ?? voBillParty(row)?.email,
       ...(lead?.billing_emails ?? []),
     ].filter((e): e is string => !!e)));
-    setPendingSend({ type: "statement", id: statementId, recipients });
+    const isReceipt = row.payment_status === "paid";
+    const invoiceNumber = row.latest_upload?.tally_invoice_number ?? "";
+    const { subject, html } = buildInboxSendEmail({
+      partyName: (lead && isRealCompanyName(lead.company) ? lead.company : null)
+        || [lead?.first_name, lead?.last_name].filter(Boolean).join(" ")
+        || voBillParty(row)?.name || "Customer",
+      invoiceNumber,
+      totalDisplay: formatCurrency(row.statement_total_amount),
+      contractNumber: row.contract?.contract_number ?? row.proposal?.proposal_number ?? row.invoice?.invoice_number ?? "",
+      isReceipt,
+      payLinkUrl: isReceipt ? null : "[payment link created when sent]",
+    });
+    setPendingSend({
+      type: "statement", id: statementId, recipients,
+      preview: {
+        subject, html,
+        attachmentName: gstInvoiceFilename(invoiceNumber || "invoice"),
+        note: isReceipt ? undefined : "The payment link is created (or the existing one reused) when the email is sent.",
+      },
+    });
     setSendDialogOpen(true);
   }, []);
 
@@ -492,6 +590,7 @@ export function TallyInboxClient() {
             invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
             emailedTo: (body as { emailed_to?: string }).emailed_to ?? row.contract?.lead?.email ?? row.proposal?.lead?.email ?? row.invoice?.lead?.email ?? null,
             action: "invoice_sent",
+            paid: row.payment_status === "paid",
           });
         }
       } else {
@@ -582,13 +681,62 @@ export function TallyInboxClient() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       setSentConfirmedId(statementId);
+      const row = data?.rows.find((r) => r.statement_id === statementId);
+      if (row) {
+        pushCompletion({
+          id: statementId,
+          kind: "statement",
+          partyName: partyDisplay(row),
+          identifierLabel: row.statement_number ?? "—",
+          amount: row.statement_total_amount,
+          invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: (body as { emailed_to?: string }).emailed_to ?? null,
+          action: "resent",
+        });
+      }
       await refreshRow(statementId);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Resend failed");
     } finally {
       setResendingId(null);
     }
-  }, [refreshRow]);
+  }, [refreshRow, data, pushCompletion]);
+
+  const handleReopen = useCallback(async (statementId: string) => {
+    setClosingId(statementId);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/billing-statements/${statementId}/inbox-reopen`, { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      const row = data?.rows.find((r) => r.statement_id === statementId);
+      if (row) {
+        pushCompletion({
+          id: statementId,
+          kind: "statement",
+          partyName: partyDisplay(row),
+          identifierLabel: row.statement_number ?? "—",
+          amount: row.statement_total_amount,
+          invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: null,
+          action: "reopened",
+        });
+      }
+      await load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Reopen failed");
+    } finally {
+      setClosingId(null);
+    }
+  }, [load, data, pushCompletion]);
+
+  /** One line naming the row, for the check box. */
+  const rowSubject = useCallback((row: InboxRow) => [
+    row.statement_number,
+    partyDisplay(row),
+    formatCurrency(row.statement_total_amount),
+    row.latest_upload?.tally_invoice_number ? `invoice ${row.latest_upload.tally_invoice_number}` : null,
+  ].filter(Boolean).join(" · "), []);
 
   const openPayDialog = useCallback((row: InboxRow) => {
     const balance = Math.max(0, row.statement_total_amount - (row.total_paid ?? 0));
@@ -659,6 +807,19 @@ export function TallyInboxClient() {
             return;
           }
         }
+        const depRow = data?.rows.find((r) => r.statement_id === payRow.id);
+        if (depRow) {
+          pushCompletion({
+            id: payRow.id,
+            kind: "statement",
+            partyName: partyDisplay(depRow),
+            identifierLabel: payRow.statement_number ?? "—",
+            amount: payDepositLeg,
+            invoiceNumber: depRow.latest_upload?.tally_invoice_number ?? null,
+            emailedTo: null,
+            action: "deposit_requested",
+          });
+        }
         setPayRow(null);
         await refreshRow(payRow.id);
       } catch (e) {
@@ -697,6 +858,21 @@ export function TallyInboxClient() {
         return;
       }
       if (!res.ok) throw new Error(json.error || "Failed");
+      const paidRow = data?.rows.find((r) => r.statement_id === payRow.id);
+      if (paidRow) {
+        const left = Math.max(0, payRow.balance_due - amt - tdsAmt);
+        pushCompletion({
+          id: payRow.id,
+          kind: "statement",
+          partyName: partyDisplay(paidRow),
+          identifierLabel: payRow.statement_number ?? "—",
+          amount: amt,
+          invoiceNumber: paidRow.latest_upload?.tally_invoice_number ?? null,
+          emailedTo: null,
+          action: "payment_recorded",
+          balanceLeft: left < 1 ? 0 : left,
+        });
+      }
       setPayRow(null);
       await refreshRow(payRow.id);
     } catch (e) {
@@ -704,7 +880,7 @@ export function TallyInboxClient() {
     } finally {
       setPaySubmitting(false);
     }
-  }, [payRow, payAmount, payDate, payMode, payRef, payNotes, payTdsEnabled, payTdsSection, payTdsAmount, refreshRow, payOverrideConfirmed, payOverrideReason, isPayDepositMode, payDepositLeg, payRemainderLeg, payRemainderMode, payRemainderRef, payNotifyCustomer]);
+  }, [payRow, payAmount, payDate, payMode, payRef, payNotes, payTdsEnabled, payTdsSection, payTdsAmount, refreshRow, payOverrideConfirmed, payOverrideReason, isPayDepositMode, payDepositLeg, payRemainderLeg, payRemainderMode, payRemainderRef, payNotifyCustomer, data, pushCompletion]);
 
   const handleAccounted = useCallback(async (statementId: string) => {
     setClosingId(statementId);
@@ -780,7 +956,11 @@ export function TallyInboxClient() {
     setActionError(null);
     setSentConfirmedBookingId(null);
     try {
-      const res = await fetch(`/api/booking-gst-tasks/${taskId}/inbox-send`, { method: "POST" });
+      const res = await fetch(`/api/booking-gst-tasks/${taskId}/inbox-send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resend: true }),
+      });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       setSentConfirmedBookingId(taskId);
@@ -831,6 +1011,13 @@ export function TallyInboxClient() {
 
   const activeStats = activeType === "contracts" ? contractStats : bookingStats;
 
+  // A booking whose payment was reported but not yet verified has no GST task
+  // (that only exists once it is paid), so it is not in booking_rows. It is
+  // still open work for accounts, so All open lists it too, ahead of the rest.
+  const showVerifyInAll = activeType === "bookings" && tab === "all" && canVerifyPayments;
+  const awaitingVerifyInAll =
+    activeType === "bookings" && canVerifyPayments ? bookingReportsToVerify + bookingPaymentsToVerify : 0;
+
   const visibleRows = useMemo(() => {
     if (!data) return [];
     if (tab === "all" || tab === "closed") return data.rows;
@@ -839,6 +1026,24 @@ export function TallyInboxClient() {
     return data.rows.filter((r) => r.bucket === tab && !r.has_discrepancy && !r.cancellation_requested_at);
   }, [data, tab]);
 
+  const focusedRows = useMemo(
+    () =>
+      visibleRows.filter((r) => {
+        if (focusCycle) {
+          const c = rowCycle(r);
+          if (focusCycle === ONE_OFF_CYCLE ? c !== null : c !== focusCycle) return false;
+        }
+        if (focusCustomer && partyDisplay(r) !== focusCustomer) return false;
+        return true;
+      }),
+    [visibleRows, focusCycle, focusCustomer],
+  );
+
+  const groupedByOther = useMemo(
+    () => (groupBy === "customer" || groupBy === "cycle" ? groupInboxRows(focusedRows, groupBy, partyDisplay) : []),
+    [focusedRows, groupBy],
+  );
+
   // Only meaningful on the "All open" tab, where rows needing five different
   // actions are otherwise interleaved by last-updated order. visibleRows is
   // already search-filtered (server-side), so grouping it directly keeps
@@ -846,11 +1051,11 @@ export function TallyInboxClient() {
   const groupedRows = useMemo(() => {
     const map = new Map<ActionGroupKey, InboxRow[]>();
     for (const g of ACTION_GROUPS) map.set(g.key, []);
-    for (const row of visibleRows) {
+    for (const row of focusedRows) {
       map.get(getRowActionGroup(row))!.push(row);
     }
     return map;
-  }, [visibleRows]);
+  }, [focusedRows]);
 
   const visibleBookingRows = useMemo(() => {
     if (!data?.booking_rows) return [];
@@ -876,12 +1081,25 @@ export function TallyInboxClient() {
       sentConfirmed={sentConfirmedId === row.statement_id}
       onToggle={() => setExpandedId(expandedId === row.statement_id ? null : row.statement_id)}
       onSend={() => handleSend(row.statement_id, row)}
-      onClose={() => handleAccounted(row.statement_id)}
-      onResend={() => handleResend(row.statement_id)}
+      onClose={() => confirmClick({
+        action: A.markAccounted,
+        confirmLabel: "Mark as accounted",
+        subject: rowSubject(row),
+        run: () => void handleAccounted(row.statement_id),
+      })}
+      onResend={() => confirmClick({
+        action: A.resendEmail,
+        confirmLabel: "Resend to customer",
+        subject: rowSubject(row),
+        run: () => void handleResend(row.statement_id),
+      })}
+      onReopen={currentUserRole === "admin" ? () => void handleReopen(row.statement_id) : undefined}
       onUploaded={() => handleUploaded(row.statement_id)}
       onCancelUpload={() => setExpandedId(null)}
       onGstinUpdated={() => void refreshRow(row.statement_id)}
       onRecordPayment={() => openPayDialog(row)}
+      onFocusCycle={setFocusCycle}
+      onFocusCustomer={setFocusCustomer}
       onCreditNoteUploaded={() => void load()}
       onViewHistory={() => setHistoryRow({ id: row.statement_id, statement_number: row.statement_number })}
       onQueryChanged={() => void refreshRow(row.statement_id)}
@@ -956,7 +1174,7 @@ export function TallyInboxClient() {
           // Closed tab can't sensibly show a global count, so it shows the
           // page-size result only when we're on it.
           const count =
-            t.key === "all" ? activeStats.total_open
+            t.key === "all" ? activeStats.total_open + awaitingVerifyInAll
             : t.key === "cancellations" ? activeStats.cancellations
             : t.key === "gst_to_issue" ? activeStats.gst_to_issue
             : t.key === "payment_to_record" ? activeStats.payments_to_record
@@ -988,7 +1206,28 @@ export function TallyInboxClient() {
         })}
 
         {/* Search — visible on all tabs but most useful on Closed */}
-        <div className="ml-auto relative">
+        <div className="ml-auto flex items-center gap-3 flex-wrap">
+        {activeType === "contracts" && tab !== "to_verify" && tab !== "closed" && (
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-muted-foreground">Group by</span>
+            <div className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Group by">
+              {INBOX_GROUP_BY_OPTIONS.map((o) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  onClick={() => setGroupBy(o.key)}
+                  aria-pressed={groupBy === o.key}
+                  className={`px-2.5 py-1.5 border-l first:border-l-0 ${
+                    groupBy === o.key ? "bg-primary text-primary-foreground" : "hover:bg-muted"
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="relative">
           <Search className="h-3.5 w-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <input
             type="text"
@@ -1008,7 +1247,26 @@ export function TallyInboxClient() {
             </button>
           )}
         </div>
+        </div>
       </div>
+
+      {(focusCycle || focusCustomer) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Showing only</span>
+          {focusCycle && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-teal-900">
+              Cycle: {focusCycle === ONE_OFF_CYCLE ? "one-off" : cycleLabel(focusCycle, false)}
+              <button type="button" onClick={() => setFocusCycle(null)} aria-label="Clear cycle focus" className="rounded-full px-1 hover:bg-teal-100">×</button>
+            </span>
+          )}
+          {focusCustomer && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-teal-900">
+              Customer: {focusCustomer}
+              <button type="button" onClick={() => setFocusCustomer(null)} aria-label="Clear customer focus" className="rounded-full px-1 hover:bg-teal-100">×</button>
+            </span>
+          )}
+        </div>
+      )}
 
       {openNotice && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 flex items-start justify-between gap-3">
@@ -1018,8 +1276,38 @@ export function TallyInboxClient() {
       )}
 
       {/* Worklist */}
+      {showVerifyInAll && awaitingVerifyInAll > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">Awaiting payment verification</h3>
+          <p className="text-xs text-muted-foreground -mt-1">
+            Reported but not yet checked against the bank. Verify here, then the GST invoice appears under GST to issue.
+          </p>
+          <BookingPaymentsToVerify
+            hideHeading
+            search={searchTerm}
+            onChanged={() => {
+              void loadToVerifyCount();
+              void load();
+            }}
+          />
+          <ToVerifyPanel
+            hideWhenEmpty
+            entityType="booking"
+            search={searchTerm}
+            onChanged={() => {
+              void loadToVerifyCount();
+              void load();
+            }}
+          />
+        </div>
+      )}
       {tab === "to_verify" ? (
-        <ToVerifyPanel onChanged={() => void loadToVerifyCount()} search={searchInput} />
+        <div className="space-y-4">
+          {activeType === "bookings" && (
+            <BookingPaymentsToVerify onChanged={() => void loadToVerifyCount()} search={searchTerm} />
+          )}
+          <ToVerifyPanel onChanged={() => void loadToVerifyCount()} search={searchTerm} />
+        </div>
       ) : error ? (
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
           <p className="font-medium">Failed to load inbox</p>
@@ -1029,8 +1317,10 @@ export function TallyInboxClient() {
         <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
           Loading inbox…
         </div>
-      ) : (activeType === "contracts" ? visibleRows.length === 0 : visibleBookingRows.length === 0) ? (
-        <EmptyState tab={tab} totalOpen={activeStats.total_open} />
+      ) : (activeType === "contracts" ? focusedRows.length === 0 : visibleBookingRows.length === 0) ? (
+        showVerifyInAll && awaitingVerifyInAll > 0 ? null : (
+          <EmptyState tab={tab} totalOpen={activeStats.total_open} />
+        )
       ) : (
         <>
           {actionError && (
@@ -1040,30 +1330,34 @@ export function TallyInboxClient() {
             </div>
           )}
           {completions.map((c) => (
-            <CompletionBanner key={c.id} completion={c} onDismiss={() => dismissCompletion(c.id)} />
+            <CompletionBanner key={c.id} completion={c} onDismiss={() => dismissCompletion(c.id)} onGoToRow={goToRow} />
           ))}
-          {activeType === "contracts" && tab === "all" ? (
+          {activeType === "contracts" && tab === "all" && groupBy === "action" ? (
             <div className="space-y-2">
               {ACTION_GROUPS.map((g) => {
                 const rows = groupedRows.get(g.key) ?? [];
                 if (rows.length === 0) return null;
                 const isOpen = groupOverrides[g.key] ?? true;
                 return (
-                  <div key={g.key} className={`rounded-lg border p-2.5 ${g.wrapCls}`}>
+                  <div key={g.key} className={`rounded-lg border-2 p-2.5 ${g.wrapCls}`}>
+                    {/* Pinned within its section while scrolling; the next group's header pushes it off. */}
                     <button
                       type="button"
                       onClick={() => setGroupOverrides((prev) => ({ ...prev, [g.key]: !isOpen }))}
                       aria-expanded={isOpen}
-                      className="w-full flex items-baseline gap-2 py-1 text-left"
+                      className={`sticky top-0 z-10 w-full flex items-center gap-2 rounded-md px-3 py-2 text-left text-white shadow-sm ${g.headCls}`}
                     >
                       <span className="text-sm font-semibold">{g.title}</span>
-                      <span className="text-xs text-muted-foreground">({rows.length})</span>
+                      <span className="text-xs text-white/80">({rows.length})</span>
+                      <span className="ml-auto text-sm font-semibold tabular-nums">
+                        {formatCurrency(rows.reduce((sum, r) => sum + Number(r.statement_total_amount || 0), 0))}
+                      </span>
                       <ChevronDown
-                        className={`h-3.5 w-3.5 ml-auto text-muted-foreground flex-shrink-0 transition-transform ${isOpen ? "" : "-rotate-90"}`}
+                        className={`h-4 w-4 flex-shrink-0 transition-transform ${isOpen ? "" : "-rotate-90"}`}
                         aria-hidden
                       />
                     </button>
-                    <p className="text-xs text-muted-foreground mb-2">{g.caption}</p>
+                    <p className="text-xs text-muted-foreground my-2">{g.caption}</p>
                     {isOpen && (
                       <ul className="rounded-lg border overflow-hidden divide-y bg-background" role="list">
                         {rows.map(renderStatementRow)}
@@ -1073,9 +1367,51 @@ export function TallyInboxClient() {
                 );
               })}
             </div>
+          ) : activeType === "contracts" && tab !== "closed" && (groupBy === "customer" || groupBy === "cycle") ? (
+            <div className="space-y-2">
+              {groupedByOther.map((g) => {
+                const gk = `${g.kind}:${g.key}`;
+                const isOpen = groupOverrides[gk] ?? true;
+                return (
+                  <div key={gk} className="rounded-lg border-2 border-slate-300 bg-slate-50 p-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setGroupOverrides((prev) => ({ ...prev, [gk]: !isOpen }))}
+                      aria-expanded={isOpen}
+                      className="sticky top-0 z-10 w-full flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-left text-primary-foreground shadow-sm flex-wrap"
+                    >
+                      <ChevronDown
+                        className={`h-4 w-4 flex-shrink-0 transition-transform ${isOpen ? "" : "-rotate-90"}`}
+                        aria-hidden
+                      />
+                      <span className="text-sm font-semibold">{g.title}</span>
+                      {g.subtitle && <span className="font-mono text-[11px] text-primary-foreground/80">{g.subtitle}</span>}
+                      <span className="text-xs text-primary-foreground/80">
+                        {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}
+                      </span>
+                      {g.needs > 0 ? (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-white text-blue-900 font-medium">
+                          {g.needs} need{g.needs === 1 ? "s" : ""} you
+                        </span>
+                      ) : (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-primary-foreground">
+                          waiting on customer
+                        </span>
+                      )}
+                      <span className="ml-auto text-sm font-semibold tabular-nums">{formatCurrency(g.total)}</span>
+                    </button>
+                    {isOpen && (
+                      <ul className="mt-2 rounded-lg border overflow-hidden divide-y bg-background" role="list">
+                        {g.rows.map(renderStatementRow)}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
             <ul className="rounded-lg border overflow-hidden divide-y" role="list">
-              {activeType === "contracts" && visibleRows.map(renderStatementRow)}
+              {activeType === "contracts" && focusedRows.map(renderStatementRow)}
               {activeType === "bookings" && visibleBookingRows.map((row) => (
                 <BookingInboxRowItem
                   key={row.task_id}
@@ -1087,7 +1423,12 @@ export function TallyInboxClient() {
                   sentConfirmed={sentConfirmedBookingId === row.task_id}
                   onToggle={() => setExpandedBookingId(expandedBookingId === row.task_id ? null : row.task_id)}
                   onSend={() => handleBookingSend(row.task_id, row)}
-                  onClose={() => handleBookingClose(row.task_id)}
+                  onClose={() => confirmClick({
+                    action: A.bookingMarkComplete,
+                    confirmLabel: "Mark as done",
+                    subject: [row.booking_number, row.customer_name ?? row.customer_email, formatCurrency(row.statement_total_amount)].filter(Boolean).join(" · "),
+                    run: () => void handleBookingClose(row.task_id),
+                  })}
                   onResend={() => handleBookingResend(row.task_id)}
                   onUploaded={() => void load()}
                   onInvoiceUploaded={(info) => handleBookingUploaded(row, info)}
@@ -1318,6 +1659,9 @@ export function TallyInboxClient() {
               )}
             </div>
           )}
+          <div className="rounded-md border bg-muted/40 p-3 text-xs">
+            <ActionFacts action={A.recordPayment} showFinishes />
+          </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setPayRow(null)} disabled={paySubmitting}>Cancel</Button>
             <Button
@@ -1326,19 +1670,25 @@ export function TallyInboxClient() {
             >
               {paySubmitting
                 ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />{isPayDepositMode ? "Submitting…" : "Recording…"}</>
-                : (isPayDepositMode ? "Submit for Approval" : "Record payment")}
+                : (isPayDepositMode
+                  ? "Submit for approval"
+                  : `Record ${formatCurrency(parseFloat(payAmount || "0") || 0)} payment`)}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {checkDialog}
 
       {/* Pre-send confirmation dialog */}
       <InboxSendDialog
         open={sendDialogOpen}
         onOpenChange={(v) => { if (!v) setPendingSend(null); setSendDialogOpen(v); }}
         savedRecipients={pendingSend?.recipients ?? []}
+        preview={pendingSend?.type === "statement" ? pendingSend.preview : null}
         sending={!!(sendingId || sendingBookingId)}
         onConfirm={handleSendConfirm}
+        action={pendingSend?.type === "booking" ? A.bookingSend : A.sendInvoice}
       />
 
       {/* History dialog — timeline + communications, open or closed rows */}
@@ -1375,29 +1725,55 @@ function StatCard({
   );
 }
 
-function CompletionBanner({ completion, onDismiss }: { completion: CompletionInfo; onDismiss: () => void }) {
+const COMPLETION_TITLES: Record<CompletionInfo["action"], string> = {
+  invoice_sent: "GST invoice sent",
+  marked_complete: "Marked complete",
+  payment_recorded: "Payment recorded",
+  deposit_requested: "Deposit adjustment sent for approval",
+  resent: "GST invoice emailed again",
+  reopened: "Row reopened",
+};
+
+/** What is left after each kind of click, with a button to the row when something is. */
+function completionNext(c: CompletionInfo, onGoToRow: (id: string) => void): ReceiptNext {
+  const go = { label: "Go to the row", onGo: () => onGoToRow(c.id) };
+  switch (c.action) {
+    case "invoice_sent":
+      if (c.kind === "booking") return { text: "Nothing left. The booking row is closed." };
+      return c.paid
+        ? { text: "Enter it in Tally, then press Mark as accounted on this row.", ...go }
+        : { text: "Wait for the customer to pay. Record the payment here when it arrives; the full amount closes the row.", ...go };
+    case "payment_recorded":
+      return c.balanceLeft && c.balanceLeft > 0
+        ? { text: `${formatCurrency(c.balanceLeft)} is still owed. Record it when it arrives.`, ...go }
+        : { text: "Paid in full, so the row is closed. Enter the receipt in Tally as usual." };
+    case "deposit_requested":
+      return { text: "It waits for approval. The row updates once it is approved.", ...go };
+    case "reopened":
+      return { text: "Fix what was missed, then press Mark as accounted again.", ...go };
+    case "resent":
+      return { text: "Nothing left. The row stays closed." };
+    case "marked_complete":
+    default:
+      return { text: "Nothing left on this row. It is in the Closed tab." };
+  }
+}
+
+function CompletionBanner({ completion, onDismiss, onGoToRow }: { completion: CompletionInfo; onDismiss: () => void; onGoToRow: (id: string) => void }) {
   const c = completion;
   return (
-    <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900 flex items-start gap-3">
-      <CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0 text-green-600" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {c.action === "invoice_sent" ? "GST invoice sent" : "Marked complete"}
-          {c.invoiceNumber && <> — <span className="font-mono">{c.invoiceNumber}</span></>}
-        </p>
-        <p className="text-xs text-green-800 mt-0.5">
-          {c.identifierLabel} · {c.partyName} · {formatCurrency(c.amount)}
-          {c.emailedTo && <> · emailed to <span className="font-medium">{c.emailedTo}</span></>}
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={onDismiss}
-        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-100 flex-shrink-0"
-      >
-        <Check className="h-3 w-3" /> Dismiss
-      </button>
-    </div>
+    <ActionReceipt
+      title={<>
+        {COMPLETION_TITLES[c.action]}
+        {c.invoiceNumber && <> — <span className="font-mono">{c.invoiceNumber}</span></>}
+      </>}
+      detail={<>
+        {c.identifierLabel} · {c.partyName} · {formatCurrency(c.amount)}
+        {c.emailedTo && <> · emailed to <span className="font-medium">{c.emailedTo}</span></>}
+      </>}
+      next={completionNext(c, onGoToRow)}
+      onDismiss={onDismiss}
+    />
   );
 }
 
@@ -1424,66 +1800,14 @@ function EmptyState({ tab, totalOpen }: { tab: FilterTab; totalOpen: number }) {
 
 // ── Lifecycle tracker ──────────────────────────────────────────────────────
 
-type StepStatus = "done" | "current" | "pending";
-
-interface TrackerStep {
-  label: string;
-  status: StepStatus;
-}
-
-function buildSteps(labels: string[], doneFlags: boolean[]): TrackerStep[] {
-  return labels.map((label, i) => {
-    if (doneFlags[i]) return { label, status: "done" };
-    if (i === 0 || doneFlags[i - 1]) return { label, status: "current" };
-    return { label, status: "pending" };
-  });
-}
-
 function InboxRowLifecycleTracker({ row }: { row: InboxRow }) {
-  const state = row.handoff_state;
-  const paid = row.payment_status === "paid";
-  const isComplete = state === "complete";
-  const billingMode = row.contract?.billing_mode;
-
-  const inStates = (...ss: string[]) => !!state && ss.includes(state);
-
-  let steps: TrackerStep[];
-
-  if (billingMode === "gst_direct") {
-    // Flow 3: GST Direct — customer was never sent a proforma; GST invoice + payment link together
-    const gstReady  = inStates("ready_to_send", "gst_sent", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const linkSent  = inStates("gst_sent", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete") || paid;
-    const pmtDone   = paid || inStates("paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["GST\nRequested", "GST in\nTally", "Invoice +\nLink Sent", "Collect\nPayment", "Done"],
-      [true, gstReady, linkSent, pmtDone, isComplete],
-    );
-  } else if (row.pi_was_cancelled) {
-    // Flow 2: Override — PI was cancelled early so GST invoice is issued before payment
-    const gstReady  = inStates("ready_to_send", "gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const emailSent = inStates("gst_sent_awaiting_payment", "paid_awaiting_receipt_record", "complete");
-    const pmtDone   = paid || inStates("paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["PI\nCancelled", "GST in\nTally", "Link +\nEmail Sent", "Collect\nPayment", "Done"],
-      [true, gstReady, emailSent, pmtDone, isComplete],
-    );
-  } else {
-    // Flow 1: PI-first — payment received before GST invoice is uploaded
-    const pmtDone      = paid || inStates("pi_paid_awaiting_gst", "name_check_pending", "ready_to_send", "gst_sent", "paid_awaiting_receipt_record", "complete");
-    const gstReady     = inStates("ready_to_send", "gst_sent", "paid_awaiting_receipt_record", "complete");
-    const invoiceSent  = inStates("gst_sent", "paid_awaiting_receipt_record", "complete");
-    steps = buildSteps(
-      ["PI\nSent", "Collect\nPayment", "GST in\nTally", "Invoice\nSent", "Done"],
-      [true, pmtDone, gstReady, invoiceSent, isComplete],
-    );
-  }
-
-  const flowLabel =
-    billingMode === "gst_direct"
-      ? "GST Direct"
-      : row.pi_was_cancelled
-      ? "Override"
-      : "PI-first";
+  // Same step rules as the statement's "what's left" bar.
+  const { flowLabel, steps } = statementSteps({
+    handoffState: row.handoff_state,
+    paymentStatus: row.payment_status,
+    billingMode: row.contract?.billing_mode,
+    piWasCancelled: row.pi_was_cancelled,
+  });
 
   return (
     <div className="col-span-2 pt-2 pb-0.5">
@@ -1552,11 +1876,14 @@ const InboxRowItem = memo(function InboxRowItem({
   onCancelUpload,
   onGstinUpdated,
   onRecordPayment,
+  onFocusCycle,
+  onFocusCustomer,
   onViewHistory,
   onQueryChanged,
   currentUserRole,
   onWaived,
   onCreditNoteUploaded,
+  onReopen,
 }: {
   row: InboxRow;
   expanded: boolean;
@@ -1572,11 +1899,15 @@ const InboxRowItem = memo(function InboxRowItem({
   onCancelUpload: () => void;
   onGstinUpdated: () => void;
   onRecordPayment: () => void;
+  onFocusCycle?: (cycle: string) => void;
+  onFocusCustomer?: (customer: string) => void;
   onViewHistory: () => void;
   onQueryChanged: () => void;
   currentUserRole: string;
   onWaived: () => void;
   onCreditNoteUploaded: () => void;
+  /** Admin only: undo Mark as accounted. */
+  onReopen?: () => void;
 }) {
   const [creditNoteOpen, setCreditNoteOpen] = useState(false);
   const [gstinEditing, setGstinEditing] = useState(false);
@@ -1674,6 +2005,11 @@ const InboxRowItem = memo(function InboxRowItem({
   const canUpload = !cancelling &&
     (row.handoff_state === "pi_paid_awaiting_gst" || row.handoff_state === "direct_gst_requested");
   const canSend = !cancelling && row.handoff_state === "ready_to_send" && !row.has_discrepancy;
+  // An uploaded invoice that has not gone out yet can be corrected in place.
+  const canReplace = !cancelling
+    && (row.handoff_state === "ready_to_send" || row.handoff_state === "gst_sent_awaiting_payment" || row.handoff_state === "gst_sent")
+    && !!row.latest_upload
+    && (currentUserRole === "accounts" || currentUserRole === "admin");
   const canRecordPayment = !cancelling && (
     row.handoff_state === "gst_sent_awaiting_payment"
     || row.handoff_state === "paid_awaiting_receipt_record");
@@ -1745,12 +2081,39 @@ const InboxRowItem = memo(function InboxRowItem({
             <span
               className={`text-[11px] px-2 py-0.5 rounded-full border flex-shrink-0 ${bucketBadgeClass(row.bucket, row.has_discrepancy)}`}
             >
-              {bucketLabel(row.bucket)}
+              {statusLabel(row)}
             </span>
           )}
-          <span className="font-medium text-sm truncate">{partyDisplay(row)}</span>
+          <InvoiceReasonStamp reason={invoiceReasonFor(row)} />
+          <button
+            type="button"
+            onClick={() => onFocusCustomer?.(partyDisplay(row))}
+            title="Show only this customer"
+            className="font-medium text-sm truncate text-left hover:underline"
+          >
+            {partyDisplay(row)}
+          </button>
         </div>
         <div className="text-right">
+          {rowCycle(row) ? (
+            <button
+              type="button"
+              onClick={() => onFocusCycle?.(rowCycle(row)!)}
+              title={`Billing cycle ${cycleLabel(rowCycle(row)!, false)} — click to show only this cycle`}
+              className="mb-1 inline-block rounded-md bg-primary px-2.5 py-0.5 text-xs font-semibold tracking-wide text-primary-foreground hover:opacity-90"
+            >
+              {cycleLabel(rowCycle(row)!, true)}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onFocusCycle?.(ONE_OFF_CYCLE)}
+              title="No billing cycle — click to show only one-off invoices"
+              className="mb-1 inline-block rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-900 hover:bg-violet-100"
+            >
+              One-off{row.statement_created_at ? ` · ${formatDate(row.statement_created_at)}` : ""}
+            </button>
+          )}
           <div className="font-medium tabular-nums text-sm">
             {formatCurrency(row.statement_total_amount)}
           </div>
@@ -1873,7 +2236,11 @@ const InboxRowItem = memo(function InboxRowItem({
           >
             {bridgeStatus.label}
           </span>
-          {row.period_start && row.period_end && (
+          {(row.line_items?.statement_type as string | null) === "reimbursement" ? (
+            <span className="px-1.5 py-0.5 rounded border bg-violet-50 text-violet-900 border-violet-200" title="Purchase re-billed to the customer at cost — no billing period">
+              Reimbursement
+            </span>
+          ) : row.period_start && row.period_end && (
             <span className="text-muted-foreground">
               {row.period_start} → {row.period_end}
             </span>
@@ -1905,6 +2272,9 @@ const InboxRowItem = memo(function InboxRowItem({
             <span className="truncate">{displayAddress}</span>
           </div>
         )}
+
+        {/* ── Note the requester left for accounts (e.g. reimbursement billing) ── */}
+        {accountsNoteFor(row) && <AccountsNote note={accountsNoteFor(row)!} compact />}
 
         {/* ── Lifecycle tracker ── */}
         <InboxRowLifecycleTracker row={row} />
@@ -2021,15 +2391,16 @@ const InboxRowItem = memo(function InboxRowItem({
           {canUpload && !isClosed && !!row.invoice && !row.gst_waived_at
             && (currentUserRole === "accounts" || currentUserRole === "admin")
             && !waivePromptOpen && (
-            <button
-              type="button"
-              onClick={() => setWaivePromptOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-50"
-              title="This ad-hoc invoice actually collected a security deposit — recategorize it and close without a Tally GST invoice"
-            >
-              <Receipt className="h-3 w-3" />
-              Mark as deposit — no GST
-            </button>
+            <ActionTip action={A.recategorizeDeposit}>
+              <button
+                type="button"
+                onClick={() => setWaivePromptOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-green-300 text-green-800 hover:bg-green-50"
+              >
+                <Receipt className="h-3 w-3" />
+                Mark as deposit — no GST
+              </button>
+            </ActionTip>
           )}
           {waivePromptOpen && (
             <div className="col-span-2 w-full rounded border border-green-200 bg-green-50/50 p-2 space-y-2">
@@ -2074,65 +2445,103 @@ const InboxRowItem = memo(function InboxRowItem({
             </div>
           )}
           {canSend && (
-            <button
-              type="button"
-              onClick={onSend}
-              disabled={sending}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
-            >
-              {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-              {sending ? "Sending…" : "Retry send"}
-            </button>
+            <ActionTip action={A.sendInvoice}>
+              <button
+                type="button"
+                onClick={onSend}
+                disabled={sending}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
+              >
+                <SizeDot action={A.sendInvoice} />
+                {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                {sending ? "Sending…" : "Retry send"}
+              </button>
+            </ActionTip>
+          )}
+          {canReplace && !isClosed && (
+            <ActionTip action={A.replaceInvoice}>
+              <button
+                type="button"
+                onClick={onToggle}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted"
+                aria-expanded={expanded}
+              >
+                {expanded ? <><ChevronUp className="h-3 w-3" /> Close</> : <><SizeDot action={A.replaceInvoice} /><Upload className="h-3 w-3" /> Replace invoice</>}
+              </button>
+            </ActionTip>
           )}
           {canUploadCreditNote && (
-            <button
-              type="button"
-              onClick={() => setCreditNoteOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700"
-              title="Upload the credit note issued in Tally to cancel this GST invoice"
-            >
-              <Upload className="h-3 w-3" />
-              Upload credit note
-            </button>
+            <ActionTip action={A.uploadCreditNote}>
+              <button
+                type="button"
+                onClick={() => setCreditNoteOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700"
+              >
+                <Upload className="h-3 w-3" />
+                Upload credit note
+              </button>
+            </ActionTip>
           )}
           {cancelling && !canUploadCreditNote && (
             <span className="text-xs text-red-800">Awaiting credit note from Accounts</span>
           )}
           {canRecordPayment && (
-            <button
-              type="button"
-              onClick={onRecordPayment}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90"
-              title="Record bank transfer / UPI payment received from customer"
-            >
-              <IndianRupee className="h-3 w-3" />
-              Record payment
-            </button>
+            <ActionTip action={A.recordPayment}>
+              <button
+                type="button"
+                onClick={onRecordPayment}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90"
+              >
+                <SizeDot action={A.recordPayment} />
+                <IndianRupee className="h-3 w-3" />
+                Record payment
+              </button>
+            </ActionTip>
           )}
           {canMarkAccounted && (
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={closing}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-              title="Payment already collected via PI — mark GST invoice as accounted"
-            >
-              {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {closing ? "Saving…" : "Mark as accounted"}
-            </button>
+            <ActionTip action={A.markAccounted}>
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.markAccounted} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                {closing ? "Saving…" : "Mark as accounted"}
+              </button>
+            </ActionTip>
+          )}
+          {isClosed && onReopen && (
+            <ActionTip action={A.reopenAccounted}>
+              <button
+                type="button"
+                onClick={onReopen}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.reopenAccounted} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                {closing ? "Reopening…" : "Reopen"}
+              </button>
+            </ActionTip>
           )}
           {isClosed && row.latest_upload && (
             <div className="flex flex-col items-end gap-0.5">
-              <button
-                type="button"
-                onClick={onResend}
-                disabled={resending}
-                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-                title="Resend the GST invoice email to the customer"
-              >
-                {resending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                {resending ? "Sending…" : "Resend email"}
-              </button>
+              <div className="flex items-center gap-1">
+                <ActionTip action={A.resendEmail}>
+                  <button
+                    type="button"
+                    onClick={onResend}
+                    disabled={resending}
+                    className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+                  >
+                    <SizeDot action={A.resendEmail} />
+                    {resending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                    {resending ? "Sending…" : "Resend email"}
+                  </button>
+                </ActionTip>
+              </div>
               {sentConfirmed ? (
                 <span className="text-[10px] text-green-700 flex items-center gap-0.5">
                   <Check className="h-3 w-3" /> Sent successfully
@@ -2170,9 +2579,10 @@ const InboxRowItem = memo(function InboxRowItem({
           onClose={() => setCreditNoteOpen(false)}
         />
       )}
-      {expanded && canUpload && (
+      {expanded && (canUpload || canReplace) && (
         <TallyInboxUploadForm
           row={row}
+          replace={canReplace}
           onUploaded={onUploaded}
           onCancel={onCancelUpload}
         />
@@ -2242,6 +2652,8 @@ function BookingPaymentPill({ confirmations }: { confirmations: BookingPaymentCo
   }
   const latest = confirmations[0];
   const ref = latest.razorpay_payment_id ?? latest.payment_reference;
+  // A booking paid in two goes (e.g. UPI, then cash for an extra) must not read as just the last mode.
+  const modeLabels = [...new Set(confirmations.map((c) => paymentModeLabel(c.payment_mode)))];
 
   const handleViewScreenshot = async () => {
     setLoading(true);
@@ -2260,7 +2672,7 @@ function BookingPaymentPill({ confirmations }: { confirmations: BookingPaymentCo
     <>
       <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-green-50 text-green-800 border border-green-200 flex-shrink-0">
         <CheckCircle2 className="h-2.5 w-2.5" />
-        Paid · {paymentModeLabel(latest.payment_mode)}{ref ? ` · ${ref.slice(-8)}` : ""}
+        Paid · {modeLabels.join(" + ")}{modeLabels.length === 1 && ref ? ` · ${ref.slice(-8)}` : ""}
         {latest.screenshot_path && (
           <button
             type="button"
@@ -2640,7 +3052,8 @@ function BookingInboxRowItem({
   const agingClass =
     aging >= AGING_ESCALATE_HOURS ? "text-red-700" : aging >= 24 ? "text-amber-700" : "text-muted-foreground";
 
-  const canUpload = row.handoff_state === "gst_to_issue";
+  // A held row waits for an unpaid extra on the booking; it releases by itself once paid.
+  const canUpload = row.handoff_state === "gst_to_issue" && !row.held_reason;
   const canSend = row.handoff_state === "ready_to_send" && !row.has_discrepancy;
   const canMarkDone = row.handoff_state === "ready_to_send";
   const hasUpload = row.latest_upload !== null;
@@ -2660,6 +3073,11 @@ function BookingInboxRowItem({
             <CalendarDays className="h-2.5 w-2.5" />
             Booking
           </span>
+          {row.task_kind === "supplement" && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 flex-shrink-0">
+              Supplement
+            </span>
+          )}
           <BookingPaymentPill confirmations={row.payment_confirmations} />
           <span className="font-medium text-sm truncate">{partyName}</span>
         </div>
@@ -2672,11 +3090,18 @@ function BookingInboxRowItem({
           <span className="font-mono">{row.booking_number ?? "(no number)"}</span>
           {row.space_name && <span> · {row.space_name}</span>}
           {row.booking_date && <span> · {row.booking_date}</span>}
-          <span> · {row.handoff_state === "gst_to_issue" ? "GST to issue" : row.handoff_state === "ready_to_send" ? "Ready to send" : "Complete"}</span>
+          <span> · {row.held_reason ? "On hold" : row.handoff_state === "gst_to_issue" ? "GST to issue" : row.handoff_state === "ready_to_send" ? "Ready to send" : "Complete"}</span>
         </div>
         <div className={`text-xs ${agingClass} text-right`}>
           {aging < 1 ? "just now" : aging < 24 ? `${aging}h ago` : `${Math.floor(aging / 24)}d ago`}
         </div>
+
+        {row.held_reason && (
+          <div className="col-span-2 text-xs rounded border border-amber-200 bg-amber-50 text-amber-800 px-2.5 py-1.5">
+            {row.held_reason}. Collect it on{" "}
+            <a className="underline font-medium" href={`/bookings/${row.booking_id}`}>the booking</a>; this row releases by itself once it is paid.
+          </div>
+        )}
 
         {/* Line 3: GSTIN + IRN pill */}
         <div className="col-span-2 flex items-center gap-1.5 flex-wrap text-[11px]">
@@ -2796,6 +3221,9 @@ function BookingInboxRowItem({
                       : a.quantity > 1
                         ? ` × ${a.quantity}`
                         : ""}
+                    <span className="block text-[10px]">
+                      GST {formatCurrency(a.gst_amount)} @ {a.gst_rate}% · incl. {formatCurrency(a.total_with_gst)}
+                    </span>
                   </td>
                   <td className="text-right tabular-nums">{formatCurrency(a.amount)}</td>
                 </tr>
@@ -2892,27 +3320,32 @@ function BookingInboxRowItem({
             </button>
           )}
           {canSend && (
-            <button
-              type="button"
-              onClick={onSend}
-              disabled={sending}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
-            >
-              {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-              {sending ? "Sending…" : "Save & send"}
-            </button>
+            <ActionTip action={A.bookingSend}>
+              <button
+                type="button"
+                onClick={onSend}
+                disabled={sending}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-foreground text-background hover:opacity-90 disabled:opacity-50"
+              >
+                <SizeDot action={A.bookingSend} />
+                {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                {sending ? "Sending…" : "Save & send"}
+              </button>
+            </ActionTip>
           )}
           {canMarkDone && (
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={closing}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
-              title="Mark as done without sending email"
-            >
-              {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {closing ? "Closing…" : "Mark as done"}
-            </button>
+            <ActionTip action={A.bookingMarkComplete}>
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={closing}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border hover:bg-muted disabled:opacity-50"
+              >
+                <SizeDot action={A.bookingMarkComplete} />
+                {closing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                {closing ? "Closing…" : "Mark as done"}
+              </button>
+            </ActionTip>
           )}
           {isClosed && hasUpload && (
             <div className="flex flex-col items-end gap-0.5">
@@ -2938,15 +3371,16 @@ function BookingInboxRowItem({
             </div>
           )}
           {currentUserRole === "admin" && !row.is_voided && !voidPromptOpen && (
-            <button
-              type="button"
-              onClick={() => setVoidPromptOpen(true)}
-              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
-              title="Exclude this booking's Tally task from the open worklist (test/bad data) — does not touch the booking or payment"
-            >
-              <X className="h-3 w-3" />
-              Void
-            </button>
+            <ActionTip action={A.bookingVoid}>
+              <button
+                type="button"
+                onClick={() => setVoidPromptOpen(true)}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
+              >
+                <X className="h-3 w-3" />
+                Void
+              </button>
+            </ActionTip>
           )}
           {voidPromptOpen && (
             <div className="flex items-center gap-1.5 w-full">

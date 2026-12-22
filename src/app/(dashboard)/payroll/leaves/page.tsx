@@ -211,6 +211,9 @@ export default function LeavesPage() {
                     <Badge className={`text-xs ${LEAVE_STATUS_COLORS[lr.status]}`}>
                       {LEAVE_STATUS_LABELS[lr.status]}
                     </Badge>
+                    {lr.status === "rejected" && lr.review_note && (
+                      <p className="mt-1 text-xs text-red-700 max-w-[220px] mx-auto">{lr.review_note}</p>
+                    )}
                   </td>
                   {tab === "pending" && (
                     <td className="px-4 py-3">

@@ -1,7 +1,13 @@
 import { isDeadBillStatus } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { attachPurchasePos } from "@/lib/procurement/amc-asset-receipts";
+import type { AssetForAmc } from "@/lib/procurement/amc-received";
 import { computeAmcCommitted } from "@/lib/procurement/amc-budget";
+import { amcReportState } from "@/lib/procurement/amc-report-state";
+import { hidesAmcAmounts, withoutAmounts } from "@/lib/procurement/amc-access";
+import { loadRepairBills } from "@/lib/procurement/amc-repair-bill-server";
+import { repairStage } from "@/lib/procurement/amc-repair-bill";
 
 function getCurrentFY(date = new Date()): number {
   const month = date.getMonth() + 1;
@@ -38,20 +44,22 @@ export async function GET(request: NextRequest) {
   let query = supabase
     .from("purchase_orders")
     .select(`
-      id, po_number, po_type, status, amc_status,
-      billing_cycle, cycle_count, unit_cost_per_cycle,
+      id, po_number, po_type, status, amc_status, amc_terminated_at,
+      billing_cycle, cycle_count, opening_cycles, unit_cost_per_cycle, cycle_split_after, previous_billing_cycle, previous_unit_cost_per_cycle,
       amc_start_date, amc_end_date,
       amc_visits_covered, amc_visits_used,
       amc_contact_name, amc_helpline_number, amc_contact_email,
       amc_scope_covered, amc_scope_exclusions,
+      service_start_date,
       total_ordered_amount, created_at,
       procurement_vendors(id, name),
       locations(id, name),
       companies(id, name, brand_name),
       purchase_requests(id, pr_number, department, expenditure_type),
-      purchase_order_items(id, item_name, unit, linked_asset_id, linked_asset:facility_assets(id, name, asset_code)),
-      vendor_bills(id, payment_status, approval_status),
-      linked_asset:facility_assets!purchase_orders_linked_asset_id_fkey(id, name, asset_code)
+      purchase_order_items(id, item_name, unit, linked_asset_id, linked_asset:facility_assets(id, name, asset_code, serial_number, location_id, lifecycle_stage, procurement_po_id)),
+      vendor_bills(id, payment_status, approval_status, service_report_id),
+      po_service_reports(id, cycle_number, service_date, period_from, period_to, report_file_url),
+      linked_asset:facility_assets!purchase_orders_linked_asset_id_fkey(id, name, asset_code, serial_number, location_id, lifecycle_stage, procurement_po_id)
     `)
     .order("created_at", { ascending: false });
 
@@ -75,12 +83,14 @@ export async function GET(request: NextRequest) {
 
   // Recompute live amc_status for each row
   const today = new Date();
+  const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(today);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   amcRows = amcRows.map((r: any) => {
-    const computed = computeAmcStatus(
-      r.amc_start_date, r.amc_end_date, r.amc_visits_covered, r.amc_visits_used ?? 0, today
-    );
-    const { vendor_bills: bills, ...rest } = r;
+    // A termination overrides the date maths, as it does on the contract page.
+    const computed = r.amc_terminated_at
+      ? "terminated"
+      : computeAmcStatus(r.amc_start_date, r.amc_end_date, r.amc_visits_covered, r.amc_visits_used ?? 0, today);
+    const { vendor_bills: bills, po_service_reports: reports, ...rest } = r;
     // Rejected bills do not consume a billing cycle — that cycle is still unbilled.
     // Matches the cap enforced when a bill is created.
     const liveBills = (bills ?? []).filter(
@@ -91,17 +101,25 @@ export async function GET(request: NextRequest) {
       amc_status: computed,
       payment_state: computePaymentState(liveBills),
       bills_raised: liveBills.length,
+      service_reports: [...(reports ?? [])].sort((a, b) => a.cycle_number - b.cycle_number),
+      report_state: amcReportState(r, reports ?? [], bills ?? [], todayIst),
     };
   });
 
   // Apply filters
-  if (amcStatus) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    amcRows = amcRows.filter((r: any) => r.amc_status === amcStatus);
-  }
   if (locationId) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     amcRows = amcRows.filter((r: any) => r.location_id === locationId);
+  }
+  // Terminated AMCs live on their own tab: the default list is the contracts still in use.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const terminatedCount = amcRows.filter((r: any) => r.amc_status === "terminated").length;
+  if (amcStatus) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    amcRows = amcRows.filter((r: any) => r.amc_status === amcStatus);
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    amcRows = amcRows.filter((r: any) => r.amc_status !== "terminated");
   }
 
   // ── AMC annual budget summary (for budget banner on the page) ────────────
@@ -149,7 +167,56 @@ export async function GET(request: NextRequest) {
     };
   }
 
-  return NextResponse.json({ data: amcRows, budget: budgetSummary });
+  // Warning data only: where each linked asset was bought and whether its goods arrived.
+  const linkedAssets = (amcRows as unknown as Array<{ linked_asset?: AssetForAmc | null; purchase_order_items?: Array<{ linked_asset?: AssetForAmc | null }> }>)
+    .flatMap((r) => [r.linked_asset, ...(r.purchase_order_items ?? []).map((i) => i.linked_asset)])
+    .filter(Boolean) as AssetForAmc[];
+  await attachPurchasePos(supabase, linkedAssets);
+
+  // Breakdowns still needing someone: no vendor report yet, cover to confirm, or not covered
+  // (a separate bill is due). A failure here, such as the columns not existing yet, only
+  // hides the chips; it must never take the list down.
+  const poIds = (amcRows as Array<{ id: string }>).map((r) => r.id);
+  const openBreakdowns = new Map<string, unknown[]>();
+  if (poIds.length) {
+    const { data: bds, error: bdError } = await supabase
+      .from("amc_service_events")
+      .select("id, po_id, event_date, issue_description, cover_status, asset:facility_assets!amc_service_events_asset_id_fkey(asset_code, name)")
+      .in("po_id", poIds)
+      .eq("event_type", "breakdown")
+      .is("voided_at", null)
+      .or("cover_status.is.null,cover_status.neq.covered")
+      .order("event_date", { ascending: false });
+    if (!bdError) {
+      const repairBills = await loadRepairBills((bds ?? []).filter((b) => b.cover_status === "not_covered").map((b) => b.id));
+      for (const b0 of bds ?? []) {
+        const bills = repairBills.get(b0.id) ?? [];
+        // Once its repair bill is paid a not-covered breakdown has nothing left to do.
+        if (b0.cover_status === "not_covered" && repairStage(bills) === "paid") continue;
+        const b = { ...b0, repair_bills: bills };
+        const list = openBreakdowns.get(b.po_id) ?? [];
+        list.push(b);
+        openBreakdowns.set(b.po_id, list);
+      }
+    }
+  }
+  // Visits logged without a report file. They never hold up payment, but are shown on the To do tab.
+  const noReport = new Map<string, number>();
+  if (poIds.length) {
+    const { data: evs } = await supabase
+      .from("amc_service_events")
+      .select("po_id, event_type, report_file_url, voided_at")
+      .in("po_id", poIds)
+      .in("event_type", ["preventive", "annual_service"])
+      .is("report_file_url", null)
+      .is("voided_at", null);
+    for (const e of evs ?? []) noReport.set(e.po_id, (noReport.get(e.po_id) ?? 0) + 1);
+  }
+  const withProgress = (amcRows as unknown as Array<Record<string, unknown> & { id: string }>).map((r) => ({ ...r, visits_without_report: noReport.get(r.id) ?? 0 }));
+  const withBreakdowns = withProgress.map((r) => ({ ...r, breakdowns: openBreakdowns.get(r.id) ?? [] }));
+
+  const data = hidesAmcAmounts(dbUser.role) ? withBreakdowns.map(withoutAmounts) : withBreakdowns;
+  return NextResponse.json({ data, budget: budgetSummary, terminated_count: terminatedCount });
 }
 
 /**

@@ -1,5 +1,7 @@
 "use client";
 
+import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
+import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
 import { use, useState, useEffect, useCallback } from "react";
@@ -43,6 +45,7 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import type { VendorBillDocument } from "@/types";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge } from "@/components/procurement/pre-approved-badge";
 
 // ── GST slab validator ────────────────────────────────────────────────────────
 
@@ -83,11 +86,14 @@ type ChainData = {
     id: string; bill_number: string; invoice_number: string | null;
     edit_count?: number | null; last_edited_at?: string | null; last_edit_summary?: string | null;
     invoice_date: string; due_date: string | null; total_amount: number;
-    amount_paid: number; payment_status: string; approval_status: string;
+    amount_paid: number; payment_status: string; approval_status: string; auto_approved?: boolean | null;
     payment_mode: string | null; payment_reference: string | null; payment_date: string | null;
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null; approval_code: string | null;
     approved_amount: number | null;
+    /** Accepted vendor deductions snapshotted at approval; they lower the payable ceiling. */
+    deduction_amount?: number | null;
+    deduction_gst?: number | null;
     approved_amount_note: string | null;
     approved_amount_reason: string | null;
     gst_rate: number | null;
@@ -423,7 +429,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
       // total_amount = base (pre-GST). gst_amount is additive. Ceiling = approved_base + gst_amount.
       const gstAmtPrefill = Number(data.bill.gst_amount ?? 0);
       const totalAmtPrefill = Number(data.bill.total_amount ?? 0);
-      const approvedCeiling = Number(data.bill.approved_amount ?? totalAmtPrefill) + gstAmtPrefill;
+      const approvedCeiling = billPayableCeiling({ ...data.bill, total_amount: totalAmtPrefill }, gstAmtPrefill);
       const approvedOutstandingPrefill = Math.max(0, approvedCeiling - Number(data.bill.amount_paid ?? 0));
       if (approvedOutstandingPrefill > 0) setPayAmount(String(Math.round(approvedOutstandingPrefill)));
       // If a bill edit cleared gst_set_at, pre-fill the inline GST input so the
@@ -483,6 +489,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
         setTdsRate(rate);
         setTdsRateMin(json.pan_available ? (json.section?.rate_min ?? rate) : 20);
         setTdsRateMax(json.pan_available ? (json.section?.rate_max ?? rate) : 20);
+        // Accepted vendor deductions (credit notes etc.) lower the taxable value: pre-fill the net base.
+        const dedBase = Number(chain.bill.deduction_amount ?? 0);
+        if (dedBase > 0) {
+          setTdsBaseAmount(String(Math.max(0, Number(chain.bill.approved_amount ?? chain.bill.total_amount) - dedBase)));
+        }
       } else {
         setTdsApplicable(false);
         setTdsEnabled(false);
@@ -495,14 +506,13 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
   const vendor = chain?.vendor;
   const billGstAmount = bill ? Number(bill.gst_amount ?? 0) : 0;
   // Effective total = pre-GST base + GST (additive). This is what was actually due.
-  const outstanding = bill ? Math.max(0, Number(bill.total_amount) + billGstAmount - Number(bill.amount_paid ?? 0)) : 0;
+  // Net of accepted vendor deductions (credit notes, discounts, damage recoveries).
+  const outstanding = bill ? Math.max(0, Number(bill.total_amount) + billGstAmount - Number(bill.deduction_amount ?? 0) - Number(bill.deduction_gst ?? 0) - Number(bill.amount_paid ?? 0)) : 0;
   // True when a GST value is typed in the input but Apply has not been clicked yet
   const hasUnappliedGst = parseFloat(inlineGstAmount) > 0 && billGstAmount === 0;
   // total_amount IS the base (pre-GST). gst_amount is additive on top.
   const billBaseAmount = bill ? Number(bill.total_amount ?? 0) : 0;
-  const approvedCeiling = bill
-    ? Number(bill.approved_amount ?? billBaseAmount) + billGstAmount
-    : 0;
+  const approvedCeiling = bill ? billPayableCeiling({ ...bill, total_amount: billBaseAmount }, billGstAmount) : 0;
   const approvedOutstanding = bill ? Math.max(0, approvedCeiling - Number(bill.amount_paid ?? 0)) : 0;
   const isPartialApproval = bill ? (bill.approved_amount !== null && Number(bill.approved_amount) < billBaseAmount) : false;
   const balancePendingApproval = isPartialApproval && bill ? billBaseAmount - Number(bill.approved_amount ?? 0) : 0;
@@ -581,7 +591,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
         const { data } = await chainRes.json();
         setChain(data);
         const gstAmtNew = Number(data.bill.gst_amount ?? 0);
-        const newCeiling = Number(data.bill.approved_amount ?? data.bill.base_amount ?? data.bill.total_amount) + gstAmtNew;
+        const newCeiling = billPayableCeiling({ ...data.bill, approved_amount: data.bill.approved_amount ?? data.bill.base_amount ?? data.bill.total_amount }, gstAmtNew);
         const newOutstanding = Math.max(0, newCeiling - Number(data.bill.amount_paid ?? 0));
         if (newOutstanding > 0) setPayAmount(String(Math.round(newOutstanding)));
       }
@@ -907,6 +917,8 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
         />
       )}
 
+      <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={isFullyPaid} />
+
       {/* Header */}
       <div className="flex items-start gap-3">
         <Button variant="ghost" size="sm" className="h-8 w-8 p-0 mt-0.5" onClick={() => router.push("/accounting?tab=vendor-payments")}>
@@ -916,7 +928,12 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold">{bill.bill_number}</h1>
             <BillEditedBadge editCount={bill.edit_count} editedAt={bill.last_edited_at} summary={bill.last_edit_summary} />
-            <Badge className="bg-green-100 text-green-800 border-0">Approved</Badge>
+            {bill.approval_status === "approved" ? (
+              <Badge className="bg-green-100 text-green-800 border-0">Approved</Badge>
+            ) : (
+              <Badge className="bg-red-100 text-red-800 border-0 capitalize">{bill.approval_status}</Badge>
+            )}
+            <PreApprovedBadge bill={bill} />
             <Badge className={`${PAYMENT_STATUS_COLORS[bill.payment_status]} border-0`}>
               {bill.payment_status === "unpaid" ? "Unpaid" : bill.payment_status === "partially_paid" ? "Partially Paid" : "Paid"}
             </Badge>
@@ -942,7 +959,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
           {!isFullyPaid && (
             <p className="text-sm text-amber-700 font-medium">₹{outstanding.toLocaleString("en-IN")} outstanding</p>
           )}
-          {!isFullyPaid && canRecordPayment && !isOnHold && (
+          {!isFullyPaid && canRecordPayment && !isOnHold && bill.approval_status === "approved" && (
             <Button size="sm" onClick={openPaymentDialog} className="gap-1.5">
               <CreditCard className="h-3.5 w-3.5" />
               Record Payment
@@ -1045,7 +1062,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
       )}
 
       {/* GST Status Card — always visible to payment-capable roles */}
-      {canRecordPayment && !isFullyPaid && (
+      {canRecordPayment && !isFullyPaid && bill.approval_status === "approved" && (
         <div className={`rounded-lg border p-3 text-sm space-y-2 ${
           billGstAmount > 0 || bill.gst_zero_confirmed
             ? "bg-blue-50 border-blue-200"
@@ -1648,6 +1665,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
           )}
 
           <div className="space-y-4 py-1">
+            {Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0) > 0 && (
+              <div className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-900" data-testid="payment-accepted-deductions">
+                Accepted vendor deductions of <strong>{formatCurrency(Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0))}</strong> (credit notes, discounts, damage recoveries) are already taken off. Pay only the net amount below; see the bill&apos;s Discounts &amp; credit notes for the proof.
+              </div>
+            )}
             {/* GST Breakdown Banner — always visible */}
             {billGstAmount > 0 ? (
               <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-sm space-y-1">
@@ -2008,6 +2030,11 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
                       placeholder="Amount excl. GST"
                       className="h-8 text-xs"
                     />
+                    {Number(bill?.deduction_amount ?? 0) > 0 && (
+                      <p className="text-[10px] text-blue-700">
+                        Net of {formatCurrency(Number(bill?.deduction_amount))} accepted deductions (credit notes, discounts). Change it if the vendor&apos;s credit note says otherwise.
+                      </p>
+                    )}
                   </div>
 
                   <div className="col-span-2 rounded bg-blue-100/60 px-3 py-2 text-xs space-y-0.5">

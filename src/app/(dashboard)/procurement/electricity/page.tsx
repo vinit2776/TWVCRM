@@ -3,11 +3,12 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
 import type { SetupGap } from "@/lib/electricity-setup-checks";
-import { Plus, Zap, CheckCircle2, ChevronDown, ChevronUp, Trash2, AlertTriangle, Send, Eye, Pencil, RotateCcw } from "lucide-react";
+import { Plus, Zap, CheckCircle2, ChevronDown, ChevronUp, Trash2, AlertTriangle, Send, Eye, Pencil, RotateCcw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
@@ -31,6 +32,8 @@ import { TableSkeleton } from "@/components/shared/loading-skeleton";
 import { BillingModeTag } from "@/components/billing/billing-mode-tag";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { toast } from "sonner";
+import { LandlordInvoiceField, gstRateFromInvoice, useDuplicateWarning, useLandlordInvoice } from "@/components/electricity/landlord-invoice";
+import type { ExtractedInvoice, SuggestionField } from "@/lib/procurement/invoice-check";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 
@@ -122,6 +125,10 @@ interface EbBill {
   bill_month: number;
   bill_year: number;
   status: "draft" | "invoiced" | "revised";
+  /** Set while an admin's rejection waits for the creator to fix and resend the draft. */
+  rejection_reason?: string | null;
+  rejected_at?: string | null;
+  created_by?: string | null;
   landlord_bill_number?: string | null;
   landlord_bill_date?: string | null;
   landlord_total_amount: number;
@@ -187,12 +194,17 @@ export default function ElectricityBillsPage() {
   // dismissed by some browsers (and embedded views), which made the buttons do nothing.
   const [pendingAction, setPendingAction] = useState<{ kind: "approve" | "revise" | "send"; id: string; label: string; detail?: string; title?: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; billSide: "landlord" | "customer"; label: string } | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{ id: string; label: string } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectBusy, setRejectBusy] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [actingOnCustomerBill, setActingOnCustomerBill] = useState<string | null>(null);
   const [previewsByBillId, setPreviewsByBillId] = useState<Record<string, ApprovalPreviewItem[] | "loading">>({});
 
   // Form state
   const [locations, setLocations] = useState<Location[]>([]);
   const [locCfg, setLocCfg] = useState<LocationConfig | null>(null);
+  const [landlordVendor, setLandlordVendor] = useState<{ id: string; name: string } | null>(null);
   const [mappedContracts, setMappedContracts] = useState<MappedContract[] | null>(null);
   const [form, setForm] = useState({
     location_id: "",
@@ -206,6 +218,22 @@ export default function ElectricityBillsPage() {
   });
   const [lines, setLines] = useState<EbLine[]>([emptyLine()]);
   const [submitting, setSubmitting] = useState(false);
+
+  // If the invoice prints GST, switch the landlord-GST toggle on (and take its rate); the person can still change it.
+  const onInvoiceRead = useCallback((extracted: ExtractedInvoice) => {
+    // Take the number and date off the invoice when they have not been typed yet.
+    setForm((f) => ({
+      ...f,
+      landlord_bill_number: f.landlord_bill_number || extracted.invoiceNumber || "",
+      landlord_bill_date: f.landlord_bill_date || extracted.invoiceDate || "",
+    }));
+    const rate = gstRateFromInvoice(extracted);
+    if (rate === null) return;
+    setForm((f) => ({ ...f, landlord_gst_applicable: true, landlord_gst_rate: rate }));
+    toast.message(`The invoice shows GST — switched on at ${rate}%. Change it below if that's wrong.`);
+  }, []);
+  const invoice = useLandlordInvoice(onInvoiceRead);
+  const duplicateWarning = useDuplicateWarning(form.location_id, form.landlord_bill_number);
 
   const fetchBills = useCallback(async () => {
     setLoading(true);
@@ -280,12 +308,13 @@ export default function ElectricityBillsPage() {
 
   const handleLocationChange = async (locId: string) => {
     setForm((f) => ({ ...f, location_id: locId }));
-    if (!locId) { setLocCfg(null); setMappedContracts(null); return; }
+    if (!locId) { setLocCfg(null); setLandlordVendor(null); setMappedContracts(null); return; }
     const res = await fetch(`/api/locations/${locId}/electricity-config`);
     if (res.ok) {
       const json = await res.json();
       const cfg = json.data as LocationConfig | null;
       setLocCfg(cfg);
+      setLandlordVendor((json.landlord_vendor as { id: string; name: string } | null) ?? null);
       setMappedContracts((json.mapped_contracts as MappedContract[] | undefined) ?? []);
       // Pre-fill line rates from location config
       if (cfg) {
@@ -328,6 +357,25 @@ export default function ElectricityBillsPage() {
     : 0;
   const landlordPayableTotal = grandTotal + landlordGstAmount;
 
+  const enteredForCheck = useMemo(
+    () => ({
+      invoiceNumber: form.landlord_bill_number,
+      invoiceDate: form.landlord_bill_date,
+      vendorName: landlordVendor?.name ?? null,
+      amount: grandTotal > 0 ? grandTotal : null,
+      gstAmount: form.landlord_gst_applicable && landlordGstAmount > 0 ? landlordGstAmount : null,
+    }),
+    [form.landlord_bill_number, form.landlord_bill_date, form.landlord_gst_applicable, grandTotal, landlordGstAmount, landlordVendor],
+  );
+
+  // Bill number and date can be taken straight from the invoice; the amounts are built from the lines, so a
+  // difference there is fixed in the lines (the card still shows what the invoice says).
+  const applyInvoiceSuggestion = useCallback((field: SuggestionField, value: string) => {
+    if (field === "invoiceNumber") setForm((f) => ({ ...f, landlord_bill_number: value }));
+    else if (field === "invoiceDate") setForm((f) => ({ ...f, landlord_bill_date: value }));
+    else toast.message("The amount is built from the line items below — adjust the units or rates to match the invoice.");
+  }, []);
+
   const addLine = () =>
     setLines((ls) => [...ls, { line_type: "other", label: "", amount: 0, sort_order: ls.length }]);
 
@@ -364,12 +412,17 @@ export default function ElectricityBillsPage() {
     setDialogOpen(false);
     setEditingBillId(null);
     setLines([emptyLine()]);
+    invoice.clear();
     setForm({ location_id: "", bill_month: new Date().getMonth() + 1, bill_year: new Date().getFullYear(), landlord_bill_number: "", landlord_bill_date: "", notes: "", landlord_gst_applicable: false, landlord_gst_rate: 18 });
   };
 
   const handleSubmit = async () => {
     if (!form.location_id) { toast.error("Select a location"); return; }
     if (lines.length === 0) { toast.error("Add at least one line"); return; }
+    if (!editingBillId && !invoice.file) { toast.error("Upload the landlord's invoice first — it is used to check what you entered"); return; }
+    if (!editingBillId) { const blocked = invoice.blockedReason(enteredForCheck, duplicateWarning); if (blocked) { toast.error(blocked); return; } }
+    // Editing keeps the invoice on file unless a corrected one is chosen; that one is checked like a new capture.
+    if (editingBillId && invoice.file) { const blocked = invoice.blockedReason(enteredForCheck); if (blocked) { toast.error(blocked); return; } }
     setSubmitting(true);
     const linesPayload = lines.map((l) => ({
       line_type: l.line_type,
@@ -380,6 +433,11 @@ export default function ElectricityBillsPage() {
       amount: l.line_type === "other" ? (l.amount ?? 0) : null,
       sort_order: l.sort_order,
     }));
+    let invoiceFileUrl: string | null = null;
+    if (!editingBillId || invoice.file) {
+      invoiceFileUrl = await invoice.upload();
+      if (!invoiceFileUrl) { setSubmitting(false); return; }
+    }
     const res = editingBillId
       ? await fetch(`/api/electricity-bills/${editingBillId}`, {
           method: "PATCH",
@@ -391,6 +449,7 @@ export default function ElectricityBillsPage() {
             landlord_gst_applicable: form.landlord_gst_applicable,
             landlord_gst_rate: form.landlord_gst_rate,
             lines: linesPayload,
+            ...(invoiceFileUrl ? { invoice_file_url: invoiceFileUrl, invoice_check: invoice.recordFor(enteredForCheck) } : {}),
           }),
         })
       : await fetch("/api/electricity-bills", {
@@ -401,6 +460,8 @@ export default function ElectricityBillsPage() {
             landlord_bill_number: form.landlord_bill_number || null,
             landlord_bill_date: form.landlord_bill_date || null,
             notes: form.notes || null,
+            invoice_file_url: invoiceFileUrl,
+            invoice_check: invoice.recordFor(enteredForCheck),
             lines: linesPayload,
           }),
         });
@@ -435,6 +496,33 @@ export default function ElectricityBillsPage() {
       toast.error(json.error || "Approval failed");
     }
     setApproving(null);
+  };
+
+  const handleReject = async () => {
+    if (!rejectTarget || !rejectReason.trim()) return;
+    setRejectBusy(true);
+    const res = await fetch(`/api/electricity-bills/${rejectTarget.id}/reject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: rejectReason.trim() }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setRejectBusy(false);
+    if (!res.ok) return void toast.error(json.error || "Could not reject");
+    toast.success("Rejected. Whoever captured it has been told why.");
+    setRejectTarget(null);
+    setRejectReason("");
+    fetchBills();
+  };
+
+  const handleResubmit = async (billId: string) => {
+    setResendingId(billId);
+    const res = await fetch(`/api/electricity-bills/${billId}/resubmit`, { method: "POST" });
+    const json = await res.json().catch(() => ({}));
+    setResendingId(null);
+    if (!res.ok) return void toast.error(json.error || "Could not send it again");
+    toast.success("Sent for approval again");
+    fetchBills();
   };
 
   const handleRevise = async (billId: string) => {
@@ -581,6 +669,7 @@ export default function ElectricityBillsPage() {
   const overallStage = (bill: EbBill) => {
     // "invoiced" is the stored status for an approved landlord bill; nothing has been
     // invoiced to a customer unless a customer bill exists, so say what it means.
+    if (bill.status === "draft" && bill.rejected_at) return { label: "Rejected — waiting for a fix", className: "bg-red-100 text-red-700" };
     if (bill.status === "draft") return { label: "Awaiting approval", className: STATUS_COLORS.draft };
     const cbs = bill.customer_bills ?? [];
     if (cbs.length === 0) {
@@ -712,6 +801,7 @@ export default function ElectricityBillsPage() {
   const nextAction = (bill: EbBill): NextAction | null => {
     if (bill.status === "revised") return null;
     const base = { target: null, since: bill.created_at ?? null, overdue: false, kind: "other" as const };
+    if (bill.status === "draft" && bill.rejected_at) return { ...base, since: bill.rejected_at, text: "Fix the bill and send it for approval again", owner: "Whoever captured it, or accounts, office admin, manager or admin", roles: ["admin", "manager", "accounts", "office_admin"], blocked: false };
     if (bill.status === "draft") return { ...base, kind: "approve", text: "Approve the bill", owner: "Admin, manager or accounts", roles: ["admin", "manager", "accounts"], blocked: false };
     const cbs = bill.customer_bills ?? [];
     if (cbs.length === 0) {
@@ -819,9 +909,9 @@ export default function ElectricityBillsPage() {
   // Accounts may approve (the API refuses when no customer contract is billable); Revise stays admin/manager.
   const canApproveBill = ["admin", "manager", "accounts"].includes(user?.role ?? "");
   const canManageCustomerBill = ["admin", "manager", "accounts"].includes(user?.role ?? "");
-  // Edit/Delete are corrections tools for mis-entered data — admin only,
-  // stricter than who's allowed to capture a bill in the first place.
-  const canEditBills = user?.role === "admin";
+  // Delete is a corrections tool for mis-entered data — admin only. Edit is also open to accounts,
+  // but only until the landlord invoice has any payment (the API enforces the same lock).
+  const canEditBills = ["admin", "accounts"].includes(user?.role ?? "");
   const canDeleteBills = user?.role === "admin";
 
   return (
@@ -1019,7 +1109,7 @@ export default function ElectricityBillsPage() {
                       }
                       return null;
                     })()}
-                    {canEditBills && bill.status === "draft" && (
+                    {canEditBills && bill.status === "draft" && !(bill.vendor_bill && (bill.vendor_bill.payment_status === "paid" || Number(bill.vendor_bill.amount_paid ?? 0) > 0)) && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -1029,7 +1119,30 @@ export default function ElectricityBillsPage() {
                         Edit
                       </Button>
                     )}
-                    {canApproveBill && bill.status === "draft" && (
+                    {bill.status === "draft" && bill.rejected_at && (
+                      <div className="w-full rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                        <p className="font-medium">Rejected on {formatDate(bill.rejected_at)}</p>
+                        <p className="text-xs">{bill.rejection_reason || "No reason was recorded."} Fix it if needed, then send it for approval again.</p>
+                      </div>
+                    )}
+                    {bill.status === "draft" && bill.rejected_at && (user?.id === bill.created_by || ["admin", "manager", "accounts", "office_admin"].includes(user?.role ?? "")) && (
+                      <Button size="sm" variant="outline" onClick={() => handleResubmit(bill.id)} disabled={resendingId === bill.id}>
+                        <Send className="mr-1.5 h-3.5 w-3.5" />
+                        {resendingId === bill.id ? "Sending…" : "Send for approval again"}
+                      </Button>
+                    )}
+                    {user?.role === "admin" && bill.bill_side === "landlord" && bill.status === "draft" && !bill.rejected_at && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-red-600 border-red-200 hover:bg-red-50"
+                        onClick={() => { setRejectReason(""); setRejectTarget({ id: bill.id, label: `${bill.locations?.name ?? "Bill"} — ${MONTH_NAMES[bill.bill_month - 1]} ${bill.bill_year}` }); }}
+                      >
+                        <XCircle className="mr-1.5 h-3.5 w-3.5" />
+                        Reject
+                      </Button>
+                    )}
+                    {canApproveBill && bill.status === "draft" && !bill.rejected_at && (
                       <Button
                         size="sm"
                         onClick={() => setPendingAction({ kind: "approve", id: bill.id, label: `${bill.locations?.name ?? "Bill"} — ${MONTH_NAMES[bill.bill_month - 1]} ${bill.bill_year}` })}
@@ -1439,6 +1552,13 @@ export default function ElectricityBillsPage() {
                 {locCfg?.service_number && (
                   <p className="text-xs text-muted-foreground">Meter: <span className="font-mono">{locCfg.service_number}</span></p>
                 )}
+                {form.location_id && locCfg && (
+                  landlordVendor ? (
+                    <p className="text-xs text-muted-foreground">Payable to (landlord): <span className="font-medium text-foreground">{landlordVendor.name}</span></p>
+                  ) : (
+                    <p className="text-xs text-amber-700">No landlord vendor is set for this location — saving will not create a payable in Acc Payables.</p>
+                  )
+                )}
                 {locCfg && !locCfg.enabled && (
                   <p className="text-xs text-destructive">Electricity billing is not enabled for this location.</p>
                 )}
@@ -1479,9 +1599,9 @@ export default function ElectricityBillsPage() {
                 />
               </div>
               <div className="space-y-1">
-                <Label>Bill number</Label>
+                <Label>Bill number <span className="text-red-500">*</span></Label>
                 <Input
-                  placeholder="Optional"
+                  placeholder="As printed on the invoice"
                   value={form.landlord_bill_number}
                   onChange={(e) => setForm((f) => ({ ...f, landlord_bill_number: e.target.value }))}
                 />
@@ -1645,6 +1765,8 @@ export default function ElectricityBillsPage() {
               </div>
             </div>
 
+            <LandlordInvoiceField invoice={invoice} duplicate={editingBillId ? null : duplicateWarning} entered={enteredForCheck} onApply={applyInvoiceSuggestion} replace={!!editingBillId} />
+
             <div className="space-y-1">
               <Label>Notes</Label>
               <Input
@@ -1699,6 +1821,25 @@ export default function ElectricityBillsPage() {
       {/* Delete confirmation — a dedicated dialog rather than window.confirm()
           so an accidental click can't cascade a real financial-record delete;
           the destructive button has to be deliberately clicked. */}
+      <Dialog open={!!rejectTarget} onOpenChange={(open) => !open && setRejectTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject electricity bill</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Reject <strong>{rejectTarget?.label}</strong>? It stays a draft, its vendor bill is rejected with it, and whoever captured it is told why so they can fix it and send it again.
+          </p>
+          <Textarea value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Reason (required)" rows={2} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRejectTarget(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={handleReject} disabled={rejectBusy || !rejectReason.trim()}>
+              <XCircle className="mr-1.5 h-3.5 w-3.5" />
+              {rejectBusy ? "Rejecting…" : "Reject"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>

@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { createAdminClient } from "@/lib/supabase/server";
+import { runSpaceMatch } from "@/lib/space-match-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { revokeUnifiVoucher, siteConfigForStoredVoucher } from "@/lib/unifi";
 import { revokeUnifiIssuances } from "@/lib/contract-lifecycle";
-import { setUserActive } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
+import { openExitForEndedContract } from "@/lib/contract-exit-server";
 
 /**
  * GET /api/cron/contract-expiry
@@ -20,8 +22,8 @@ import { withCronHealth } from "@/lib/cron-ping";
  *
  * Besides the status flip, it releases the contract's active space
  * allocations (so the cabin/desk becomes available for re-allocation) and
- * revokes WiFi/access. It does NOT create renewal drafts — that's handled
- * by the renewal flow.
+ * revokes WiFi/access, and opens an exit so the deposit gets returned. It
+ * does NOT create renewal drafts — that's handled by the renewal flow.
  */
 async function handler(request: NextRequest) {
   // Verify cron secret (Vercel sets this header)
@@ -99,6 +101,29 @@ async function handler(request: NextRequest) {
 
   if (releaseErr) {
     console.error("[contract-expiry] space allocation release failed:", releaseErr);
+  } else {
+    // Seats just freed: see whether anyone waiting for space now fits. Never throws.
+    await runSpaceMatch(admin);
+  }
+
+  // ── Exits: the deposit of an ended contract must not be forgotten ─────────
+  // An exit already in notice is completed (the contract has now ended); with
+  // none, one is opened when there is deposit to return. Never fails the cron.
+  let exitsOpened = 0;
+  const nowIso = new Date().toISOString();
+  for (const contract of toExpire) {
+    try {
+      const { data: completed } = await admin
+        .from("contract_exits")
+        .update({ status: "completed", completed_at: nowIso, updated_at: nowIso })
+        .eq("contract_id", contract.id)
+        .eq("status", "in_notice")
+        .select("id");
+      if (completed && completed.length > 0) continue;
+      if (await openExitForEndedContract(admin, { contractId: contract.id, actorId: null }) === "opened") exitsOpened++;
+    } catch (err) {
+      console.error(`[contract-expiry] exit step failed for ${contract.contract_number}:`, err);
+    }
   }
 
   // ── Voucher revocation for expired contracts ──────────────────────────────
@@ -188,18 +213,18 @@ async function handler(request: NextRequest) {
 
         await Promise.allSettled(accessUsers.map(async (au) => {
           const dev = devMap.get(au.device_id);
-          if (dev) {
-            try {
-              await setUserActive(
-                { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-                au.cosec_user_id,
-                false,
-              );
-            } catch { /* device may be offline — DB update still proceeds */ }
-          }
           await admin.from("cosec_access_users")
             .update({ enrollment_status: "blocked", blocked_at: nowStr, updated_at: nowStr })
             .eq("id", au.id);
+          if (dev) {
+            await applyDoorChange(admin, {
+              rowId: au.id,
+              device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
+              cosecUserId: au.cosec_user_id,
+              active: false,
+              queueRejected: true,
+            });
+          }
         }));
 
         console.log(`[contract-expiry] COSEC: deactivated ${accessUsers.length} member access user(s)`);
@@ -263,6 +288,7 @@ async function handler(request: NextRequest) {
   return NextResponse.json({
     message: `Expired ${toExpire.length} contract(s)`,
     count: toExpire.length,
+    exits_opened: exitsOpened,
     contracts: toExpire.map((c) => c.contract_number),
   });
 }

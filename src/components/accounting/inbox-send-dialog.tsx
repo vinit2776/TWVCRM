@@ -12,6 +12,9 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { CustomerEmailPreview, type CustomerEmailPreviewData } from "./customer-email-preview";
+import { ActionFacts } from "@/components/click-confidence/action-tip";
+import type { ClickAction } from "@/lib/click-confidence/actions";
 
 interface InboxSendDialogProps {
   open: boolean;
@@ -20,6 +23,10 @@ interface InboxSendDialogProps {
   savedRecipients: string[];
   sending: boolean;
   onConfirm: (extraRecipients: string[]) => void;
+  /** The email as it will go out, minus recipients (those follow the list + one-time extras below). */
+  preview?: Omit<CustomerEmailPreviewData, "to"> | null;
+  /** What this send does, who is told and what finishes it. */
+  action?: ClickAction;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -30,6 +37,8 @@ export function InboxSendDialog({
   savedRecipients,
   sending,
   onConfirm,
+  preview,
+  action,
 }: InboxSendDialogProps) {
   const [extraInput, setExtraInput] = useState("");
   const [extras, setExtras] = useState<string[]>([]);
@@ -72,7 +81,7 @@ export function InboxSendDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-md">
+      <DialogContent className={preview ? "max-w-2xl max-h-[90vh] overflow-y-auto" : "max-w-md"}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Send className="h-4 w-4 text-primary" />
@@ -82,6 +91,12 @@ export function InboxSendDialog({
             The invoice PDF will be emailed to all addresses below.
           </DialogDescription>
         </DialogHeader>
+
+        {action && (
+          <div className="rounded-md border bg-muted/40 p-3 text-xs">
+            <ActionFacts action={action} showFinishes />
+          </div>
+        )}
 
         {/* Saved distribution list — read-only */}
         <div className="space-y-2">
@@ -143,6 +158,10 @@ export function InboxSendDialog({
           )}
         </div>
 
+        {preview && (
+          <CustomerEmailPreview preview={{ ...preview, to: [...savedRecipients, ...extras] }} />
+        )}
+
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={() => handleClose(false)} disabled={sending}>
             Cancel
@@ -153,7 +172,9 @@ export function InboxSendDialog({
             ) : (
               <Send className="mr-2 h-4 w-4" />
             )}
-            Send Invoice
+            {savedRecipients.length + extras.length > 1
+              ? `Send to ${savedRecipients.length + extras.length} addresses`
+              : "Send to customer"}
           </Button>
         </DialogFooter>
       </DialogContent>

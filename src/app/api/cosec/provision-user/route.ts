@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { provisionUser, contractCosecId, employeeCosecId } from "@/lib/cosec";
 import { logAudit } from "@/lib/audit";
+import { provisionFlags } from "@/lib/device-capabilities";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
 
@@ -31,7 +32,7 @@ export async function POST(request: NextRequest) {
 
   const { data: accessUser, error: auErr } = await admin
     .from("cosec_access_users")
-    .select("*, device:cosec_devices(device_ip, device_port, device_password)")
+    .select("*, device:cosec_devices(*)")
     .eq("id", parsed.data.access_user_id)
     .single();
 
@@ -68,6 +69,8 @@ export async function POST(request: NextRequest) {
     if (emp) name = emp.full_name.slice(0, 15);
   }
 
+  const flags = provisionFlags(dev);
+
   try {
     await provisionUser(device, {
       cosecUserId: accessUser.cosec_user_id,
@@ -75,8 +78,8 @@ export async function POST(request: NextRequest) {
       name,
       userActive: false, // stays inactive until biometric enrolled
       validUntil,
-      selfEnrollmentEnable: true,
-      pin: accessUser.access_pin || undefined,
+      selfEnrollmentEnable: flags.selfEnrollmentEnable,
+      pin: flags.pin ? accessUser.access_pin || undefined : undefined,
     });
   } catch (err) {
     return NextResponse.json(

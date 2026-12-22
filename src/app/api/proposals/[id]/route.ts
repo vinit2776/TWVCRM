@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_MANAGE_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
+import { loadFirstPaymentPosition } from "@/lib/proposal-first-payment-server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { updateProposalSchema } from "@/lib/validations";
 import { PROPOSAL_EDITABLE_STATUSES } from "@/lib/constants";
 import { validateCommitmentTerms } from "@/lib/proposal-terms";
+import { CYCLE_FIXED_LINES_ERROR } from "@/lib/escalation-cycle-server";
+import { completeHandoverTasksForProposal } from "@/lib/handover-proposal-server";
 
 const CONTENT_FIELDS = [
   "items",
+  "recurring_addons",
+  "escalation_percentage",
+  "escalation_cycle_months",
   "tax_percentage",
   "discount_percentage",
   "title",
@@ -46,7 +54,39 @@ export async function GET(
     await logView(supabase, { entityType: "proposal", entityId: id, performedBy: dbUser.id });
   }
 
-  return NextResponse.json({ data });
+  // The first-month proforma, so the page can offer Report paid against it to
+  // people who can't record. Id and amount only; the proposal itself was
+  // already readable by this user.
+  const { data: piStatement } = await createAdminClient()
+    .from("billing_statements")
+    .select("id, total_amount, created_at, proforma_sent_at")
+    .eq("proposal_id", id)
+    .eq("created_via", "proposal_pi")
+    .neq("status", "voided")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  // The contract made from it, for the "what's left" bar. Number and status only.
+  const { data: linkedContract } = await createAdminClient()
+    .from("contracts")
+    .select("id, contract_number, status, created_at")
+    .eq("proposal_id", id)
+    .neq("status", "rejected")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  return NextResponse.json({
+    data: {
+      ...data,
+      pi_statement_id: piStatement?.id ?? null,
+      pi_statement_total: piStatement ? Number(piStatement.total_amount) : null,
+      pi_sent_at: piStatement ? (piStatement.proforma_sent_at ?? piStatement.created_at) : null,
+      linked_contract: linkedContract ?? null,
+      first_payment: await loadFirstPaymentPosition(createAdminClient(), id, Number(data.total_amount || 0)),
+    },
+  });
 }
 
 export async function PATCH(
@@ -57,6 +97,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_MANAGE_ROLES, "Only admins, managers, sales reps and coordinators can edit a proposal");
+  if (denied) return denied;
 
   const body = await request.json();
 
@@ -69,6 +111,11 @@ export async function PATCH(
   // cancels the payment links. Setting or leaving it here would skip that.
   if (body.status === "superseded" || oldProposal.status === "superseded") {
     return NextResponse.json({ error: "A superseded proposal can't be changed." }, { status: 400 });
+  }
+  // `withdrawn` is only set by POST /api/proposals/[id]/withdraw (which cancels
+  // the links), and it is final: no edits, no reviving.
+  if (body.status === "withdrawn" || oldProposal.status === "withdrawn") {
+    return NextResponse.json({ error: "A withdrawn proposal can't be changed. Make a new proposal instead." }, { status: 400 });
   }
 
   if (body.status) allowedFields.status = body.status;
@@ -121,6 +168,15 @@ export async function PATCH(
       return NextResponse.json({ error: commitmentError }, { status: 400 });
     }
 
+    // The cycle steps one combined fee, so it can't sit beside a line that must stay fixed.
+    const mergedCycle = result.data.escalation_cycle_months !== undefined
+      ? result.data.escalation_cycle_months
+      : oldProposal.escalation_cycle_months;
+    const mergedItems = (result.data.items ?? oldProposal.items ?? []) as Array<{ escalates?: boolean }>;
+    if (mergedCycle && mergedItems.some((i) => i.escalates === false)) {
+      return NextResponse.json({ error: CYCLE_FIXED_LINES_ERROR }, { status: 400 });
+    }
+
     const { service_quotas, ...contentUpdates } = result.data;
     Object.assign(allowedFields, contentUpdates);
 
@@ -155,7 +211,7 @@ export async function PATCH(
     return NextResponse.json({ error: "No valid fields" }, { status: 400 });
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createAdminClient(user.id)
     .from("proposals")
     .update(allowedFields)
     .eq("id", id)
@@ -173,6 +229,11 @@ export async function PATCH(
       performedBy: dbUser.id,
       changes: diffChanges(oldProposal as Record<string, unknown>, allowedFields),
     });
+  }
+
+  // Marked sent by hand: only a real change to "sent" finishes a hand-over job for this proposal.
+  if (allowedFields.status === "sent" && oldProposal.status !== "sent") {
+    await completeHandoverTasksForProposal(createAdminClient(), id, dbUser?.id ?? null, oldProposal.proposal_number).catch((e) => console.error("[handover] finish failed:", e));
   }
 
   return NextResponse.json({ data });

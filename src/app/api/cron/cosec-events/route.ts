@@ -2,17 +2,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { pollEvents, COSEC_EVENT, COSEC_DENIAL_REASON, parseDirection } from "@/lib/cosec";
 import { withCronHealth } from "@/lib/cron-ping";
+import { retryPendingSuspensions } from "@/lib/staff-access";
+import { retryPendingDoorChanges } from "@/lib/door-sync";
+import { recordDoorHealth } from "@/lib/door-health";
+import { sendDoorHealthEmail, type DoorHealthNotice } from "@/lib/door-health-email";
+import { retryStaffEnrollments } from "@/lib/staff-enrollment";
+import { archiveDeviceEvents, cursorAheadOfDoor, AT_RISK_AFTER_MS } from "@/lib/cosec-archive";
 
 /**
  * GET /api/cron/cosec-events
  *
  * Runs every 5 minutes. For each enabled COSEC device:
+ *   0. Copies every event the door reports into cosec_raw_events (nothing filtered, nothing deleted);
+ *      a door that restarted its event numbering is detected and read again from its first event
  *   1. Polls new events since last_seq_number
  *   2. ENROLLMENT_COMPLETE (405) → activate user on device
  *   3. CARD_ENROLLED (406) → update card_enrolled status
  *   4. ACCESS_GRANTED / DENIED → write to access_logs with entity_name + denial_reason
  *   5. IN/OUT events → upsert cosec_presence (live presence state)
  *   6. Updates device polling cursors
+ *   7. Retries staff suspensions a device missed
+ *   8. Retries staff enrollments on devices that were offline; adds new devices
+ *   9. Applies blocks / unblocks queued while a door was offline
  */
 async function handler(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -24,7 +35,7 @@ async function handler(request: NextRequest) {
 
   const { data: devices, error: devErr } = await admin
     .from("cosec_devices")
-    .select("id, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
+    .select("id, label, device_code, device_ip, device_port, device_password, last_roll_over_count, last_seq_number")
     .eq("is_enabled", true);
 
   if (devErr) {
@@ -41,10 +52,14 @@ async function handler(request: NextRequest) {
     access: number; denied: number; error?: string;
   }> = {};
 
+  const notices: DoorHealthNotice[] = [];
+  const unreachable = new Set<string>();
+
   for (const dev of devices) {
     const device = { ip: dev.device_ip, port: dev.device_port, password: dev.device_password };
     summary[dev.id] = { events: 0, enrolled: 0, cardEnrolled: 0, access: 0, denied: 0 };
 
+    let reached = false;
     try {
       const { events, lastRollOverCount, lastSeqNumber } = await pollEvents(
         device,
@@ -52,6 +67,32 @@ async function handler(request: NextRequest) {
         dev.last_seq_number + 1,
         100
       );
+      reached = true;
+      const up = await recordDoorHealth(admin, dev.id, true, null);
+      if (up.alertUp) notices.push({ kind: "up", label: dev.label, code: dev.device_code });
+
+      // Keep a permanent copy of everything the door holds before any of it is filtered or overwritten.
+      const archived = await archiveDeviceEvents(admin, dev.id, device);
+      // A door that restarted before the archive existed leaves the cursor ahead of the door's newest event.
+      const cursorStale =
+        !archived.reset &&
+        !!archived.reachedEnd &&
+        cursorAheadOfDoor(
+          { rollOverCount: dev.last_roll_over_count, seqNumber: dev.last_seq_number },
+          { rollOverCount: archived.rollOverCount ?? 0, seqNumber: archived.seqNumber ?? 0 }
+        );
+      if (archived.reset || cursorStale) {
+        // The door restarted its numbering: read it again from the start, or its new events would be skipped.
+        dev.last_roll_over_count = 0;
+        dev.last_seq_number = 0;
+        await admin
+          .from("cosec_devices")
+          .update({ last_roll_over_count: 0, last_seq_number: 0, ...(cursorStale ? { last_reset_at: new Date().toISOString() } : {}) })
+          .eq("id", dev.id);
+        notices.push({ kind: "reset", label: dev.label, code: dev.device_code });
+      }
+      // Back within reach: forget the at-risk warning so a later long outage warns again.
+      await admin.from("cosec_devices").update({ at_risk_alert_sent_at: null }).eq("id", dev.id).not("at_risk_alert_sent_at", "is", null);
 
       if (events.length === 0) {
         // Still update last_polled_at
@@ -219,10 +260,65 @@ async function handler(request: NextRequest) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cosec-events] device ${dev.id} error:`, msg);
       summary[dev.id].error = msg;
+      // Only a failure to reach the door counts against it, not a failure while saving its events.
+      if (!reached) {
+        unreachable.add(dev.id);
+        const down = await recordDoorHealth(admin, dev.id, false, msg);
+        if (down.alertDown) notices.push({ kind: "down", label: dev.label, code: dev.device_code, error: msg });
+      }
     }
   }
 
-  return NextResponse.json({ ok: true, summary });
+  // Doors unreachable for a day: their newest events may be overwritten before anyone copies them.
+  try {
+    const cutoff = new Date(Date.now() - AT_RISK_AFTER_MS).toISOString();
+    const { data: atRisk } = await admin
+      .from("cosec_devices")
+      .select("id, label, device_code, offline_since")
+      .eq("is_enabled", true)
+      .lt("offline_since", cutoff)
+      .is("at_risk_alert_sent_at", null);
+    for (const d of atRisk ?? []) {
+      notices.push({ kind: "at-risk", label: d.label, code: d.device_code, since: d.offline_since });
+      await admin.from("cosec_devices").update({ at_risk_alert_sent_at: new Date().toISOString() }).eq("id", d.id);
+    }
+  } catch (err) {
+    console.error("[cosec-events] at-risk check failed:", err instanceof Error ? err.message : err);
+  }
+
+  if (notices.length > 0) {
+    try {
+      await sendDoorHealthEmail(notices);
+    } catch (err) {
+      console.error("[cosec-events] door health email failed:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Staff suspensions a device missed (offline when the CRM user was deactivated).
+  let suspensions = { retried: 0, stillFailing: 0 };
+  try {
+    suspensions = await retryPendingSuspensions(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry suspensions error:", err instanceof Error ? err.message : err);
+  }
+
+  // Staff enrollments: retry devices that were offline, and pick up newly added devices.
+  let enrollments = { backfilled: 0, retried: 0, stillFailing: 0 };
+  try {
+    enrollments = await retryStaffEnrollments(admin);
+  } catch (err) {
+    console.error("[cosec-events] retry staff enrollments error:", err instanceof Error ? err.message : err);
+  }
+
+  // Blocks / unblocks made while a door was offline.
+  let doorChanges = { applied: 0, stillPending: 0 };
+  try {
+    doorChanges = await retryPendingDoorChanges(admin, unreachable);
+  } catch (err) {
+    console.error("[cosec-events] retry door changes error:", err instanceof Error ? err.message : err);
+  }
+
+  return NextResponse.json({ ok: true, summary, suspensions, enrollments, doorChanges });
 }
 
 // ── Entity name resolution ────────────────────────────────────────────────────

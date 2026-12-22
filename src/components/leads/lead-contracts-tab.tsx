@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { canManageContracts } from "@/lib/contract-proposal-roles";
+import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
 import { Plus, ScrollText, MoreHorizontal, Eye, CheckCircle2, XCircle, Send, Mail, Clock, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,16 +19,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
   CONTRACT_STATUS_LABELS,
   contractDisplayStatus,
   CONTRACT_STATUS_COLORS,
@@ -34,7 +26,6 @@ import {
 } from "@/lib/constants";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import type { Contract } from "@/types";
 import { ContractLifecycle } from "@/components/contracts/contract-lifecycle";
 
@@ -46,13 +37,11 @@ type KycSummary = Record<string, { deferred: number; pending: number; uploaded: 
 
 export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
   const router = useRouter();
+  const { user } = useCurrentUser();
+  const canManage = canManageContracts(user?.role);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [loading, setLoading] = useState(true);
   const [contractFormOpen, setContractFormOpen] = useState(false);
-  const [terminateOpen, setTerminateOpen] = useState(false);
-  const [terminatingContract, setTerminatingContract] = useState<Contract | null>(null);
-  const [terminationReason, setTerminationReason] = useState("");
-  const [terminating, setTerminating] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [kycSummary, setKycSummary] = useState<KycSummary>({});
 
@@ -102,40 +91,6 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
     setUpdatingId(null);
   };
 
-  const openTerminateDialog = (contract: Contract) => {
-    setTerminatingContract(contract);
-    setTerminationReason("");
-    setTerminateOpen(true);
-  };
-
-  const handleTerminate = async () => {
-    if (!terminatingContract) return;
-    if (!terminationReason.trim()) {
-      toast.error("Please provide a termination reason");
-      return;
-    }
-    setTerminating(true);
-    const res = await fetch(`/api/contracts/${terminatingContract.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: "terminated",
-        termination_reason: terminationReason.trim(),
-      }),
-    });
-    if (res.ok) {
-      toast.success("Contract terminated");
-      setTerminateOpen(false);
-      setTerminatingContract(null);
-      setTerminationReason("");
-      fetchData();
-    } else {
-      const err = await res.json().catch(() => null);
-      toast.error(err?.error || "Failed to terminate contract");
-    }
-    setTerminating(false);
-  };
-
   if (loading) {
     return <TableSkeleton rows={4} />;
   }
@@ -145,10 +100,12 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle className="text-base">Contracts</CardTitle>
-          <Button size="sm" onClick={() => setContractFormOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            New Contract
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={() => setContractFormOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              New Contract
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
           {contracts.length === 0 ? (
@@ -156,7 +113,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
               icon={ScrollText}
               title="No contracts yet"
               description="Create a contract for this lead."
-              actionLabel="Create Contract"
+              actionLabel={canManage ? "Create Contract" : undefined}
               onAction={() => setContractFormOpen(true)}
             />
           ) : (
@@ -263,7 +220,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                               <Eye className="mr-2 h-4 w-4" />
                               View
                             </DropdownMenuItem>
-                            {c.status === "draft" && (
+                            {canManage && c.status === "draft" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
@@ -274,7 +231,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "sent" && (
+                            {canManage && c.status === "sent" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "viewed")} disabled={updatingId === c.id}>
@@ -291,7 +248,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "viewed" && (
+                            {canManage && c.status === "viewed" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "accepted")} disabled={updatingId === c.id}>
@@ -304,7 +261,7 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "accepted" && (
+                            {canManage && c.status === "accepted" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => handleStatusUpdate(c, "active")} disabled={updatingId === c.id}>
@@ -313,15 +270,17 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            {c.status === "active" && (
+                            {canManage && c.status === "active" && (
                               <>
                                 <DropdownMenuSeparator />
+                                {/* Ending a live contract always goes through the exit, so the
+                                    deposit, inspection and refund steps follow. */}
                                 <DropdownMenuItem
-                                  onClick={() => openTerminateDialog(c)}
+                                  onClick={() => router.push(`/contracts/${c.id}?start_exit=1`)}
                                   className="text-destructive focus:text-destructive"
                                 >
                                   <XCircle className="mr-2 h-4 w-4" />
-                                  Terminate
+                                  Start exit…
                                 </DropdownMenuItem>
                               </>
                             )}
@@ -371,49 +330,6 @@ export function LeadContractsTab({ leadId }: LeadContractsTabProps) {
         onSuccess={handleSuccess}
       />
 
-      {/* Terminate Dialog */}
-      <Dialog open={terminateOpen} onOpenChange={setTerminateOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Terminate Contract</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to terminate contract{" "}
-              {terminatingContract?.contract_number}? This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="tab-termination-reason">
-              Termination Reason <span className="text-destructive">*</span>
-            </Label>
-            <Textarea
-              id="tab-termination-reason"
-              value={terminationReason}
-              onChange={(e) => setTerminationReason(e.target.value)}
-              placeholder="Please provide a reason for termination..."
-              rows={3}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setTerminateOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleTerminate}
-              disabled={terminating}
-            >
-              {terminating ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Terminating...
-                </>
-              ) : (
-                "Terminate"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

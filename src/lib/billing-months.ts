@@ -39,6 +39,10 @@ export interface RentCoverage {
   prepaid_month?: number | null;
   prepaid_year?: number | null;
   voided_at?: string | null;
+  /** Statement status. A draft is not an invoice: it only counts for the
+   *  current month (where Billing → Unbilled lists it as ready to send), and a
+   *  discarded one never counts. Omitted → treated as issued. */
+  status?: string | null;
   /** The contract this statement was raised against. Only needed when the
    *  caller passes statements from more than one contract (a renewal chain). */
   contract_id?: string | null;
@@ -212,7 +216,16 @@ export function unbilledMonths(opts: {
   const covered = new Set<number>();
   for (const s of opts.statements) {
     if (!countsTowards(s, opts.contractId, opts.startDate)) continue;
-    for (const m of monthsCoveredByStatement(s)) covered.add(monthKey(m));
+    if (s.status === "discarded") continue;
+    for (const m of monthsCoveredByStatement(s)) {
+      // A draft was never sent, so nobody was billed. It still counts for the
+      // current month, which Billing → Unbilled already lists as ready to send;
+      // once its month has passed, an unsent draft is a missed month. Without
+      // this, TWV-C-0123's October sat hidden behind a draft left on its parent
+      // by a void re-issue (TWV-BS-0443) and was never invoiced.
+      if (s.status === "draft" && monthKey(m) < monthKey(now)) continue;
+      covered.add(monthKey(m));
+    }
   }
   for (const w of opts.waivedMonths ?? []) covered.add(monthKey(ymOf(w)));
 

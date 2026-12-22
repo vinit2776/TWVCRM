@@ -1,3 +1,4 @@
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { canEditBill, billEditLockReason, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
@@ -59,7 +60,7 @@ export async function GET() {
     .select(
       `id, bill_number, total_amount, created_by, approval_status, payment_status, cheque_signed_at,
        payment_hold_status, payment_hold_reason, payment_hold_notes,
-       purchase_orders(po_number, po_type, total_ordered_amount, unit_cost_per_cycle),
+       purchase_orders(po_number, po_type, total_ordered_amount, unit_cost_per_cycle, previous_unit_cost_per_cycle),
        vendor_bill_payments(reversed_at)`
     )
     .in("id", billIds);
@@ -77,11 +78,11 @@ export async function GET() {
     })
     .map((b) => {
       const po = firstOf(b.purchase_orders as unknown as
-        | { po_number: string; po_type: string; total_ordered_amount: number | null; unit_cost_per_cycle: number | null }
-        | Array<{ po_number: string; po_type: string; total_ordered_amount: number | null; unit_cost_per_cycle: number | null }>
+        | { po_number: string; po_type: string; total_ordered_amount: number | null; unit_cost_per_cycle: number | null; previous_unit_cost_per_cycle?: number | null }
+        | Array<{ po_number: string; po_type: string; total_ordered_amount: number | null; unit_cost_per_cycle: number | null; previous_unit_cost_per_cycle?: number | null }>
         | null);
       const q = queryByBill.get(b.id);
-      const poValue = po ? Number(po.po_type === "service" && po.unit_cost_per_cycle ? po.unit_cost_per_cycle : po.total_ordered_amount ?? 0) : null;
+      const poValue = po ? Number(po.po_type === "service" && po.unit_cost_per_cycle ? maxCycleCost(po) : po.total_ordered_amount ?? 0) : null;
       return {
         bill_id: b.id,
         bill_number: b.bill_number,

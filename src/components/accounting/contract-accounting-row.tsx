@@ -14,6 +14,9 @@ import { TallyStatusBadge } from "@/components/billing/tally-status-badge";
 import { BillingLifecycleFlow, resolveBillingStage } from "@/components/billing/billing-lifecycle-flow";
 import { CONTRACT_PAYMENT_MODE_LABELS, CONTRACT_PAYMENT_STATUS_COLORS, CONTRACT_PAYMENT_STATUS_LABELS } from "@/lib/constants";
 import { toast } from "sonner";
+import { ActionTip } from "@/components/click-confidence/action-tip";
+import { useActionCheck } from "@/components/click-confidence/action-check";
+import { BILLING_ACTIONS, canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
 
 interface ContractSummary {
   contract: {
@@ -232,6 +235,8 @@ export function ContractAccountingRow({
     }
   };
 
+  const { confirm: confirmClick, dialog: clickCheckDialog } = useActionCheck();
+
   const handleFinalize = async () => {
     if (!statement?.id || !onFinalize) return;
     setFinalizing(true);
@@ -283,6 +288,7 @@ export function ContractAccountingRow({
     : summary.outstanding;
 
   return (
+    <>
     <div className="border rounded-lg">
       {/* Collapsed row */}
       <div
@@ -748,19 +754,30 @@ export function ContractAccountingRow({
                 {/* Action buttons */}
                 <div className="flex flex-wrap gap-2">
                   {/* Finalize — only on draft */}
-                  {isDraft && !isLocked && onFinalize && (
-                    <Button
-                      size="sm"
-                      className="h-7 text-xs bg-teal-600 hover:bg-teal-700 text-white"
-                      onClick={(e) => { e.stopPropagation(); handleFinalize(); }}
-                      disabled={finalizing}
-                    >
-                      {finalizing ? (
-                        <><span className="mr-1 h-3 w-3 rounded-full border-2 border-white border-r-transparent animate-spin inline-block" />Finalizing…</>
-                      ) : (
-                        <><CheckCircle className="h-3 w-3 mr-1" />Finalize</>
-                      )}
-                    </Button>
+                  {/* Finalize texts the customer, so it's limited to the roles that send bills (the server checks the same). */}
+                  {isDraft && !isLocked && onFinalize && canFinalizeStatement(userRole) && (
+                    <ActionTip action={BILLING_ACTIONS.finalize}>
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs bg-teal-600 hover:bg-teal-700 text-white"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          confirmClick({
+                            action: BILLING_ACTIONS.finalize,
+                            confirmLabel: `Finalize ${statement?.statement_number ?? "statement"}`,
+                            subject: `${summary.contract.contract_number}${statement?.statement_number ? ` · ${statement.statement_number}` : ""}`,
+                            run: handleFinalize,
+                          });
+                        }}
+                        disabled={finalizing}
+                      >
+                        {finalizing ? (
+                          <><span className="mr-1 h-3 w-3 rounded-full border-2 border-white border-r-transparent animate-spin inline-block" />Finalizing…</>
+                        ) : (
+                          <><CheckCircle className="h-3 w-3 mr-1" />Finalize</>
+                        )}
+                      </Button>
+                    </ActionTip>
                   )}
 
                   {/* Send / Resend Proforma — proforma_first contracts only */}
@@ -912,5 +929,7 @@ export function ContractAccountingRow({
         defaultChargeDate={periodStart}
       />
     </div>
+    {clickCheckDialog}
+    </>
   );
 }

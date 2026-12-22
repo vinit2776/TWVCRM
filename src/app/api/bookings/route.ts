@@ -1,5 +1,9 @@
+import { canOverrideAggregator, AGGREGATOR_PRICE_MESSAGE } from "@/lib/aggregator-booking";
+import { sendAggregatorBookingConfirmation } from "@/lib/booking-aggregator-server";
+import { isPrepaidApplicableToSpace, isPrepaidOwnedByCustomer, isPrepaidValidAtLocation } from "@/lib/prepaid";
+import { roundToRupee } from "@/lib/booking-payment-rules";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { createBookingSchema } from "@/lib/validations";
 import { logAudit } from "@/lib/audit";
 import { messaging, dltSms } from "@/lib/whatsapp";
@@ -325,6 +329,14 @@ export async function POST(request: NextRequest) {
       unitRate = dr;
     }
     quantity = Math.max(1, Number(input.num_seats ?? 1));
+    // A day-pass seat is one person's desk, so more seats than attendees would over-bill.
+    const attendees = input.num_attendees ? Number(input.num_attendees) : 0;
+    if (attendees > 0 && quantity > attendees) {
+      return NextResponse.json(
+        { error: `Seats (${quantity}) can't be more than attendees (${attendees}). Raise attendees or lower seats.` },
+        { status: 400 },
+      );
+    }
   } else {
     unitRate = (input.hourly_rate !== undefined && input.hourly_rate >= 0)
       ? input.hourly_rate
@@ -415,29 +427,79 @@ export async function POST(request: NextRequest) {
   // portion. Keeps the receipt aligned with what's actually collected.
   const gstRate = 18;
   const gstAmount = parseFloat((totalAmount * gstRate / 100).toFixed(2));
-  const totalAmountWithGst = parseFloat((totalAmount + gstAmount).toFixed(2));
+  // Whole rupees: nobody pays paise, and the leftover would otherwise block "fully paid".
+  const totalAmountWithGst = roundToRupee(totalAmount + gstAmount);
+
+  // 3a. Billed to a booking aggregator: it must be switched on, and nothing that
+  // moves money at the counter applies.
+  let aggregator: { id: string; name: string; billing_email: string } | null = null;
+  if (input.booking_aggregator_id) {
+    if (body.credit_id || body.prepaid_purchase_id || body.advance_payment || input.settle_charge_ids?.length) {
+      return NextResponse.json({ error: "Credits, packages, advances and old dues don't apply to a booking aggregator booking." }, { status: 400 });
+    }
+    const { data: row } = await supabase
+      .from("booking_aggregators")
+      .select("id, name, billing_email, is_active")
+      .eq("id", input.booking_aggregator_id)
+      .maybeSingle();
+    if (!row?.is_active) {
+      return NextResponse.json({ error: "That booking aggregator is not active" }, { status: 400 });
+    }
+    const listRate = Number(isDaily ? space.daily_rate : space.hourly_rate) || 0;
+    if (effectiveRate < listRate && !canOverrideAggregator(dbUser.role)) {
+      return NextResponse.json({ error: AGGREGATOR_PRICE_MESSAGE }, { status: 403 });
+    }
+    // Wildcards escaped so the lookup is an exact, case-blind match, like the unique index.
+    const ref = input.aggregator_booking_id!.trim().replace(/[%_\\]/g, "\\$&");
+    const { data: used } = await supabase
+      .from("bookings")
+      .select("booking_number")
+      .eq("booking_aggregator_id", row.id)
+      .ilike("aggregator_booking_id", ref)
+      .neq("status", "cancelled")
+      .limit(1);
+    if (used?.length) {
+      return NextResponse.json({ error: `Booking ID ${input.aggregator_booking_id} is already used on ${used[0].booking_number}. Check it with the aggregator.` }, { status: 409 });
+    }
+    aggregator = row;
+  }
 
   // 3b. Prepaid purchase validation (if caller passes prepaid_purchase_id in body)
   let prepaidPurchaseId: string | undefined;
   let prepaidCreditsUsed: number | undefined;
   let prepaidTopupAmount: number | undefined;
+  let prepaidOwner: { lead_id: string | null; company_name: string | null } | undefined;
 
   if (body.prepaid_purchase_id) {
     const { data: prepaidPurchase, error: ppErr } = await supabase
       .from("prepaid_purchases")
-      .select("id, status, expires_at, credit_type, total_credits, credits_used")
+      .select("id, lead_id, company_name, status, payment_status, expires_at, credit_type, total_credits, credits_used, package:prepaid_packages(workspace_type, space_id)")
       .eq("id", body.prepaid_purchase_id)
       .single();
 
     if (ppErr || !prepaidPurchase) {
       return NextResponse.json({ error: "Prepaid purchase not found" }, { status: 404 });
     }
+    if (prepaidPurchase.payment_status !== "paid") {
+      return NextResponse.json({ error: "Prepaid purchase has not been paid for" }, { status: 400 });
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (!isPrepaidApplicableToSpace(prepaidPurchase.package as any, space)) {
+      return NextResponse.json({ error: "This package cannot be used for the selected space" }, { status: 400 });
+    }
     if (prepaidPurchase.status !== "active") {
       return NextResponse.json({ error: "Prepaid purchase is not active" }, { status: 400 });
     }
-    const todayStr = new Date().toISOString().split("T")[0];
-    if (prepaidPurchase.expires_at < todayStr) {
-      return NextResponse.json({ error: "Prepaid purchase has expired" }, { status: 400 });
+    // Valid on the day of the booking, not just today
+    if (prepaidPurchase.expires_at < input.booking_date) {
+      return NextResponse.json({ error: `This package expires on ${prepaidPurchase.expires_at}, before the booking date` }, { status: 400 });
+    }
+    const { data: purchaseLocations } = await supabase
+      .from("prepaid_purchase_locations")
+      .select("location_id")
+      .eq("purchase_id", prepaidPurchase.id);
+    if (!isPrepaidValidAtLocation((purchaseLocations ?? []).map((l) => l.location_id), space.location_id)) {
+      return NextResponse.json({ error: "This package is not valid at this location" }, { status: 400 });
     }
 
     const creditsRemaining = Number(prepaidPurchase.total_credits) - Number(prepaidPurchase.credits_used);
@@ -446,12 +508,13 @@ export async function POST(request: NextRequest) {
     }
 
     prepaidPurchaseId = prepaidPurchase.id;
+    prepaidOwner = { lead_id: prepaidPurchase.lead_id, company_name: prepaidPurchase.company_name };
 
     if (prepaidPurchase.credit_type === "hours") {
       const creditsToDeduct = Math.min(durationHours, creditsRemaining);
       prepaidCreditsUsed = creditsToDeduct;
       const topupHours = durationHours - creditsToDeduct;
-      prepaidTopupAmount = topupHours > 0 ? parseFloat((topupHours * effectiveRate).toFixed(2)) : 0;
+      prepaidTopupAmount = topupHours > 0 ? parseFloat((topupHours * effectiveRate * (1 + gstRate / 100)).toFixed(2)) : 0;
     } else {
       // Days pass OR Booking Slots pass: 1 credit per booking regardless of duration
       prepaidCreditsUsed = Math.min(1, creditsRemaining);
@@ -627,7 +690,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  if (input.customer_type === "walk_in") {
+  if (aggregator) {
+    // No lead per attendee: the aggregator is the customer.
+    paymentStatus = "pending";
+  } else if (input.customer_type === "walk_in") {
     if (input.lead_id) {
       leadId = input.lead_id;
     } else {
@@ -703,6 +769,18 @@ export async function POST(request: NextRequest) {
     // Note: usage charge is already linked to contract via contractId + contract.lead_id
   }
 
+  // 4b. The package must belong to whoever is being booked (their own, or their company's)
+  if (prepaidPurchaseId && prepaidOwner) {
+    let customerCompany: string | null = null;
+    if (leadId) {
+      const { data: bookedLead } = await supabase.from("leads").select("company").eq("id", leadId).single();
+      customerCompany = bookedLead?.company ?? null;
+    }
+    if (!isPrepaidOwnedByCustomer(prepaidOwner, { leadId, company: customerCompany })) {
+      return NextResponse.json({ error: "This package belongs to a different customer" }, { status: 403 });
+    }
+  }
+
   // 5. Insert booking
   const { data: booking, error: bookingErr } = await supabase
     .from("bookings")
@@ -721,7 +799,8 @@ export async function POST(request: NextRequest) {
       lead_id: leadId,
       booker_phone: input.booker_phone,
       guest_name: input.guest_name,
-      guest_email: input.guest_email || null,
+      // An aggregator booking's attendee gets no money emails.
+      guest_email: aggregator ? null : input.guest_email || null,
       guest_phone: input.guest_phone,
       guest_company: input.guest_company,
       hourly_rate: effectiveRate,    // legacy column — for daily, this equals the day rate
@@ -740,7 +819,8 @@ export async function POST(request: NextRequest) {
       complimentary_reason: complimentaryReason,
       complimentary_details: complimentaryDetails,
       notes: input.notes,
-      aggregator_booking_id: input.aggregator_booking_id || null,
+      aggregator_booking_id: input.aggregator_booking_id?.trim() || null,
+      booking_aggregator_id: aggregator?.id ?? null,
       purpose: input.purpose || null,
       loi_number: input.loi_number || null,
       access_provided_by: input.access_provided_by || null,
@@ -755,6 +835,23 @@ export async function POST(request: NextRequest) {
 
   if (bookingErr) {
     return NextResponse.json({ error: bookingErr.message }, { status: 500 });
+  }
+
+  // Prepaid redemption must succeed or the booking is rolled back; otherwise the
+  // booking would read as prepaid while no credit was ever deducted.
+  if (prepaidPurchaseId && prepaidCreditsUsed) {
+    const { data: rpcResult, error: rpcError } = await supabase.rpc("redeem_prepaid_credits", {
+      p_purchase_id: prepaidPurchaseId,
+      p_booking_id: booking.id,
+      p_credits_to_deduct: prepaidCreditsUsed,
+      p_redeemed_by: dbUser.id,
+    });
+    if (rpcError || !rpcResult?.[0]?.success) {
+      console.error("[booking] prepaid redemption failed, rolling back booking:", rpcError?.message ?? "insufficient credits");
+      const { error: rollbackErr } = await createAdminClient().from("bookings").delete().eq("id", booking.id);
+      if (rollbackErr) console.error("[booking] rollback of booking after failed redemption failed:", rollbackErr.message);
+      return NextResponse.json({ error: "Package credits could not be applied. Please try again." }, { status: 409 });
+    }
   }
 
   // ── Post-insert: run all independent side-effects in parallel ────
@@ -808,24 +905,6 @@ export async function POST(request: NextRequest) {
         });
       } else {
         console.error("[booking] credit redemption failed — credit no longer active or insufficient hours");
-      }
-    })());
-  }
-
-  // 6b. Prepaid redemption — atomic RPC prevents double-spend
-  if (prepaidPurchaseId && prepaidCreditsUsed) {
-    postInsertTasks.push((async () => {
-      const { data: rpcResult, error: rpcError } = await supabase.rpc("redeem_prepaid_credits", {
-        p_purchase_id: prepaidPurchaseId,
-        p_booking_id: booking.id,
-        p_credits_to_deduct: prepaidCreditsUsed,
-        p_redeemed_by: dbUser.id,
-      });
-
-      if (rpcError) {
-        console.error("[booking] prepaid redemption RPC error:", rpcError);
-      } else if (rpcResult && rpcResult.length > 0 && !rpcResult[0].success) {
-        console.error("[booking] prepaid redemption failed — insufficient credits or purchase not found");
       }
     })());
   }
@@ -919,7 +998,8 @@ export async function POST(request: NextRequest) {
   // 10a. COSEC access PIN — always fire for every booking so the guest gets
   // entry-door access even when the space has no room device linked.
   // Called directly (no HTTP self-fetch) to avoid serverless network fragility.
-  provisionBookingAccess(booking.id as string).catch((err) =>
+  // Provision only; the PIN is sent from the booking page when staff decide it is needed.
+  provisionBookingAccess(booking.id as string, { deliver: false }).catch((err) =>
     console.error("[booking] COSEC provision failed:", err)
   );
 
@@ -941,6 +1021,21 @@ export async function POST(request: NextRequest) {
       if (body.send_sms !== false) {
         dltSms.bookingConfirmation(phone, guestName, bookingRef, booking.id as string).catch(console.error);
       }
+    });
+  }
+
+  // 11b. Tell the aggregator at once, so a booking they did not make shows up today.
+  if (aggregator) {
+    await sendAggregatorBookingConfirmation({
+      to: aggregator.billing_email,
+      aggregatorName: aggregator.name,
+      attendeeName: input.guest_name ?? "",
+      bookingRef: input.aggregator_booking_id ?? "",
+      spaceName: space.name,
+      bookingDate: input.booking_date,
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
+      amount: totalAmountWithGst,
     });
   }
 

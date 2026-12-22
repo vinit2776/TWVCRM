@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { PROPOSAL_MAX_TENURE_MONTHS } from "@/lib/proposal-terms";
+import { programmedEscalation } from "@/lib/auto-renewal";
 import {
   Dialog,
   DialogContent,
@@ -14,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { RENEWAL_NOTE_MAX_LENGTH } from "@/lib/renewal-note";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { CONTRACT_ACTIONS } from "@/lib/click-confidence/contract-actions";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -44,6 +47,8 @@ import { BILLING_CYCLE_LABELS } from "@/lib/constants";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { toast } from "sonner";
 import { escalateUnitPrice } from "@/lib/line-item-escalation";
+import { carryItemsAtFee } from "@/lib/escalation-cycle";
+import { defaultCarryIds, type CarryableAddon } from "@/lib/renewal-addons";
 import type { Contract } from "@/types";
 
 // ─── Field Help Tooltip ─────────────────────────────────────────────────────
@@ -82,8 +87,13 @@ export function ContractRenewalDialog({
   const [tenureMonths, setTenureMonths] = useState(contract.tenure_months);
   const [seats, setSeats] = useState(contract.seats || 1);
   const [billingCycle, setBillingCycle] = useState<string>(contract.billing_cycle || "monthly");
-  const [escalationPct, setEscalationPct] = useState(contract.escalation_percentage || 0);
+  // Starts from the agreement's escalation, not from a rate that was negotiated
+  // for the previous term only.
+  const [escalationPct, setEscalationPct] = useState(() => programmedEscalation(contract));
   const [agreedNote, setAgreedNote] = useState("");
+  // Recurring add-ons on the contract being renewed, and which of them ride into the next term.
+  const [addons, setAddons] = useState<CarryableAddon[]>([]);
+  const [carryIds, setCarryIds] = useState<string[]>([]);
   const [startDate, setStartDate] = useState(() => {
     const end = new Date(contract.end_date);
     end.setDate(end.getDate() + 1);
@@ -93,7 +103,14 @@ export function ContractRenewalDialog({
   // Round to nearest Rupee
   const roundToRupee = (n: number) => Math.round(n);
 
-  const currentSubtotal = Number(contract.subtotal);
+  // A contract that stepped inside its term renews from its last stepped fee, with no
+  // extra step on top; the escalation % then drives the renewal's own steps.
+  const steppedFee = useMemo(() => {
+    if (!contract.escalation_cycle_months) return null;
+    const phases = (contract.rate_phases ?? []).slice().sort((a, b) => a.phase_order - b.phase_order);
+    return phases.length > 1 ? Number(phases[phases.length - 1].monthly_rate) : null;
+  }, [contract.escalation_cycle_months, contract.rate_phases]);
+  const currentSubtotal = steppedFee ?? Number(contract.subtotal);
   const multiplier = 1 + escalationPct / 100;
 
   // Preview: compute escalated subtotal per-item then sum (matches API logic)
@@ -101,12 +118,18 @@ export function ContractRenewalDialog({
   const previewSubtotal = useMemo(() => {
     const items = (contract.items || []) as Item[];
     const oldSeats = contract.seats || 1;
+    if (steppedFee != null) {
+      return carryItemsAtFee(
+        items.map((i) => ({ ...i, total: i.unit_price * i.quantity })),
+        oldSeats, seats, steppedFee,
+      ).reduce((sum, i) => sum + i.total, 0);
+    }
     return items.reduce((sum, item) => {
       const newQuantity = item.quantity === oldSeats ? seats : item.quantity;
       const newPrice = escalateUnitPrice(item, multiplier, roundToRupee);
       return sum + newPrice * newQuantity;
     }, 0);
-  }, [contract.items, multiplier, seats, contract.seats]);
+  }, [contract.items, multiplier, seats, contract.seats, steppedFee]);
 
   const taxPct = Number(contract.tax_percentage || 18);
   const discountPct = Number(contract.discount_percentage || 0);
@@ -125,7 +148,7 @@ export function ContractRenewalDialog({
   }, [startDate, tenureMonths]);
 
   // Check if escalation needs admin approval (reduction or waiver by non-admin)
-  const parentEscPct = contract.escalation_percentage || 0;
+  const parentEscPct = programmedEscalation(contract);
   const needsEscalationApproval = userRole !== "admin" && (escalationPct < parentEscPct || escalationPct === 0);
 
   // Gap calculation
@@ -135,6 +158,25 @@ export function ContractRenewalDialog({
     const renewStart = new Date(startDate).getTime();
     return Math.max(0, Math.round((renewStart - parentEnd) / 86_400_000) - 1);
   }, [startDate, contract.end_date]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch(`/api/contracts/${contract.id}/addons`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        const list = (json.data || []) as CarryableAddon[];
+        setAddons(list);
+        setCarryIds(defaultCarryIds(list, contract.end_date));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, contract.id, contract.end_date]);
+
+  const carriedAddonsMonthly = addons
+    .filter((a) => carryIds.includes(a.id))
+    .reduce((sum, a) => sum + Number(a.amount), 0);
 
   const handleRenew = async () => {
     setRenewing(true);
@@ -149,6 +191,7 @@ export function ContractRenewalDialog({
           billing_cycle: billingCycle,
           escalation_percentage: escalationPct,
           agreed_note: agreedNote,
+          carry_addon_ids: carryIds,
         }),
       });
 
@@ -166,6 +209,9 @@ export function ContractRenewalDialog({
             },
           }
         );
+        if (json.data.addons_carried_error) {
+          toast.error(`The renewal was created, but its recurring add-ons were not carried over: ${json.data.addons_carried_error}. Add them from the renewal's page before its first invoice.`);
+        }
         onOpenChange(false);
         onSuccess();
       } else {
@@ -200,6 +246,7 @@ export function ContractRenewalDialog({
             </button>
           </DialogDescription>
         </DialogHeader>
+        <ActionFactsStrip action={CONTRACT_ACTIONS.renew} />
 
         {/* Inline walkthrough guide */}
         {showGuide && (
@@ -236,6 +283,10 @@ export function ContractRenewalDialog({
                   onChange={(e) => setEscalationPct(parseFloat(e.target.value) || 0)}
                   className="h-9"
                 />
+                <p className="text-[10px] text-muted-foreground">
+                  Agreement: {parentEscPct}%. A different rate applies to this term only.
+                  {steppedFee != null && ` The renewal starts at the last stepped fee, with no further step at renewal; this % drives its own steps every ${contract.escalation_cycle_months} months.`}
+                </p>
               </div>
               <div className="text-center pb-2">
                 <ArrowRight className="h-4 w-4 text-muted-foreground mx-auto" />
@@ -294,6 +345,47 @@ export function ContractRenewalDialog({
               Rates rounded to nearest ₹1 for cleaner invoicing
             </p>
           </div>
+
+          {/* Recurring add-ons: never escalated, so they are chosen separately from the fee. */}
+          {addons.length > 0 && (
+            <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/50 p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Recurring add-ons carried into the next term
+              </p>
+              {addons.map((a) => {
+                const state = !a.is_active
+                  ? "Paused"
+                  : a.effective_until && a.effective_until < contract.end_date
+                    ? `Ends ${formatDate(a.effective_until)}`
+                    : "Running";
+                return (
+                  <label key={a.id} className="flex items-start gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={carryIds.includes(a.id)}
+                      onChange={(e) =>
+                        setCarryIds((ids) => (e.target.checked ? [...ids, a.id] : ids.filter((id) => id !== a.id)))
+                      }
+                    />
+                    <span className="flex-1">
+                      <span className="font-medium">{a.description}</span>{" "}
+                      <span className="text-xs text-muted-foreground">({state})</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {formatCurrency(Number(a.amount))} + GST per month, same amount (not escalated)
+                        {startDate && previewEndDate && ` · ${formatDate(startDate)} to ${formatDate(previewEndDate)}`}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+              <p className="text-xs text-muted-foreground">
+                Next term, before GST: monthly fee {formatCurrency(previewSubtotal)} + add-ons {formatCurrency(carriedAddonsMonthly)} ={" "}
+                <span className="font-medium text-foreground">{formatCurrency(previewSubtotal + carriedAddonsMonthly)}</span>.
+                An add-on left unticked stops when this term ends.
+              </p>
+            </div>
+          )}
 
           {/* Renewal Terms */}
           <div className="space-y-3">
@@ -519,6 +611,7 @@ export function DeclineRenewalDialog({
             This does not terminate the contract.
           </DialogDescription>
         </DialogHeader>
+        <ActionFactsStrip action={CONTRACT_ACTIONS.decline} />
 
         <div className="space-y-2">
           <Label htmlFor="decline-reason">

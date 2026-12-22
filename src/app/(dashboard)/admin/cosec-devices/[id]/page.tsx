@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
+import { capabilityPayload, matchPreset, readerLabel, READER_PRESETS, type ReaderPreset } from "@/lib/device-capabilities";
 import {
   Wifi, WifiOff, Loader2, ArrowLeft, ShieldCheck, ShieldOff,
   Fingerprint, CreditCard, Clock, DoorOpen, RefreshCw,
@@ -17,6 +18,13 @@ import {
 import { formatDate } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { accessState } from "@/lib/access-state";
+import { EnrollmentHistory } from "@/components/cosec/enrollment-history";
+import { EnrollOnDoorDialog } from "@/components/cosec/enroll-on-door-dialog";
+import { DoorCheckPanel } from "@/components/cosec/door-check-panel";
+import { OpenDoorDialog } from "@/components/cosec/open-door-dialog";
+import { opensAllLocations, isGrantedRole } from "@/lib/door-open";
+import { useCurrentUser } from "@/providers/current-user-provider";
 
 const CosecDeviceChart = dynamic(
   () => import("@/components/admin/cosec-device-chart"),
@@ -44,6 +52,9 @@ interface Device {
   id: string; device_code: string; label: string; device_ip: string; device_port: number;
   is_enabled: boolean; device_category: "entry_point" | "business_centre";
   supports_biometric: boolean;
+  supports_card?: boolean;
+  has_exit_reader?: boolean;
+  supports_pin?: boolean;
   last_ping_at: string | null; last_ping_success: boolean | null;
   last_polled_at: string | null; last_seq_number: number;
   location: { name: string };
@@ -55,7 +66,7 @@ interface AccessUser {
   entity_id: string; enrollment_status: string;
   nfc_card_number: string | null; access_pin: string | null;
   valid_until: string | null; provisioned_at: string | null;
-  biometric_enrolled_at: string | null; card_enrolled_at: string | null;
+  biometric_enrolled_at: string | null; card_enrolled_at: string | null; exit_fingerprint_at?: string | null;
   blocked_at: string | null; deleted_at: string | null;
   entity_name?: string;
   contract_number?: string;  // for contracts: their own; for members: parent contract
@@ -110,11 +121,11 @@ interface DenialSummary {
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const STATUS_CONFIG: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  pending:            { label: "Pending",            variant: "secondary" },
-  provisioned:        { label: "Provisioned",        variant: "outline" },
-  biometric_enrolled: { label: "Biometric Enrolled", variant: "default" },
-  card_enrolled:      { label: "Card Enrolled",      variant: "default" },
-  fully_enrolled:     { label: "Fully Enrolled",     variant: "default" },
+  pending:            { label: "Not on the door yet",   variant: "secondary" },
+  provisioned:        { label: "On the door, no credential yet", variant: "outline" },
+  biometric_enrolled: { label: "Fingerprint enrolled", variant: "default" },
+  card_enrolled:      { label: "Card issued",         variant: "default" },
+  fully_enrolled:     { label: "Fingerprint and card", variant: "default" },
   blocked:            { label: "Blocked",            variant: "destructive" },
   deleted:            { label: "Deleted",            variant: "secondary" },
 };
@@ -133,13 +144,14 @@ export default function CosecDeviceDetailPage() {
   const router = useRouter();
   const supabase = createClient();
 
+  const { user: me } = useCurrentUser();
   const [device, setDevice]               = useState<Device | null>(null);
   const [users, setUsers]                 = useState<AccessUser[]>([]);
   const [logs, setLogs]                   = useState<AccessLog[]>([]);
   const [loading, setLoading]             = useState(true);
   const [pinging, setPinging]             = useState(false);
   const [pingResult, setPingResult]       = useState<{ ok: boolean; deviceName?: string; latencyMs?: number; error?: string } | null>(null);
-  const [openingDoor, setOpeningDoor]     = useState(false);
+  const [openDoorDialog, setOpenDoorDialog] = useState(false);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
 
   // Analytics state
@@ -540,23 +552,14 @@ export default function CosecDeviceDetailPage() {
       : "Device set to Business Centre — temporary booking-based PIN access only");
   }
 
-  async function handleSetBiometricCapability(supports: boolean) {
-    if (!device || device.supports_biometric === supports) return;
-    const { error } = await supabase.from("cosec_devices").update({ supports_biometric: supports }).eq("id", id);
+  async function handleSetReaderPreset(preset: ReaderPreset) {
+    if (!device || matchPreset(device) === preset) return;
+    const flags = READER_PRESETS[preset];
+    const payload = capabilityPayload(flags, device);
+    const { error } = await supabase.from("cosec_devices").update(payload).eq("id", id);
     if (error) { toast.error("Failed to update reader capability"); return; }
-    setDevice(d => d ? { ...d, supports_biometric: supports } : d);
-    toast.success(supports
-      ? "Reader capability set to Biometric + NFC"
-      : "Reader capability set to NFC Card Only — biometric step will be skipped in onboarding");
-  }
-
-  async function handleOpenDoor() {
-    setOpeningDoor(true);
-    try {
-      const res = await fetch("/api/cosec/open-door", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device_id: id }) });
-      const result = await res.json();
-      if (result.ok) toast.success("Door opened"); else toast.error(result.error || "Failed to open door");
-    } finally { setOpeningDoor(false); }
+    setDevice(d => d ? { ...d, ...payload } : d);
+    toast.success(`Reader capability set to ${readerLabel(flags)}`);
   }
 
   async function handleBlock(user: AccessUser) {
@@ -564,7 +567,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/block-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access blocked"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 
@@ -573,7 +576,7 @@ export default function CosecDeviceDetailPage() {
     try {
       const res = await fetch("/api/cosec/restore-user", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id }) });
       const result = await res.json();
-      if (result.ok) { toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
+      if (result.ok) { if (result.queued) toast.warning(result.message); else toast.success("Access restored"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [user.id]: false })); }
   }
 
@@ -584,6 +587,17 @@ export default function CosecDeviceDetailPage() {
       const result = await res.json();
       if (result.ok) { toast.success("Re-provisioned on device"); await load(); } else toast.error(result.error || "Failed");
     } finally { setActionLoading(a => ({ ...a, [`reprov_${user.id}`]: false })); }
+  }
+
+  async function handleExitFingerprint(user: AccessUser) {
+    const clearing = !!user.exit_fingerprint_at;
+    if (!clearing && !window.confirm(`Has ${user.entity_name} been enrolled on the exit unit and tested with a scan there? The CRM cannot check the exit unit, so this records your word.`)) return;
+    setActionLoading(a => ({ ...a, [`exit_${user.id}`]: true }));
+    try {
+      const res = await fetch("/api/cosec/exit-fingerprint", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access_user_id: user.id, done: !clearing }) });
+      const result = await res.json();
+      if (result.ok) { toast.success(clearing ? "Exit mark cleared" : "Recorded as confirmed at the exit unit"); await load(); } else toast.error(result.error || "Failed");
+    } finally { setActionLoading(a => ({ ...a, [`exit_${user.id}`]: false })); }
   }
 
   async function handleAssignCard(user: AccessUser) {
@@ -679,20 +693,24 @@ export default function CosecDeviceDetailPage() {
                   Business Centre
                 </button>
               </span>
-              {/* Reader capability segmented control */}
-              <span className="inline-flex rounded-md border text-xs overflow-hidden select-none" title="Biometric + NFC: fingerprint scanner present. NFC Card Only: no fingerprint scanner.">
-                <button
-                  onClick={() => handleSetBiometricCapability(true)}
-                  className={`px-2.5 py-1 transition-colors ${device.supports_biometric ? "bg-green-600 text-white font-medium" : "bg-white text-muted-foreground hover:bg-green-50 hover:text-green-700"}`}
-                >
-                  Biometric + NFC
-                </button>
-                <button
-                  onClick={() => handleSetBiometricCapability(false)}
-                  className={`px-2.5 py-1 border-l transition-colors ${!device.supports_biometric ? "bg-slate-600 text-white font-medium" : "bg-white text-muted-foreground hover:bg-slate-50 hover:text-slate-700"}`}
-                >
-                  NFC Card Only
-                </button>
+              {/* Reader capability presets. Fine-grained switches are in Edit device. */}
+              <span className="inline-flex rounded-md border text-xs overflow-hidden select-none" title="Quick presets. Use Edit on the devices list for the individual switches (fingerprint, cards, keypad).">
+                {([
+                  ["biometric_nfc", "Biometric + NFC", "bg-green-600"],
+                  ["nfc_only", "NFC Card Only", "bg-slate-600"],
+                  ["biometric_only", "Biometric Only", "bg-blue-600"],
+                ] as [ReaderPreset, string, string][]).map(([key, label, activeBg], i) => (
+                  <button
+                    key={key}
+                    onClick={() => handleSetReaderPreset(key)}
+                    className={`px-2.5 py-1 transition-colors ${i > 0 ? "border-l" : ""} ${matchPreset(device) === key ? `${activeBg} text-white font-medium` : "bg-white text-muted-foreground hover:bg-slate-50 hover:text-slate-700"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {matchPreset(device) === null && (
+                  <span className="px-2.5 py-1 border-l bg-amber-50 text-amber-800 font-medium">{readerLabel(device)}</span>
+                )}
               </span>
             </h1>
             <p className="text-sm text-muted-foreground mt-1">
@@ -720,12 +738,17 @@ export default function CosecDeviceDetailPage() {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
+          {device.device_category === "entry_point" && device.is_enabled && (
+            <EnrollOnDoorDialog deviceId={device.id} deviceLabel={device.label} locationName={device.location?.name ?? null} />
+          )}
           <Button size="sm" variant="outline" onClick={handlePing} disabled={pinging}>
             {pinging ? <Loader2 size={14} className="animate-spin mr-1" /> : <Wifi size={14} className="mr-1" />}Ping
           </Button>
-          <Button size="sm" variant="outline" onClick={handleOpenDoor} disabled={openingDoor}>
-            {openingDoor ? <Loader2 size={14} className="animate-spin mr-1" /> : <DoorOpen size={14} className="mr-1" />}Open Door
-          </Button>
+          {(opensAllLocations(me?.role) || isGrantedRole(me?.role)) && (
+            <Button size="sm" variant="outline" onClick={() => setOpenDoorDialog(true)}>
+              <DoorOpen size={14} className="mr-1" />Open Door
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={handlePollNow} disabled={polling || skipping} title="Fetch next 100 events from device now, without waiting for the 5-minute cron">
             {polling ? <Loader2 size={14} className="animate-spin mr-1" /> : <Download size={14} className="mr-1" />}Poll Now
           </Button>
@@ -734,6 +757,8 @@ export default function CosecDeviceDetailPage() {
           </Button>
         </div>
       </div>
+
+      <DoorCheckPanel deviceId={device.id} />
 
       {/* ── Summary stats ──────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -822,6 +847,11 @@ export default function CosecDeviceDetailPage() {
             <div className="space-y-2">
               {users.map(user => {
                 const cfg = STATUS_CONFIG[user.enrollment_status] || STATUS_CONFIG.pending;
+                const st = accessState({
+                  status: user.enrollment_status,
+                  caps: device ? { fingerprint: device.supports_biometric !== false, card: device.supports_card !== false } : null,
+                  firstAccess: true, // this list has no first-entry data, so only say what is missing
+                });
                 const isBlocked = user.enrollment_status === "blocked";
                 const isLoading = actionLoading[user.id];
                 const isReprovLoading = actionLoading[`reprov_${user.id}`];
@@ -849,6 +879,8 @@ export default function CosecDeviceDetailPage() {
                               </Badge>
                             )}
                           </div>
+                          {st.next && <div className={`text-xs mt-1 ${st.tone === "bad" ? "text-red-700" : "text-amber-700"}`}>Next: {st.next}</div>}
+                          <EnrollmentHistory accessUserIds={[user.id]} />
                           <div className="flex flex-wrap gap-3 mt-1 text-xs text-muted-foreground">
                             {user.phone && (
                               <span className="font-medium text-foreground">{user.phone}</span>
@@ -858,9 +890,12 @@ export default function CosecDeviceDetailPage() {
                               : canAssignCard && <span className="flex items-center gap-1 text-amber-600"><CreditCard size={11} />No card assigned</span>
                             }
                             {user.biometric_enrolled_at && <span className="flex items-center gap-1"><Fingerprint size={10} />Enrolled {formatDate(user.biometric_enrolled_at)}</span>}
+                            {device?.has_exit_reader && device.supports_biometric !== false && (user.exit_fingerprint_at
+                              ? <span className="flex items-center gap-1 text-green-700"><Fingerprint size={10} />Exit unit confirmed {formatDate(user.exit_fingerprint_at)}</span>
+                              : <span className="flex items-center gap-1 text-amber-700"><Fingerprint size={10} />Not confirmed at the exit unit</span>)}
                             {user.card_enrolled_at && <span>Card issued {formatDate(user.card_enrolled_at)}</span>}
                             {user.valid_until && <span>Valid until {formatDate(user.valid_until)}</span>}
-                            {user.provisioned_at && !user.biometric_enrolled_at && <span>Provisioned {formatDate(user.provisioned_at)}</span>}
+                            {user.provisioned_at && !user.biometric_enrolled_at && <span>Sent to the door {formatDate(user.provisioned_at)}</span>}
                             {user.blocked_at && <span className="text-red-500">Blocked {formatDate(user.blocked_at)}</span>}
                           </div>
                         </div>
@@ -872,6 +907,14 @@ export default function CosecDeviceDetailPage() {
                               {isAssigningCard
                                 ? <><Loader2 size={12} className="animate-spin mr-1" />Waiting…</>
                                 : <><CreditCard size={12} className="mr-1" />Assign Card</>}
+                            </Button>
+                          )}
+                          {/* Exit unit: the slave reader keeps its own prints, so staff record it */}
+                          {device?.has_exit_reader && device.supports_biometric !== false && !isBlocked && (
+                            <Button size="sm" variant="outline" className="text-xs h-7"
+                              onClick={() => handleExitFingerprint(user)} disabled={actionLoading[`exit_${user.id}`]}>
+                              {actionLoading[`exit_${user.id}`] ? <Loader2 size={12} className="animate-spin mr-1" /> : <Fingerprint size={12} className="mr-1" />}
+                              {user.exit_fingerprint_at ? "Clear exit mark" : "Confirm at exit unit"}
                             </Button>
                           )}
                           {/* Re-provision */}
@@ -1374,6 +1417,7 @@ export default function CosecDeviceDetailPage() {
           )}
         </TabsContent>
       </Tabs>
+      <OpenDoorDialog open={openDoorDialog} onOpenChange={setOpenDoorDialog} presetDeviceId={id} />
     </div>
   );
 }

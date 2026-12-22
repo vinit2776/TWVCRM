@@ -28,7 +28,9 @@ export async function GET(request: NextRequest) {
     `)
     .order("due_date", { ascending: true });
 
+  // A cancelled month is history, never owed or due: only shown when asked for by name.
   if (status) query = query.eq("status", status);
+  else query = query.neq("status", "cancelled");
 
   if (dueDays !== null) {
     const today = new Date().toISOString().split("T")[0];

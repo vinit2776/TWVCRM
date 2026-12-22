@@ -1,15 +1,19 @@
 "use client";
+import { maxCycleCost } from "@/lib/procurement/amc-schedule";
 
+import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
+import { BillAmcPanel, type BillAmcPo } from "@/components/procurement/bill-amc-panel";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
+import { BillItemHistory } from "@/components/procurement/bill-item-history";
 import { useState, useEffect, useCallback } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { emitApprovalChanged } from "@/lib/approval-events";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft, Loader2, Truck, FileText, Calendar, CreditCard, Package, ExternalLink,
-  CheckCircle2, XCircle, Clock, Send, Activity, CheckCircle,
+  CheckCircle2, XCircle, Clock, Send,
   ClipboardList, ChevronDown, ChevronUp, FilePlus, AlertTriangle, RefreshCcw,
   AlertCircle, Pencil, Lock, MessageCircleQuestion,
 } from "lucide-react";
@@ -42,16 +46,30 @@ import { VendorEmailBanner } from "@/components/finance-intelligence/vendor-emai
 import { ElectricityBillBreakupCard } from "@/components/procurement/electricity-bill-breakup-card";
 import { ElectricityLinkCard } from "@/components/procurement/electricity-link-card";
 import { VendorBillDocuments } from "@/components/procurement/vendor-bill-documents";
+import { BillDeductionsCard, type DeductionRow } from "@/components/procurement/bill-deductions-card";
+import { acceptedDeductionTotal, billGrossPayable, billPayableCeiling, deductionsBlockApproval, netPayable } from "@/lib/procurement/bill-deductions";
 import type { VendorBill, PaymentBatchType } from "@/types";
+import { BillAttachToAccount } from "@/components/procurement/bill-attach-to-account";
+import { RecurringSetupDialog } from "@/components/procurement/recurring-setup-dialog";
+import {
+  AutoApprovalBanner, EMPTY_PREAPPROVAL, PreapproveAccountFields, preapprovalPayload, preapprovalProblem,
+  type PreapprovalValue,
+} from "@/components/procurement/account-preapproval";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { QueryButton } from "@/components/queries/query-button";
 import { BillEditDialog } from "@/components/procurement/bill-edit-dialog";
 import { billEditLockReason, canEditBill, PAYMENT_HOLD_REASON_LABELS } from "@/lib/procurement/bill-edit-rules";
 import { BillEditedBadge } from "@/components/procurement/bill-edited-badge";
+import { PreApprovedBadge, isPreApproved } from "@/components/procurement/pre-approved-badge";
+import { PaymentTracker } from "@/components/procurement/payment-tracker";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { vendorBillNextStep } from "@/lib/click-confidence/vendor-bill-next-step";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 type ChainData = {
+  /** What is left of the PO's advance; null until the advance has been paid. */
+  advanceUsage?: { advance: number; applied: number; legacyCredit: number; unused: number } | null;
   bill: {
     id: string; bill_number: string; invoice_number: string | null;
     edit_count?: number | null; last_edited_at?: string | null; last_edit_summary?: string | null;
@@ -61,6 +79,8 @@ type ChainData = {
     notes: string | null; invoice_file_url: string | null; invoice_signed_url: string | null;
     approved_at: string | null;
     approved_amount: number | null;
+    deduction_amount?: number | null;
+    deduction_gst?: number | null;
     approved_amount_note: string | null;
     gst_amount: number | null;
     creator: { id: string; full_name: string } | null;
@@ -88,9 +108,25 @@ type ChainData = {
     billing_cycle: ServicePoBillingCycle | null;
     cycle_count: number | null;
     unit_cost_per_cycle: number | null;
+    opening_cycles?: number | null;
+    amc_coverage_type?: string | null;
+    amc_start_date?: string | null;
+    amc_end_date?: string | null;
+    amc_visits_covered?: number | null;
+    amc_status?: string | null;
+    amc_terminated_at?: string | null;
+    amc_termination_reason?: string | null;
+    amc_contact_name?: string | null;
+    amc_helpline_number?: string | null;
+    amc_contact_email?: string | null;
     orderer: { id: string; full_name: string } | null;
-    purchase_order_items?: Array<{ id: string; item_name: string; quantity_ordered: number; unit: string; unit_price: number | null }>;
+    purchase_order_items?: Array<{
+      id: string; item_name: string; quantity_ordered: number; unit: string; unit_price: number | null;
+      linked_asset?: { id: string; name: string; asset_code: string | null; serial_number: string | null; make: string | null; model: string | null; location: { name: string } | null } | null;
+    }>;
   } | null;
+  poBills?: Array<{ id: string; bill_number: string; total_amount: number; approval_status: string; payment_status: string; service_report_id: string | null }>;
+  visitsLogged?: number;
   mr: {
     id: string; pr_number: string; department: string;
     total_estimated_amount: number | null; created_at: string;
@@ -137,7 +173,11 @@ export default function VendorBillDetailPage() {
   // Approval
   const [approveLoading, setApproveLoading] = useState(false);
   const [approveDialog, setApproveDialog] = useState(false);
+  // Discount / credit-note claims on this bill (reported by the Deductions card)
+  const [deductionRows, setDeductionRows] = useState<DeductionRow[]>([]);
   const [approveType, setApproveType] = useState<"full" | "partial">("full");
+  const [recurringOpen, setRecurringOpen] = useState(false);
+  const wantsRecurring = useSearchParams().get("recurring") === "1";
   const [approveAmount, setApproveAmount] = useState("");
   const [approveNote, setApproveNote] = useState("");
   const [approveToleranceAck, setApproveToleranceAck] = useState(false);
@@ -169,6 +209,12 @@ export default function VendorBillDetailPage() {
 
   // GST update
   const [gstDialog, setGstDialog] = useState(false);
+  const [applyDialog, setApplyDialog] = useState(false);
+  const [applyAmount, setApplyAmount] = useState("");
+  const [applyLoading, setApplyLoading] = useState(false);
+  const [unwindDialog, setUnwindDialog] = useState(false);
+  const [unwindReason, setUnwindReason] = useState("");
+  const [unwindLoading, setUnwindLoading] = useState(false);
   const [gstAmountInput, setGstAmountInput] = useState<string>("");
   const [gstZeroConfirm, setGstZeroConfirm] = useState(false);
   const [gstLoading, setGstLoading] = useState(false);
@@ -200,6 +246,11 @@ export default function VendorBillDetailPage() {
     }
     setLoading(false);
   }, [id, router]);
+
+  const canMakeRecurring = currentUserRole === "admin" && bill?.approval_status === "approved";
+  useEffect(() => {
+    if (wantsRecurring && canMakeRecurring) setRecurringOpen(true);
+  }, [wantsRecurring, canMakeRecurring]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -238,6 +289,8 @@ export default function VendorBillDetailPage() {
       setResendLoading(false);
     }
   };
+
+  const [preapproval, setPreapproval] = useState<PreapprovalValue>(EMPTY_PREAPPROVAL);
 
   const handleApprove = async (forceAckBlankGst = false) => {
     if (!bill) return;
@@ -290,6 +343,15 @@ export default function VendorBillDetailPage() {
       body.approved_amount_note = approveNote.trim();
       body.approved_amount_reason = approveReason;
     }
+    if (preapproval.enabled && approveType === "full" && bill.billing_account) {
+      const problem = preapprovalProblem(preapproval, Number(bill.total_amount));
+      if (problem) {
+        toast.error(problem);
+        setApproveLoading(false);
+        return;
+      }
+      body.preapprove_account = preapprovalPayload(preapproval, Number(bill.total_amount));
+    }
     try {
       const res = await fetch(`/api/procurement/bills/${id}`, {
         method: "PATCH",
@@ -308,6 +370,8 @@ export default function VendorBillDetailPage() {
         return;
       }
       toast.success(approveType === "partial" ? "Invoice partially approved" : "Invoice approved");
+      if (json.warning) toast.warning(json.warning, { duration: 8000 });
+      setPreapproval(EMPTY_PREAPPROVAL);
       setApproveDialog(false);
       setBatchType("");
       setApproveGstAmount("");
@@ -432,6 +496,45 @@ export default function VendorBillDetailPage() {
     }
   };
 
+  const applyAdvance = async () => {
+    const amount = parseFloat(applyAmount);
+    if (!(amount > 0)) { toast.error("Enter an amount above zero"); return; }
+    setApplyLoading(true);
+    try {
+      const res = await fetch(`/api/procurement/bills/${id}/apply-advance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error || "Could not apply the advance"); return; }
+      toast.success("Advance applied to this bill");
+      setApplyDialog(false);
+      await fetchAll();
+    } finally {
+      setApplyLoading(false);
+    }
+  };
+
+  const unwindCredit = async () => {
+    setUnwindLoading(true);
+    try {
+      const res = await fetch(`/api/procurement/bills/${id}/unwind-credit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: unwindReason }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error || "Could not take back the credit"); return; }
+      toast.success("Credit taken back");
+      setUnwindDialog(false);
+      setUnwindReason("");
+      await fetchAll();
+    } finally {
+      setUnwindLoading(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -444,8 +547,21 @@ export default function VendorBillDetailPage() {
 
   const vendor = bill.procurement_vendors as { id: string; name: string; contact_name?: string; contact_phone?: string } | null;
   const billGst   = Number(bill.gst_amount ?? 0);
-  const remaining = Number(bill.total_amount) + billGst - Number(bill.amount_paid);
-  const canApprove = ["admin", "manager"].includes(currentUserRole ?? "");
+  // Claims must be decided before approving; accepted ones lower what Accounts will pay.
+  const deductionLikes = deductionRows.map((r) => ({
+    kind: r.kind, status: r.status,
+    claimed_amount: Number(r.claimed_amount), claimed_gst: Number(r.claimed_gst),
+    accepted_amount: r.accepted_amount == null ? null : Number(r.accepted_amount),
+    accepted_gst: r.accepted_gst == null ? null : Number(r.accepted_gst),
+  }));
+  const deductionApproveBlock = deductionsBlockApproval(deductionLikes);
+  const acceptedDeductions = acceptedDeductionTotal(deductionLikes);
+  // Accepted vendor deductions (snapshotted at approval) lower what is owed.
+  const acceptedDeductionsGross = Number(bill.deduction_amount ?? 0) + Number(bill.deduction_gst ?? 0);
+  const remaining = Number(bill.total_amount) + billGst - acceptedDeductionsGross - Number(bill.amount_paid);
+  // Approve, Approve Balance and Reject are admin only on the server; don't offer them to anyone else.
+  const canApprove = currentUserRole === "admin";
+  const canSetGst = ["admin", "manager"].includes(currentUserRole ?? "");
   const standingPayments = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null }>)
     .filter((p) => !p.reversed_at).length;
   const editLockReason = billEditLockReason({
@@ -456,9 +572,9 @@ export default function VendorBillDetailPage() {
   });
   const userCanEdit = canEditBill({ role: currentUserRole, userId: user?.id, createdBy: bill.created_by });
   const onHold = bill.payment_hold_status === "on_hold";
-  const poRow = bill.purchase_orders as { po_type?: string; total_ordered_amount?: number | null; unit_cost_per_cycle?: number | null } | null;
+  const poRow = bill.purchase_orders as { po_type?: string; total_ordered_amount?: number | null; unit_cost_per_cycle?: number | null; previous_unit_cost_per_cycle?: number | null } | null;
   const poValue = poRow
-    ? Number(poRow.po_type === "service" && poRow.unit_cost_per_cycle ? poRow.unit_cost_per_cycle : poRow.total_ordered_amount ?? 0) || null
+    ? Number(poRow.po_type === "service" && poRow.unit_cost_per_cycle ? maxCycleCost(poRow) : poRow.total_ordered_amount ?? 0) || null
     : null;
   const amountOverPo = poValue !== null && Number(bill.total_amount) > poValue + 0.01;
 
@@ -468,7 +584,16 @@ export default function VendorBillDetailPage() {
     advance_payment_mode?: string | null; advance_payment_reference?: string | null;
     advance_payment_date?: string | null;
   } | null;
-  const hasAdvanceCredit = linkedPo?.advance_status === "processed" && (linkedPo?.advance_amount ?? 0) > 0;
+  const advUsage = chain?.advanceUsage ?? null;
+  const standingLinesSum = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null; amount: number }>)
+    .filter((p) => !p.reversed_at).reduce((sum, p) => sum + Number(p.amount), 0);
+  // Paid amount with no payment line behind it: the old advance pre-credit.
+  const unrecordedCredit = Math.round((Number(bill.amount_paid ?? 0) - standingLinesSum) * 100) / 100;
+  const advanceHasRef = !!linkedPo?.advance_payment_reference?.trim();
+  const canApplyAdvance =
+    ["accounts", "admin"].includes(currentUserRole ?? "") &&
+    bill.approval_status === "approved" &&
+    !!advUsage && advUsage.unused > 0.01 && remaining > 0.01 && advanceHasRef;
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   const isGoods = !chain?.po || chain.po.po_type !== "service";
@@ -478,60 +603,31 @@ export default function VendorBillDetailPage() {
     return Object.keys(changes).some((k) => k.includes("payment_confirmation_email"));
   }) ?? false;
 
-  const BILL_LIFECYCLE_STAGES = [
-    "MR Raised",
-    "MR Approved",
-    "PO Created",
-    isGoods ? "Goods Received" : "Service Completed",
-    "Invoice Received",
-    "Invoice Approved",
-    "Payment Recorded",
-    "Fully Settled",
-    "Confirmation Sent",
-  ];
-
-  type StageStatus = "completed" | "current" | "stopped" | "pending";
-
-  function getLifecycleStatuses(): StageStatus[] {
-    const completions = [
-      true, // Invoice exists so MR was raised (or can be without MR; show as complete)
-      !!(chain?.mr?.approved_at),
-      !!(chain?.po),
-      isGoods ? (chain?.deliveryChallans?.length ?? 0) > 0 : (chain?.serviceReports?.length ?? 0) > 0,
-      true, // We're on the bill page
-      bill!.approval_status === "approved" || bill!.approval_status === "rejected",
-      bill!.payment_status !== "unpaid",
-      bill!.payment_status === "paid",
-      confirmationSent,
-    ];
-
-    const statuses: StageStatus[] = [];
-    let foundCurrent = false;
-
-    for (let i = 0; i < BILL_LIFECYCLE_STAGES.length; i++) {
-      if (i === 5 && bill!.approval_status === "rejected") {
-        statuses.push("stopped");
-        foundCurrent = true;
-        continue;
-      }
-      if (foundCurrent) {
-        statuses.push("pending");
-        continue;
-      }
-      if (completions[i]) {
-        statuses.push("completed");
-      } else {
-        statuses.push("current");
-        foundCurrent = true;
-      }
-    }
-
-    return statuses;
-  }
-
-  const lifecycleStatuses = getLifecycleStatuses();
-  const nextStageIndex = lifecycleStatuses.findIndex((s) => s === "current");
-  const nextStageName = nextStageIndex >= 0 ? BILL_LIFECYCLE_STAGES[nextStageIndex] : null;
+  const standingPaymentDates = ((bill.vendor_bill_payments ?? []) as Array<{ reversed_at?: string | null; payment_date?: string | null }>)
+    .filter((p) => !p.reversed_at && p.payment_date).map((p) => p.payment_date as string).sort();
+  const gstFields = (bill as VendorBill & { gst_set_at?: string | null; gst_zero_confirmed?: boolean | null });
+  const nextStep = vendorBillNextStep({
+    billId: bill.id,
+    approvalStatus: bill.approval_status,
+    paymentStatus: bill.payment_status,
+    totalPayable: Number(bill.total_amount) + billGst - acceptedDeductionsGross,
+    remaining,
+    createdAt: bill.created_at,
+    approvedAt: bill.approved_at ?? null,
+    lastPaymentDate: standingPaymentDates[standingPaymentDates.length - 1] ?? bill.payment_date ?? null,
+    confirmationSent,
+    // Same test the payment route uses before it accepts a payment.
+    gstSet: !!gstFields.gst_set_at || billGst > 0 || !!gstFields.gst_zero_confirmed,
+    onHold,
+    holdReason: onHold ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason ?? null : null,
+    claimsUndecided: !!deductionApproveBlock,
+    balanceAwaitingApproval: bill.approval_status === "approved" && bill.approved_amount != null && Number(bill.approved_amount) < Number(bill.total_amount),
+    rejectionOutcome: bill.rejection_outcome ?? null,
+    rejectionReason: bill.rejection_reason ?? null,
+    hasPo: !!bill.po_id,
+    withdrawnAt: bill.withdrawn_at ?? null,
+    withdrawnReason: bill.withdrawn_reason ?? null,
+  });
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -539,6 +635,33 @@ export default function VendorBillDetailPage() {
         current={{ label: bill.bill_number }}
         fallbackParent={{ href: "/procurement/bills", label: "Vendor Bills" }}
       />
+      <RetiredAmcBanner po={chain?.po ?? null} billStatus={bill.approval_status} fullyPaid={bill.payment_status === "paid"} />
+      <AutoApprovalBanner bill={bill} />
+      {isPreApproved(bill) && (
+        <PaymentTracker
+          bill={bill}
+          holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
+        />
+      )}
+      {currentUserRole === "admin" && bill.approval_status === "approved" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
+          <p>
+            {bill.account_rule
+              ? <>Recurring bill: {bill.billing_account?.account_number} · {bill.billing_account?.label}, usually {formatCurrency(bill.account_rule.expected_amount)} ±{bill.account_rule.tolerance_percent}%.</>
+              : "Does this bill repeat every month or quarter? Make it recurring so the next ones go straight to Accounts."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setRecurringOpen(true)}>
+            {bill.account_rule ? "Edit recurring setup" : "Make this a recurring bill"}
+          </Button>
+        </div>
+      )}
+      {currentUserRole === "admin" && bill.approval_status !== "rejected" && !bill.billing_account_id && (
+        <BillAttachToAccount vendorId={bill.vendor_id} billId={bill.id} onDone={fetchAll} />
+      )}
+      {recurringOpen && (
+        <RecurringSetupDialog bill={bill} open={recurringOpen} onOpenChange={setRecurringOpen} onSaved={fetchAll} />
+      )}
+
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -557,11 +680,7 @@ export default function VendorBillDetailPage() {
               <Badge variant="secondary" className={BILL_APPROVAL_STATUS_COLORS[bill.approval_status]}>
                 {BILL_APPROVAL_STATUS_LABELS[bill.approval_status]}
               </Badge>
-              {bill.auto_approved && (
-                <Badge variant="secondary" className={AUTO_APPROVED_BADGE_CLASS}>
-                  Auto-approved
-                </Badge>
-              )}
+              <PreApprovedBadge bill={bill} />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               {vendor?.name ?? "Unknown vendor"}
@@ -569,8 +688,10 @@ export default function VendorBillDetailPage() {
             <div className="mt-2">
               <QueryButton entityType="vendor_bill" entityId={bill.id} />
             </div>
-            {bill.auto_approved && bill.auto_approval_note && (
-              <p className="text-xs text-muted-foreground mt-1">{bill.auto_approval_note}</p>
+            {bill.billing_account && (
+              <p className="text-xs text-muted-foreground mt-1">
+                Account {bill.billing_account.account_number} · {bill.billing_account.label}
+              </p>
             )}
           </div>
         </div>
@@ -613,11 +734,15 @@ export default function VendorBillDetailPage() {
                   setApproveDialog(true);
                 }}
                 className="bg-green-600 hover:bg-green-700"
-                disabled={approveLoading || rejectLoading}
+                disabled={approveLoading || rejectLoading || !!deductionApproveBlock}
+                title={deductionApproveBlock ?? undefined}
               >
                 {approveLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
                 <CheckCircle2 className="h-4 w-4 mr-1" /> Approve
               </Button>
+              {deductionApproveBlock && (
+                <p className="basis-full text-xs text-amber-700">{deductionApproveBlock} See Discounts &amp; credit notes below.</p>
+              )}
             </>
           )}
           {bill.approval_status === "approved" &&
@@ -645,6 +770,10 @@ export default function VendorBillDetailPage() {
           )}
         </div>
       </div>
+
+      {/* What's left on this bill. Once paid, wait for the chain so "confirmation sent" is known. */}
+      {/* Withdrawn bills already have their own grey box below. */}
+      {(chain || bill.payment_status !== "paid") && bill.approval_status !== "withdrawn" && <NextStepBar next={nextStep} />}
 
       <ChainLockBanner chain={cycle} ref={{ billId: id }} isAdmin={currentUserRole === "admin"} onChanged={() => { fetchAll(); reloadChain(); }} />
 
@@ -711,12 +840,27 @@ export default function VendorBillDetailPage() {
         </div>
       )}
 
+      {/* What the invoice check found when this bill was entered — so the approver sees the warning the form showed */}
+      {bill.invoice_check && bill.invoice_check.findings.length > 0 && !["approved", "paid"].includes(bill.approval_status) && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm text-amber-900">
+            <p className="font-medium">When this bill was entered, the uploaded invoice differed from what was typed</p>
+            <ul className="mt-1 list-disc pl-4 space-y-0.5">
+              {bill.invoice_check.findings.map((f) => <li key={f.code}>{f.message}</li>)}
+            </ul>
+            {bill.invoice_check.override_reason && <p className="mt-1">Reason given for saving anyway: <span className="font-medium">{bill.invoice_check.override_reason}</span></p>}
+            <p className="mt-1 text-xs text-amber-800">Compare with the invoice before approving. This is a guide, read automatically from the file.</p>
+          </div>
+        </div>
+      )}
+
       {/* Pending approval banner */}
       {bill.approval_status === "pending" && (
         <div className="rounded-md border border-yellow-200 bg-yellow-50 px-4 py-3 flex items-center gap-3">
           <Clock className="h-5 w-5 text-yellow-600 flex-shrink-0" />
           <p className="text-sm text-yellow-800">
-            This invoice is awaiting approval from a manager or admin before payment can be recorded.
+            This invoice is awaiting approval from an admin before payment can be recorded.
           </p>
         </div>
       )}
@@ -860,6 +1004,16 @@ export default function VendorBillDetailPage() {
               documents={bill.vendor_bill_documents ?? []}
               onChanged={fetchAll}
             />
+            <BillDeductionsCard
+              billId={bill.id}
+              approvalStatus={bill.approval_status}
+              paymentStatus={bill.payment_status}
+              totalAmount={Number(bill.total_amount)}
+              gstAmount={Number(bill.gst_amount ?? 0)}
+              canDecide={currentUserRole === "admin" && bill.approval_status === "pending"}
+              onLoaded={setDeductionRows}
+              onChanged={fetchAll}
+            />
             {bill.notes && (
               <div className="flex items-start gap-2.5">
                 <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
@@ -905,17 +1059,29 @@ export default function VendorBillDetailPage() {
                 )}
                 {/* Resubmit affordance — typical use case: original amount was GST-inclusive. */}
                 <div className="pl-[26px] pt-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setResubmitAmount(String(bill.total_amount ?? ""));
-                      setResubmitDialog(true);
-                    }}
-                  >
-                    <RefreshCcw className="h-3.5 w-3.5 mr-1.5" />
-                    Edit amount & resubmit
-                  </Button>
+                  {bill.electricity_bill_id ? (
+                    // The amount here is built from the meter lines, so correcting only the total
+                    // would leave the lines and the customer bill on the old figures.
+                    <p className="text-xs text-muted-foreground">
+                      This bill comes from an electricity bill. Correct its lines on the{" "}
+                      <Link href="/procurement/electricity" className="text-primary underline underline-offset-2">
+                        Electricity page
+                      </Link>{" "}
+                      — it goes back to draft when rejected, and saving there resubmits this bill and recalculates the customer bills.
+                    </p>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setResubmitAmount(String(bill.total_amount ?? ""));
+                        setResubmitDialog(true);
+                      }}
+                    >
+                      <RefreshCcw className="h-3.5 w-3.5 mr-1.5" />
+                      Edit amount & resubmit
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -950,7 +1116,7 @@ export default function VendorBillDetailPage() {
                     <span>Total Payable</span>
                     <span>{formatCurrency(baseAmt + gstAmt)}</span>
                   </div>
-                  {canApprove && bill.payment_status !== "paid" && (
+                  {canSetGst && bill.payment_status !== "paid" && (
                     <button
                       type="button"
                       onClick={() => { setGstAmountInput(gstAmt > 0 ? String(gstAmt) : ""); setGstZeroConfirm(false); setGstDialog(true); }}
@@ -969,20 +1135,59 @@ export default function VendorBillDetailPage() {
                 <span className="font-medium text-amber-700">{formatCurrency(Number(bill.approved_amount))}</span>
               </div>
             )}
-            {hasAdvanceCredit && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground text-orange-700">
-                  Advance Paid
-                  {linkedPo?.advance_payment_mode && (
-                    <span className="ml-1 text-xs">
-                      ({PO_ADVANCE_PAYMENT_MODE_LABELS[linkedPo.advance_payment_mode] ?? linkedPo.advance_payment_mode}
-                      {linkedPo.advance_payment_reference ? ` · ${linkedPo.advance_payment_reference}` : ""})
-                    </span>
-                  )}
-                </span>
-                <span className="font-medium text-orange-700">
-                  − {formatCurrency(Math.min(linkedPo!.advance_amount!, bill.total_amount))}
-                </span>
+            {advUsage && advUsage.advance > 0 && (
+              <div className="rounded-md border border-orange-200 bg-orange-50/60 px-3 py-2 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-orange-800 font-medium">
+                    PO advance
+                    {linkedPo?.advance_payment_mode && (
+                      <span className="ml-1 font-normal">
+                        ({PO_ADVANCE_PAYMENT_MODE_LABELS[linkedPo.advance_payment_mode] ?? linkedPo.advance_payment_mode}
+                        {linkedPo.advance_payment_reference ? ` · ${linkedPo.advance_payment_reference}` : ""})
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-medium">{formatCurrency(advUsage.advance)}</span>
+                </div>
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Applied to bills</span>
+                  <span>{formatCurrency(advUsage.applied + advUsage.legacyCredit)}</span>
+                </div>
+                <div className="flex justify-between font-medium">
+                  <span>Still unused</span>
+                  <span>{formatCurrency(advUsage.unused)}</span>
+                </div>
+                {canApplyAdvance && (
+                  <button
+                    type="button"
+                    onClick={() => { setApplyAmount(String(Math.min(advUsage.unused, remaining))); setApplyDialog(true); }}
+                    className="font-medium text-orange-800 underline"
+                  >
+                    Apply advance to this bill
+                  </button>
+                )}
+                {advUsage.unused > 0.01 && !advanceHasRef && (
+                  <p className="text-amber-800">
+                    This advance has no payment reference, so it cannot be applied. An admin can reopen it from the PO&apos;s Correct menu, and Accounts then record it again with its UTR or cheque number in Acc Payables.
+                  </p>
+                )}
+              </div>
+            )}
+            {unrecordedCredit > 0.005 && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1">
+                <p className="font-medium">{formatCurrency(unrecordedCredit)} shows as paid with no payment record.</p>
+                <p>It was credited from the PO advance before advances were tracked, so there is no UTR or date for it. Ask Accounts to confirm it against the bank statement.</p>
+                {currentUserRole === "admin" && (
+                  <button type="button" onClick={() => setUnwindDialog(true)} className="font-medium underline">
+                    Not paid? Take back this credit
+                  </button>
+                )}
+              </div>
+            )}
+            {acceptedDeductionsGross > 0 && (
+              <div className="flex justify-between text-sm" data-testid="bill-accepted-deductions">
+                <span className="text-muted-foreground">Less: accepted deductions (credit notes, discounts)</span>
+                <span className="font-medium text-green-700">− {formatCurrency(acceptedDeductionsGross)}</span>
               </div>
             )}
             <div className="flex justify-between text-sm">
@@ -994,7 +1199,7 @@ export default function VendorBillDetailPage() {
                 <div className="flex justify-between text-sm">
                   <span className="text-teal-700 font-medium">Balance Approved</span>
                   <span className="font-medium text-teal-700">
-                    {formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))}
+                    {formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))}
                   </span>
                 </div>
                 <div className="flex justify-between text-sm">
@@ -1052,115 +1257,16 @@ export default function VendorBillDetailPage() {
         />
       )}
 
-      {/* Transaction Lifecycle */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Activity className="h-4 w-4 text-muted-foreground" />
-              Transaction Lifecycle
-            </CardTitle>
-            {nextStageName && (
-              <Badge variant="secondary" className="bg-amber-100 text-amber-800 border-0 text-xs">
-                Next: {nextStageName}
-              </Badge>
-            )}
-            {!nextStageName && lifecycleStatuses.every((s) => s === "completed") && (
-              <Badge variant="secondary" className="bg-green-100 text-green-800 border-0 text-xs">
-                Complete
-              </Badge>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          {/* Desktop horizontal stepper */}
-          <div className="hidden md:flex items-start gap-0 overflow-x-auto pb-2">
-            {BILL_LIFECYCLE_STAGES.map((stage, i) => {
-              const status = lifecycleStatuses[i];
-              return (
-                <div key={stage} className="flex items-start flex-1 min-w-0">
-                  <div className="flex flex-col items-center flex-1 min-w-0">
-                    <div className="relative flex items-center justify-center">
-                      {status === "completed" && (
-                        <div className="w-7 h-7 rounded-full bg-green-500 flex items-center justify-center shrink-0">
-                          <CheckCircle className="h-4 w-4 text-white" />
-                        </div>
-                      )}
-                      {status === "current" && (
-                        <div className="w-7 h-7 rounded-full bg-amber-400 flex items-center justify-center shrink-0 ring-4 ring-amber-100 animate-pulse">
-                          <div className="w-2.5 h-2.5 rounded-full bg-white" />
-                        </div>
-                      )}
-                      {status === "stopped" && (
-                        <div className="w-7 h-7 rounded-full bg-red-500 flex items-center justify-center shrink-0">
-                          <XCircle className="h-4 w-4 text-white" />
-                        </div>
-                      )}
-                      {status === "pending" && (
-                        <div className="w-7 h-7 rounded-full border-2 border-muted-foreground/30 bg-background flex items-center justify-center shrink-0">
-                          <div className="w-2 h-2 rounded-full bg-muted-foreground/30" />
-                        </div>
-                      )}
-                    </div>
-                    <p className={`text-[10px] mt-1.5 text-center leading-tight px-1 ${
-                      status === "completed" ? "text-green-700 font-medium" :
-                      status === "current" ? "text-amber-700 font-semibold" :
-                      status === "stopped" ? "text-red-600 font-medium" :
-                      "text-muted-foreground"
-                    }`}>
-                      {stage}
-                    </p>
-                  </div>
-                  {i < BILL_LIFECYCLE_STAGES.length - 1 && (
-                    <div className={`h-px w-4 mt-3.5 shrink-0 ${
-                      lifecycleStatuses[i] === "completed" ? "bg-green-400" : "bg-muted-foreground/20"
-                    }`} />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Mobile vertical list */}
-          <div className="flex flex-col gap-2 md:hidden">
-            {BILL_LIFECYCLE_STAGES.map((stage, i) => {
-              const status = lifecycleStatuses[i];
-              return (
-                <div key={stage} className="flex items-center gap-3">
-                  {status === "completed" && (
-                    <div className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center shrink-0">
-                      <CheckCircle className="h-3.5 w-3.5 text-white" />
-                    </div>
-                  )}
-                  {status === "current" && (
-                    <div className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center shrink-0 ring-2 ring-amber-100 animate-pulse">
-                      <div className="w-2 h-2 rounded-full bg-white" />
-                    </div>
-                  )}
-                  {status === "stopped" && (
-                    <div className="w-6 h-6 rounded-full bg-red-500 flex items-center justify-center shrink-0">
-                      <XCircle className="h-3.5 w-3.5 text-white" />
-                    </div>
-                  )}
-                  {status === "pending" && (
-                    <div className="w-6 h-6 rounded-full border-2 border-muted-foreground/30 bg-background flex items-center justify-center shrink-0">
-                      <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground/30" />
-                    </div>
-                  )}
-                  <span className={`text-sm ${
-                    status === "completed" ? "text-green-700 font-medium" :
-                    status === "current" ? "text-amber-700 font-semibold" :
-                    status === "stopped" ? "text-red-600 font-medium" :
-                    "text-muted-foreground"
-                  }`}>
-                    {stage}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
+      {/* AMC details, so an AMC invoice is never approved blind */}
+      {chain?.po && chain.po.po_type === "service" && chain.po.amc_start_date && (
+        <BillAmcPanel
+          po={chain.po as BillAmcPo}
+          thisBill={{ id: bill.id, total_amount: Number(bill.total_amount), service_report_id: (bill as { service_report_id?: string | null }).service_report_id ?? null }}
+          bills={chain.poBills ?? []}
+          reports={chain.serviceReports}
+          visitsLogged={chain.visitsLogged ?? 0}
+        />
+      )}
 
       {/* Document Chain */}
       {chain && (
@@ -1277,6 +1383,8 @@ export default function VendorBillDetailPage() {
                 </div>
               </div>
             )}
+
+            {chain.po && <BillItemHistory billId={id} />}
 
             {/* Delivery Challans (goods) */}
             {isGoods && chain.deliveryChallans.length > 0 && chain.deliveryChallans.map((dc) => (
@@ -1477,7 +1585,7 @@ export default function VendorBillDetailPage() {
                   </td>
                   <td colSpan={4} className="px-4 py-2.5 text-xs text-muted-foreground">
                     {bill.approved_amount !== null && Number(bill.approved_amount) < Number(bill.total_amount)
-                      ? `Balance approved: ${formatCurrency(Math.max(0, Number(bill.approved_amount) + billGst - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
+                      ? `Balance approved: ${formatCurrency(Math.max(0, billPayableCeiling(bill) - Number(bill.amount_paid)))} · Pending approval: ${formatCurrency(Number(bill.total_amount) - Number(bill.approved_amount))}`
                       : `Outstanding: ${formatCurrency(Math.max(0, Number(bill.total_amount) + billGst - Number(bill.amount_paid)))}`
                     }
                   </td>
@@ -1488,9 +1596,63 @@ export default function VendorBillDetailPage() {
         </Card>
       )}
 
+      {/* Apply advance */}
+      <Dialog open={applyDialog} onOpenChange={setApplyDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Apply advance to this bill</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-2 text-sm">
+            <p className="text-muted-foreground">
+              Invoice {formatCurrency(Number(bill.total_amount))}{billGst > 0 ? ` + GST ${formatCurrency(billGst)}` : ""}, paid so far {formatCurrency(Number(bill.amount_paid))},
+              still owed {formatCurrency(Math.max(0, remaining))}. Unused advance: {formatCurrency(advUsage?.unused ?? 0)}.
+            </p>
+            {billGst === 0 && (
+              <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                No GST is entered on this bill. If the invoice carries GST, set it first (Set GST amount), so the balance and the Paid status are right.
+              </p>
+            )}
+            <div className="space-y-1.5">
+              <Label>Amount to apply (₹)</Label>
+              <Input type="number" min="0" step="0.01" value={applyAmount} onChange={(e) => setApplyAmount(e.target.value)} />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This adds a payment line carrying the advance&apos;s own date and reference ({linkedPo?.advance_payment_reference ?? "—"}). It can be reversed like any payment.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setApplyDialog(false)}>Cancel</Button>
+            <Button onClick={applyAdvance} disabled={applyLoading}>
+              {applyLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} Apply advance
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Take back an unrecorded advance credit (admin) */}
+      <Dialog open={unwindDialog} onOpenChange={setUnwindDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Take back the advance credit</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-2 text-sm">
+            <p className="text-muted-foreground">
+              This removes {formatCurrency(Math.max(0, unrecordedCredit))} from the amount paid on this bill, because there is no payment record behind it.
+              Payments Accounts recorded are not touched. The bill will read as owing that amount again.
+            </p>
+            <div className="space-y-1.5">
+              <Label>Why (at least 10 characters)</Label>
+              <Textarea value={unwindReason} onChange={(e) => setUnwindReason(e.target.value)} placeholder="e.g. No transfer found on the bank statement for 3 Jun" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setUnwindDialog(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={unwindCredit} disabled={unwindLoading || unwindReason.trim().length < 10}>
+              {unwindLoading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} Take back credit
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Approve Invoice Dialog */}
       <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Approve Invoice</DialogTitle>
           </DialogHeader>
@@ -1498,6 +1660,13 @@ export default function VendorBillDetailPage() {
             <p className="text-sm text-muted-foreground">
               Invoice total: <strong>{formatCurrency(Number(bill.total_amount))}</strong>
             </p>
+            {acceptedDeductions > 0 && (
+              <p className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900" data-testid="approve-net-payable">
+                Accepted deductions of {formatCurrency(acceptedDeductions)} lower what Accounts pays: invoice incl. GST{" "}
+                {formatCurrency(billGrossPayable(bill.total_amount, bill.gst_amount))} → net payable{" "}
+                <strong>{formatCurrency(netPayable(billGrossPayable(bill.total_amount, bill.gst_amount), deductionLikes))}</strong>.
+              </p>
+            )}
 
             {bill.out_of_tolerance && (
               <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 cursor-pointer">
@@ -1628,6 +1797,13 @@ export default function VendorBillDetailPage() {
                 </button>
               </div>
             </div>
+            {approveType === "full" && bill.billing_account && (
+              <PreapproveAccountFields
+                bill={bill}
+                value={preapproval}
+                onChange={setPreapproval}
+              />
+            )}
             {approveType === "partial" && (
               <>
                 <div className="space-y-1.5">

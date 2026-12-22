@@ -29,7 +29,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  Loader2, Check, X, IndianRupee, Clock, Ban,
+  Loader2, Check, X, IndianRupee, Clock, Ban, RotateCcw,
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -40,6 +40,8 @@ import {
   REFUND_REQUEST_STATUS_LABELS,
 } from "@/lib/constants";
 import type { RefundRequest } from "@/types";
+import { useCurrentUser } from "@/providers/current-user-provider";
+import { RaiseRefundAgainDialog, canRaiseRefund } from "@/components/bookings/raise-refund-again";
 
 type SubTab = "pending_approval" | "approved" | "history";
 
@@ -52,6 +54,11 @@ export function RefundsTab() {
   const [rejecting, setRejecting] = useState<RefundRequest | null>(null);
   const [processing, setProcessing] = useState<RefundRequest | null>(null);
   const [acting, setActing] = useState(false);
+  const [raising, setRaising] = useState<RefundRequest | null>(null);
+  // Bookings that already have a live (pending / approved) request, and the
+  // newest rejected request per booking: only that one offers "Raise again".
+  const [liveBookingIds, setLiveBookingIds] = useState<Set<string>>(new Set());
+  const { user } = useCurrentUser();
 
   const fetchRequests = useCallback(async () => {
     setLoading(true);
@@ -65,6 +72,11 @@ export function RefundsTab() {
       const res = await fetch(`/api/refund-requests?status=${statusFilter}`);
       const json = await res.json();
       setRequests(json.data || []);
+      if (activeSub === "history") {
+        const liveRes = await fetch(`/api/refund-requests?status=pending_approval,approved`);
+        const liveJson = await liveRes.json().catch(() => ({}));
+        setLiveBookingIds(new Set(((liveJson.data || []) as RefundRequest[]).map((r) => r.booking_id)));
+      }
     } finally {
       setLoading(false);
     }
@@ -128,7 +140,14 @@ export function RefundsTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {requests.map((rr) => {
+                  {requests.map((rr, idx) => {
+                    const isNewestForBooking = requests.findIndex((o) => o.booking_id === rr.booking_id) === idx;
+                    const showRaiseAgain =
+                      rr.status === "rejected" &&
+                      isNewestForBooking &&
+                      !liveBookingIds.has(rr.booking_id) &&
+                      rr.booking?.status === "cancelled" &&
+                      canRaiseRefund(user?.role, user?.id, rr.booking?.created_by);
                     const customerName = rr.booking?.lead
                       // eslint-disable-next-line @typescript-eslint/no-explicit-any
                       ? `${(rr.booking.lead as any).first_name} ${(rr.booking.lead as any).last_name}`
@@ -224,6 +243,16 @@ export function RefundsTab() {
                               <IndianRupee className="h-3 w-3 mr-1" />Record Refund
                             </Button>
                           )}
+                          {showRaiseAgain && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => setRaising(rr)}
+                            >
+                              <RotateCcw className="h-3 w-3 mr-1" />Raise again
+                            </Button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -239,6 +268,15 @@ export function RefundsTab() {
         <RejectDialog
           request={rejecting}
           onClose={() => setRejecting(null)}
+          onSubmitted={fetchRequests}
+        />
+      )}
+      {raising && (
+        <RaiseRefundAgainDialog
+          bookingId={raising.booking_id}
+          bookingNumber={raising.booking?.booking_number}
+          previous={raising}
+          onClose={() => setRaising(null)}
           onSubmitted={fetchRequests}
         />
       )}

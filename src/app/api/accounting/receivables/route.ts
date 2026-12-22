@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ADHOC_UNCHASEABLE_STATUSES, loadReportedDepositIds } from "@/lib/receivable-fetch";
 import { createClient } from "@/lib/supabase/server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { loadPartReceivableState } from "@/lib/deposit-instalment-server";
+import { requiredDeposit } from "@/lib/deposit-instalments";
 import {
-  daysOverdue, isStale, depositIsChaseable, todayIst, type ReceivableRow,
+  daysOverdue, isStale, depositIsChaseable, depositWasRequested, todayIst, type ReceivableRow,
 } from "@/lib/receivables";
 import { invoiceParty } from "@/lib/invoice-party";
 
@@ -129,7 +131,7 @@ export async function GET(_req: NextRequest) {
       proforma_sent_at, proforma_viewed_at, gst_invoice_viewed_at,
       razorpay_payment_link_url, razorpay_payment_link_id,
       last_reminder_sent_at, reminder_count, voided_at, created_at,
-      gst_invoice_number, pi_cancelled_at, accounted,
+      gst_invoice_number, pi_cancelled_at, accounted, invoice_type,
       cancellation_requested_at, cancellation_reason,
       cancellation_requested_by_user:users!billing_statements_cancellation_requested_by_fkey(full_name),
       tally_invoice_number, issuance_channel, proposal_id, case_id, aggregator_id,
@@ -146,11 +148,16 @@ export async function GET(_req: NextRequest) {
         lead:leads!proforma_invoices_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, billing_emails),
         attributed_contract:contracts!proforma_invoices_contract_id_fkey(id, contract_number)
       ),
-      case:cases!billing_statements_case_id_fkey(
-        id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to,
-        aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
+      booking_aggregator:booking_aggregators!billing_statements_booking_aggregator_id_fkey(id, name, billing_email, contact_mobile),
+      booking:bookings!billing_statements_booking_id_fkey(
+        id, booking_number, guest_name, guest_email, guest_phone, guest_company,
+        lead:leads!bookings_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile, billing_emails)
       ),
-      aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)
+      case:cases!billing_statements_case_id_fkey(
+        id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to, case_source, billing_mode, billing_profile_id,
+        aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_mode)
+      ),
+      aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number, billing_mode)
     `)
     .in("status", ["finalized", "exported"])
     .in("payment_status", ["unpaid", "partially_paid"])
@@ -325,44 +332,92 @@ export async function fetchOtherReceivables(
     .from("proposals")
     .select(`
       id, proposal_number, status, security_deposit_amount, deposit_credit_amount,
-      deposit_due_date, deposit_razorpay_link_url, deposit_razorpay_link_id,
-      deposit_link_cancelled_at,
+      deposit_exception_amount, deposit_due_date, deposit_razorpay_link_url, deposit_razorpay_link_id,
+      deposit_link_cancelled_at, deposit_email_sent_at,
       deposit_reminder_count, deposit_last_reminder_sent_at,
       lead:leads!proposals_lead_id_fkey(id, first_name, last_name, company, email)
     `)
     .eq("deposit_payment_status", "pending")
     .gt("security_deposit_amount", 0);
 
-  const partState = await loadPartReceivableState(supabase, (deposits || []).map((d) => d.id as string));
+  const depositIds = (deposits || []).map((d) => d.id as string);
+  const [partState, reportedDeposits] = await Promise.all([
+    loadPartReceivableState(supabase, depositIds),
+    loadReportedDepositIds(supabase, depositIds),
+  ]);
 
   for (const d of deposits || []) {
-    if (!depositIsChaseable({
-      status: d.status as string,
-      deposit_razorpay_link_id: d.deposit_razorpay_link_id as string | null,
-      deposit_link_cancelled_at: d.deposit_link_cancelled_at as string | null,
+    // Starting parts withdraws the proposal's own full-deposit link, which is
+    // what depositIsChaseable reads as "no live link, don't chase". A deposit in
+    // parts is listed for its parts instead, as long as the proposal is still open.
+    const inParts = partState.has(d.id as string);
+    const listed = inParts
+      ? ["accepted", "sent", "viewed"].includes(d.status as string)
+      : depositIsChaseable({
+          status: d.status as string,
+          deposit_razorpay_link_id: d.deposit_razorpay_link_id as string | null,
+          deposit_link_cancelled_at: d.deposit_link_cancelled_at as string | null,
+        });
+    if (!listed) continue;
+    // Accepted is not asked: only a deposit the customer was actually asked
+    // for (or has reported paying) is a receivable.
+    if (!depositWasRequested({
+      deposit_email_sent_at: d.deposit_email_sent_at as string | null,
+      deposit_reminder_count: d.deposit_reminder_count as number | null,
+      in_parts: inParts,
+      has_open_report: reportedDeposits.has(d.id as string),
     })) continue;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const lead = d.lead as any;
-    const owed = Number(d.security_deposit_amount || 0) - Number(d.deposit_credit_amount || 0);
+    // The deposit actually owed: deposit plus any exception (negative when waived
+    // in part) minus any carried-forward credit — the same figure the payment
+    // link, the deposits inbox and the report balance use.
+    const owed = requiredDeposit(d as { security_deposit_amount?: number; deposit_exception_amount?: number; deposit_credit_amount?: number });
     if (owed <= 0) continue; // fully covered by a carried-forward deposit
     // Collected in parts: show what is received and the part that is out. The
     // reminder ladder stays off — it would chase the whole amount.
     const parts = partState.get(d.id as string);
-    out.push(finish({
-      id: d.id,
-      kind: "deposit",
-      reference: d.proposal_number,
+    const base = {
+      id: d.id as string,
+      kind: "deposit" as const,
+      reference: d.proposal_number as string,
       party_name: partyOf(lead),
       lead_id: lead?.id ?? null,
       lead_email: lead?.email ?? null,
-      total_amount: owed,
-      amount_paid: parts?.paid ?? 0,
-      due_date: parts ? parts.open?.due_date ?? null : d.deposit_due_date,
-      payment_link_url: parts ? parts.open?.link_url ?? null : d.deposit_razorpay_link_url,
-      followup_enabled: !parts,
       reminder_count: d.deposit_reminder_count || 0,
-      last_reminder_sent_at: d.deposit_last_reminder_sent_at,
+      last_reminder_sent_at: d.deposit_last_reminder_sent_at as string | null,
       href: `/proposals/${d.id}`,
+    };
+    const paidSoFar = parts?.paid ?? 0;
+    const open = parts?.open ?? [];
+    if (open.length > 0) {
+      // One line per part that is out, each for what that part asks. The whole
+      // deposit stays visible in the label; showing it as the amount due made
+      // the receivable read ₹60,000 when ₹40,000 had been requested.
+      const asked = open.reduce((s, o) => s + o.amount, 0);
+      const notAsked = Math.max(0, Math.round((owed - paidSoFar - asked) * 100) / 100);
+      for (const o of open) {
+        out.push(finish({
+          ...base,
+          part_id: o.id,
+          part_label: `Part ${o.no} of the ₹${owed.toLocaleString("en-IN")} deposit · ₹${paidSoFar.toLocaleString("en-IN")} received${notAsked > 0 ? ` · ₹${notAsked.toLocaleString("en-IN")} not yet asked` : ""}`,
+          total_amount: o.amount,
+          amount_paid: 0,
+          due_date: o.due_date,
+          payment_link_url: o.link_url,
+          followup_enabled: false,
+        }));
+      }
+      continue;
+    }
+    out.push(finish({
+      ...base,
+      total_amount: owed,
+      amount_paid: paidSoFar,
+      due_date: d.deposit_due_date as string | null,
+      payment_link_url: d.deposit_razorpay_link_url as string | null,
+      followup_enabled: !parts,
+      ...(parts ? { part_label: `Deposit in parts · ₹${paidSoFar.toLocaleString("en-IN")} received · nothing requested right now` } : {}),
     }));
   }
 
@@ -419,7 +474,9 @@ export async function fetchOtherReceivables(
         aggregator:aggregators!cases_aggregator_id_fkey(name, billing_method, primary_email, primary_phone, gst_number)
       )
     `)
-    .not("status", "in", "(paid,cancelled)");
+    // Same rule as the reminder run: a draft was never sent, so the customer
+    // owes nothing on it yet and it is not a receivable.
+    .not("status", "in", `(${ADHOC_UNCHASEABLE_STATUSES.join(",")})`);
 
   // Sending an invoice mirrors it into billing_statements specifically so it
   // flows through the same AR ladder and Tally handoff every other invoice
@@ -427,8 +484,9 @@ export async function fetchOtherReceivables(
   // proforma_invoices row, is the tracked receivable from that point on. Skip
   // any invoice that already has one, or it shows up twice on this page: once
   // here and once in the Detail view via its statement, under two different
-  // ids with two different action sets. Only a still-draft invoice (never
-  // sent, no mirror yet) belongs in this card.
+  // ids with two different action sets. What is left here is an invoice
+  // marked sent (or overdue) that has no mirror yet, such as one sent before
+  // mirrors existed.
   const invoiceIds = (invoices || []).map((inv) => inv.id);
   const invoicesWithStatement = new Set<string>();
   if (invoiceIds.length > 0) {
@@ -462,7 +520,11 @@ export async function fetchOtherReceivables(
       followup_enabled: inv.followup_enabled !== false,
       reminder_count: inv.reminder_count || 0,
       last_reminder_sent_at: inv.last_reminder_sent_at,
-      href: `/invoices/${inv.id}`,
+      // There is no page for a single ad-hoc invoice. It is managed from the
+      // lead's Proposals tab, or the case page when raised on a case.
+      href: lead?.id
+        ? `/leads/${lead.id}?tab=proposals`
+        : caseRow?.id ? `/cases/${caseRow.id}` : null,
     }));
   }
 

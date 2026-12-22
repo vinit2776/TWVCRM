@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, Loader2, Paperclip, X, FileText, AlertCircle, Lightbulb, TrendingUp, CalendarClock, PackageSearch, ShieldCheck, Clock } from "lucide-react";
+import { ChevronLeft, Loader2, Paperclip, X, FileText, AlertCircle, Lightbulb, TrendingUp, CalendarClock, PackageSearch } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,15 +15,21 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate } from "@/lib/utils";
 import { AlertTriangle } from "lucide-react";
-import type { ProcurementVendor, PurchaseOrder, Company, RecurringBillRule } from "@/types";
+import type { ProcurementVendor, PurchaseOrder, Company } from "@/types";
 import { clampTolerancePercent, evaluateInvoiceTolerance } from "@/lib/procurement/price-tolerance";
 import type { BillHintsResponse } from "@/app/api/finance-intelligence/bill-hints/route";
 import { InvoiceCheckCard, type InvoiceCheckState } from "@/components/procurement/invoice-check-card";
-import { checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
+import type { Verdict } from "@/lib/procurement/billing-accounts";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
+import { ApprovalVerdict, BillAccountFields, useBillAccount } from "@/components/procurement/bill-account-fields";
+import { buildInvoiceCheckRecord, checkInvoice, type SuggestionField } from "@/lib/procurement/invoice-check";
 import { requestInvoiceExtraction } from "@/lib/procurement/invoice-extract-client";
+import { BillDeductionsEditor, draftProblem, draftsToPayload, type DeductionDraft } from "@/components/procurement/bill-deductions-editor";
 import { ElectricityBillFields, EMPTY_ELECTRICITY_FIELDS, type ElectricityBillFieldsValue } from "@/components/procurement/electricity-bill-fields";
+import { PreApprovedConfirm } from "@/components/procurement/pre-approved-confirm";
+import { WhatHappens } from "@/components/procurement/what-happens";
 
 function computeReceivedValue(po: PurchaseOrder): number | null {
   if (!po.purchase_order_items || !po.po_delivery_receipts) return null;
@@ -48,10 +54,23 @@ function NewVendorBillForm() {
   const searchParams = useSearchParams();
   const poId = searchParams.get("po_id");
   const replacesId = searchParams.get("replaces");
+  // An approved task spend with no PO that this bill pays.
+  const spendId = searchParams.get("spend");
+  // A breakdown the AMC does not cover: this bill is the vendor's separate repair bill for it.
+  const repairId = searchParams.get("repair");
+  const repairPoId = searchParams.get("amc_po");
+  const [repairInfo, setRepairInfo] = useState<{ po_number: string; issue_description: string } | null>(null);
+  const [spendInfo, setSpendInfo] = useState<{ pr_number: string; issue_number: string | null } | null>(null);
 
   const today = new Date().toISOString().split("T")[0];
 
-  const [vendorId, setVendorId] = useState("");
+  const presetAccountId = searchParams.get("account_id");
+  const [vendorId, setVendorId] = useState(searchParams.get("vendor_id") ?? "");
+  // Arriving from a recurring-bill shortcut changes only the query, so the page is not remounted.
+  const presetVendorId = searchParams.get("vendor_id");
+  useEffect(() => {
+    if (presetVendorId) setVendorId(presetVendorId);
+  }, [presetVendorId]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [dueDate, setDueDate] = useState("");
@@ -87,6 +106,8 @@ function NewVendorBillForm() {
 
   // File upload state
   const [invoiceFile, setInvoiceFile] = useState<File | null>(null);
+  // Discounts / credit notes claimed with this bill (optional)
+  const [deductionDrafts, setDeductionDrafts] = useState<DeductionDraft[]>([]);
   // Advisory read of the uploaded invoice (never blocks, never overwrites typed values)
   const [invoiceCheck, setInvoiceCheck] = useState<InvoiceCheckState>({ status: "idle" });
   const extractSeq = useRef(0);
@@ -97,8 +118,6 @@ function NewVendorBillForm() {
   const [loadingPo, setLoadingPo] = useState(false);
   const [vendorLocked, setVendorLocked] = useState(false);
 
-  // Recurring-bill (blanket approval) rule for the selected vendor, if any
-  const [activeRule, setActiveRule] = useState<RecurringBillRule | null>(null);
 
   // Company selector — required for standalone bills (no PO); inherited read-only when a PO is linked
   const [companyId, setCompanyId] = useState<string>("");
@@ -124,19 +143,16 @@ function NewVendorBillForm() {
     });
   }, []);
 
-  // Companies — for standalone bills (no PO), default to the first once loaded.
+  // Companies — deliberately not preselected for standalone bills (no PO): a default is easy to
+  // overlook and books the bill to the wrong company. The user must choose; submit is gated on it.
   useEffect(() => {
     fetch("/api/companies")
       .then((r) => r.json())
       .then((j) => {
         const all: Company[] = j.data || [];
         setCompanies(all);
-        if (!poId && !companyId && all.length > 0) {
-          setCompanyId(all[0].id);
-        }
       })
       .catch(() => setCompanies([]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // When ?replaces=<id> is present, fetch the predecessor bill so we can show its
@@ -181,6 +197,37 @@ function NewVendorBillForm() {
       .finally(() => setLoadingPo(false));
   }, [poId]);
 
+  useEffect(() => {
+    if (!repairId || !repairPoId || poId) return;
+    fetch(`/api/procurement/amc/${repairPoId}/events/${repairId}/repair`)
+      .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
+      .then(({ ok, json }) => {
+        if (!ok) { toast.error(typeof json.error === "string" ? json.error : "This breakdown can't take a repair bill"); return; }
+        const d = json.data;
+        setRepairInfo({ po_number: d.po_number, issue_description: d.issue_description });
+        setVendorId(d.vendor_id);
+        setCompanyId(d.company_id);
+        setNotes((n) => n || `Repair bill for AMC breakdown on ${d.po_number}: ${d.issue_description}`);
+      })
+      .catch(() => {});
+  }, [repairId, repairPoId, poId]);
+
+  useEffect(() => {
+    if (!spendId || poId) return;
+    fetch(`/api/procurement/requests/${spendId}`)
+      .then((r) => r.json())
+      .then((json) => {
+        const pr = json.data;
+        if (!pr || !pr.facility_issue_id) return;
+        setSpendInfo({ pr_number: pr.pr_number, issue_number: pr.facility_issue?.issue_number ?? null });
+        if (pr.spend_vendor_id) setVendorId(pr.spend_vendor_id);
+        if (pr.company_id) setCompanyId(pr.company_id);
+        if (Number(pr.total_estimated_amount) > 0) setTotalAmount(String(pr.total_estimated_amount));
+        setNotes((n) => n || `Task spend ${pr.pr_number}${pr.facility_issue?.issue_number ? ` (${pr.facility_issue.issue_number})` : ""}`);
+      })
+      .catch(() => {});
+  }, [spendId, poId]);
+
   // ── Steer AMC service invoices to the guided flow ───────────────────────────
   // A standalone bill here has no service_report_id, isn't capped at the cycle
   // cost, and doesn't count against the contract's cycle limit — the invoice
@@ -194,7 +241,7 @@ function NewVendorBillForm() {
 
   useEffect(() => {
     setAmcBannerDismissed(false);
-    if (poId || !vendorId) { setVendorAmcPos([]); return; }
+    if (poId || !vendorId || repairId) { setVendorAmcPos([]); return; }
     let cancelled = false;
     fetch(`/api/procurement/orders?vendor_id=${vendorId}&limit=25`)
       .then((r) => r.json())
@@ -209,23 +256,8 @@ function NewVendorBillForm() {
       })
       .catch(() => { if (!cancelled) setVendorAmcPos([]); });
     return () => { cancelled = true; };
-  }, [vendorId, poId]);
+  }, [vendorId, poId, repairId]);
 
-  // Recurring-bill rule lookup — tells the user upfront whether this vendor is
-  // pre-approved so they don't have to check the vendor's Recurring Bills tab first.
-  useEffect(() => {
-    if (!vendorId) { setActiveRule(null); return; }
-    let cancelled = false;
-    fetch(`/api/procurement/vendors/${vendorId}/recurring-bill-rules`)
-      .then((r) => r.json())
-      .then((json) => {
-        if (cancelled) return;
-        const rules: RecurringBillRule[] = json.data ?? [];
-        setActiveRule(rules.find((r) => r.status === "active") ?? null);
-      })
-      .catch(() => { if (!cancelled) setActiveRule(null); });
-    return () => { cancelled = true; };
-  }, [vendorId]);
 
   // ── Duplicate-invoice detector — debounced check ─────────────────────────
   useEffect(() => {
@@ -354,6 +386,9 @@ function NewVendorBillForm() {
     });
   };
 
+  // The account number comes from this read; saving before it ends would send the bill for approval.
+  const readingInvoice = invoiceCheck.status === "loading";
+
   const applyInvoiceSuggestion = useCallback((field: SuggestionField, value: string) => {
     if (field === "amount") setTotalAmount(value);
     else if (field === "gstAmount") setGstAmount(value);
@@ -429,6 +464,33 @@ function NewVendorBillForm() {
     return null;
   })();
 
+  const showAccount = !!vendorId && !showElectricity;
+  const invoiceAccountNumbers = useMemo(
+    () => (invoiceCheck.status === "ok" ? invoiceCheck.extracted.accountNumbers ?? [] : []),
+    [invoiceCheck],
+  );
+  const billAccount = useBillAccount({
+    vendorId,
+    poId,
+    enabled: showAccount,
+    amount: isFinite(amountNum) && amountNum > 0 ? amountNum : null,
+    invoiceNumbers: invoiceAccountNumbers,
+    preselectAccountId: presetAccountId,
+  });
+
+  const verdict: Verdict = (() => {
+    const base = billAccount.verdict;
+    if (base.kind === "auto" && deductionDrafts.length > 0) return { kind: "manual", message: "A deduction is claimed on this bill." };
+    if (base.kind === "auto" && needsToleranceReason) return { kind: "manual", message: "The amount is outside the purchase order's tolerance." };
+    const amcTrusted =
+      poData?.po_type === "service" && !!poData.amc_start_date &&
+      ((poData as unknown as { vendor_bills?: { approval_status: string }[] }).vendor_bills ?? []).some((b) => b.approval_status === "approved");
+    if (base.kind !== "auto" && amcTrusted && deductionDrafts.length === 0) {
+      return { kind: "auto", message: "A later invoice on an approved AMC contract." };
+    }
+    return base;
+  })();
+
   const validate = (): string | null => {
     if (!vendorId) return "Please select a vendor";
     if (!poId && !companyId) return "Select which company this bill is for";
@@ -443,15 +505,23 @@ function NewVendorBillForm() {
     // File is mandatory when linked to a PO
     if (poId && !invoiceFile) return "Please upload the vendor invoice file";
     if (showElectricity && !elecStatus.ok) return elecStatus.reason ?? "Choose the location this electricity bill is for";
+    if (billAccount.problem) return billAccount.problem;
+    for (const d of deductionDrafts) {
+      const problem = draftProblem(d);
+      if (problem) return `Deduction: ${problem}`;
+    }
     return null;
   };
 
   // Findings from the invoice check get one pause at Save — a guide, never a block ("Save anyway").
   const [findingsConfirmOpen, setFindingsConfirmOpen] = useState(false);
+  const [preApprovedOpen, setPreApprovedOpen] = useState(false);
 
   const handleSave = () => {
     const err = validate();
     if (err) { toast.error(err, { duration: 6000 }); return; }
+    // A bill that skips approval gets its own pause, which also lists any differences.
+    if (verdict.kind === "auto") { setPreApprovedOpen(true); return; }
     if (invoiceFindings.length > 0) { setFindingsConfirmOpen(true); return; }
     void handleSubmit();
   };
@@ -484,8 +554,18 @@ function NewVendorBillForm() {
         invoiceFileUrl = urlData.publicUrl;
       }
 
+      let deductions: Awaited<ReturnType<typeof draftsToPayload>> = [];
+      try {
+        deductions = await draftsToPayload(deductionDrafts);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not upload the deduction files");
+        return;
+      }
+
       const payload = {
         po_id: poId ?? null,
+        task_spend_pr_id: spendInfo ? spendId : null,
+        amc_event_id: repairInfo ? repairId : null,
         company_id: companyId || null,
         vendor_id: vendorId,
         invoice_number: invoiceNumber.trim() || null,
@@ -495,7 +575,10 @@ function NewVendorBillForm() {
         gst_amount: parseFloat(gstAmount) || 0,
         notes: notes.trim() || null,
         invoice_file_url: invoiceFileUrl,
+        invoice_check: invoiceCheck.status === "ok" ? buildInvoiceCheckRecord(invoiceCheck.extracted, invoiceFindings) : null,
         replaces_bill_id: replacesBill?.id ?? null,
+        deductions,
+        ...billAccount.payload,
         ...(needsToleranceReason ? { tolerance_exception_reason: toleranceReason.trim() } : {}),
         ...(showElectricity
           ? {
@@ -519,7 +602,13 @@ function NewVendorBillForm() {
         toast.error(typeof json.error === "string" ? json.error : "Failed to create vendor invoice");
         return;
       }
-      toast.success(`Vendor invoice recorded — ${json.data.bill_number}`);
+      if (json.data.auto_approved) {
+        const payOn = json.data.payment_batch_date ? ` Payment date ${formatDate(json.data.payment_batch_date)}.` : "";
+        toast.success(`${json.data.bill_number} auto-approved and sent to Accounts.${payOn}`, { duration: 8000 });
+      } else {
+        const why = json.data.held_reason ? ` ${json.data.held_reason}` : "";
+        toast.success(`${json.data.bill_number} saved and sent for approval.${why}`, { duration: 8000 });
+      }
       for (const w of (json.warnings as string[] | undefined) ?? []) toast.warning(w, { duration: 8000 });
       router.push(`/procurement/bills/${json.data.id}`);
     } finally {
@@ -598,6 +687,7 @@ function NewVendorBillForm() {
           <CardTitle className="text-base">Invoice Details</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          {!poId && !replacesId && !presetAccountId && <RecurringBillCard context="bill" />}
           {/* Vendor */}
           <div className="space-y-1.5">
             <Label htmlFor="vendor">Vendor <span className="text-red-500">*</span></Label>
@@ -657,32 +747,22 @@ function NewVendorBillForm() {
             </div>
           )}
 
-          {/* Blanket-approval banner — this vendor has a recurring-bill rule */}
-          {activeRule && (
-            activeRule.first_bill_id ? (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-start gap-3">
-                <ShieldCheck className="h-4 w-4 flex-shrink-0 mt-0.5 text-emerald-600" />
-                <div>
-                  <p className="font-medium">Pre-approved vendor</p>
-                  <p className="text-xs text-emerald-800 mt-0.5">
-                    Invoices around <strong>{formatCurrency(activeRule.expected_amount)}</strong> (±{activeRule.tolerance_percent}%),
-                    up to <strong>{formatCurrency(activeRule.max_auto_approve_amount)}</strong>, skip approval automatically once saved and go
-                    straight to Payables. Outside that range, it falls back to the normal approval queue — nothing is blocked either way.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-3">
-                <Clock className="h-4 w-4 flex-shrink-0 mt-0.5 text-amber-600" />
-                <div>
-                  <p className="font-medium">Recurring-bill rule set up, not active yet</p>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    This vendor has a rule waiting on its first-bill confirmation. This invoice still needs a manual approval —
-                    once it&apos;s approved, future bills from this vendor will start auto-approving.
-                  </p>
-                </div>
-              </div>
-            )
+          {showAccount && (
+            <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
+          )}
+
+          {repairInfo && (
+            <p className="text-sm rounded-md border border-purple-300 bg-purple-50 px-3 py-2">
+              This is the vendor&apos;s <strong>repair bill</strong> for a breakdown on <strong>{repairInfo.po_number}</strong> that the AMC does not cover: {repairInfo.issue_description}. It is separate from the contract&apos;s service invoices.
+            </p>
+          )}
+          {repairInfo && <WhatHappens action="repairBill" />}
+
+          {spendInfo && (
+            <p className="text-sm rounded-md border border-teal-300 bg-teal-50 px-3 py-2">
+              This bill pays task spend <strong>{spendInfo.pr_number}</strong>
+              {spendInfo.issue_number ? <> on <strong>{spendInfo.issue_number}</strong></> : null}, approved without a purchase order.
+            </p>
           )}
 
           {/* Company */}
@@ -1094,6 +1174,32 @@ function NewVendorBillForm() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Discounts &amp; credit notes <span className="text-xs font-normal text-muted-foreground">(optional)</span></CardTitle>
+        </CardHeader>
+        <CardContent>
+          <BillDeductionsEditor
+            drafts={deductionDrafts}
+            onChange={setDeductionDrafts}
+            gstRatePercent={(() => {
+              const base = parseFloat(totalAmount);
+              const gst = parseFloat(gstAmount);
+              return base > 0 && gst > 0 ? Math.round((gst / base) * 10000) / 100 : 0;
+            })()}
+            billTotal={parseFloat(totalAmount) || 0}
+            billGst={parseFloat(gstAmount) || 0}
+          />
+        </CardContent>
+      </Card>
+
+      {/* A verdict before the read finishes would wrongly say the account number is missing. */}
+      {readingInvoice ? (
+        <p className="text-sm text-muted-foreground">Reading the invoice…</p>
+      ) : (
+        <ApprovalVerdict verdict={verdict} />
+      )}
+
       <div className="flex flex-col items-end gap-2">
         {invoiceFindings.length > 0 && (
           <p className="flex items-start gap-1.5 text-xs text-amber-800 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 max-w-md">
@@ -1106,17 +1212,29 @@ function NewVendorBillForm() {
         )}
         <Button
           onClick={handleSave}
-          disabled={submitting || !!amountError || hasExactDuplicate}
+          disabled={submitting || readingInvoice || !!amountError || hasExactDuplicate}
           size="lg"
           className={invoiceFindings.length > 0 ? "bg-amber-600 hover:bg-amber-700 text-white" : undefined}
         >
           {submitting ? (
             <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Saving…</>
+          ) : readingInvoice ? (
+            <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Reading invoice…</>
           ) : (
             "Save Vendor Invoice"
           )}
         </Button>
       </div>
+
+      <PreApprovedConfirm
+        open={preApprovedOpen}
+        onOpenChange={setPreApprovedOpen}
+        onConfirm={() => { setPreApprovedOpen(false); void handleSubmit(); }}
+        amount={parseFloat(totalAmount) || 0}
+        gst={parseFloat(gstAmount) || 0}
+        batchType={billAccount.rule?.default_batch_type}
+        notes={invoiceFindings.map((f) => f.message)}
+      />
 
       <Dialog open={findingsConfirmOpen} onOpenChange={setFindingsConfirmOpen}>
         <DialogContent className="max-w-md">

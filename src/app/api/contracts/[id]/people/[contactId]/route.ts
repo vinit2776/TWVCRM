@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyDoorChange } from "@/lib/door-sync";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -7,7 +8,8 @@ import { isContractOperational } from "@/lib/constants";
 import { giveAccess } from "@/lib/contract-people";
 import { provisionMemberDoor } from "@/lib/contract-member-door";
 import { revokeUnifiIssuances } from "@/lib/contract-lifecycle";
-import { setUserActive } from "@/lib/cosec";
+import { CONTRACT_ACCESS_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -41,6 +43,8 @@ export async function POST(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to change a person's access");
+  if (denied) return denied;
 
   const parsed = actionSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
@@ -95,6 +99,9 @@ export async function POST(
       if (result.code === "PHONE_REQUIRED") {
         return NextResponse.json({ error: "Add a phone number first, it is needed for door access", code: result.code }, { status: 400 });
       }
+      if (result.code === "EMAIL_REQUIRED") {
+        return NextResponse.json({ error: "Add an email address first: the door PIN and WiFi voucher are sent by email", code: result.code }, { status: 400 });
+      }
       if (result.code === "ALREADY_HAS_ACCESS") {
         return NextResponse.json({ error: "This person already has access set up", code: result.code }, { status: 409 });
       }
@@ -110,7 +117,7 @@ export async function POST(
 
   const { data: member } = await admin
     .from("contract_members")
-    .select("id, name, phone, is_active, needs_door")
+    .select("id, name, phone, email, is_active, needs_door")
     .eq("id", memberId)
     .maybeSingle();
   if (!member) return NextResponse.json({ error: "Member record not found" }, { status: 404 });
@@ -133,7 +140,8 @@ export async function POST(
     const result = await provisionMemberDoor(
       admin,
       { id: contract.id, location_id: contract.location_id, end_date: contract.end_date },
-      { id: member.id, name: member.name, phone: member.phone }
+      { id: member.id, name: member.name, email: member.email },
+      dbUser?.id ?? null
     );
     if (result.devices === 0) {
       return NextResponse.json({ error: "No door devices are set up for this location, so nothing was provisioned" }, { status: 422 });
@@ -192,12 +200,10 @@ export async function POST(
         (accessUsers ?? []).map(async (au) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any -- joined relation typed as array by the client
           const dev = au.device as any;
-          if (dev) {
-            try {
-              await setUserActive({ ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, au.cosec_user_id, false);
-            } catch { /* device offline: the DB row is still blocked below */ }
-          }
           await admin.from("cosec_access_users").update({ enrollment_status: "blocked", blocked_at: now, updated_at: now }).eq("id", au.id);
+          if (dev) {
+            await applyDoorChange(admin, { rowId: au.id, device: { ip: dev.device_ip, port: dev.device_port, password: dev.device_password }, cosecUserId: au.cosec_user_id, active: false, queueRejected: true });
+          }
         })
       );
     } catch (err) {
@@ -248,6 +254,8 @@ export async function PATCH(
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, CONTRACT_ACCESS_ROLES, "You do not have permission to edit people");
+  if (denied) return denied;
 
   const parsed = patchSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });

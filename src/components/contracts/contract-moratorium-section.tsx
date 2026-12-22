@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate } from "@/lib/utils";
 import type { ContractBillingMoratorium, Contract } from "@/types";
+import { canManageContracts } from "@/lib/contract-proposal-roles";
 
 interface Props {
   contract: Contract;
@@ -158,7 +159,7 @@ export function ContractMoratoriumSection({ contract, currentUserRole }: Props) 
             </Badge>
           )}
         </div>
-        {!maxReached && available.length > 0 && (
+        {canManageContracts(currentUserRole) && !maxReached && available.length > 0 && (
           <Button
             size="sm"
             variant="outline"
@@ -220,6 +221,25 @@ export function ContractMoratoriumSection({ contract, currentUserRole }: Props) 
                   </p>
                 )}
               </div>
+
+              {m.status === "rejected" &&
+                canManageContracts(currentUserRole) &&
+                !maxReached &&
+                available.includes(m.moratorium_month) &&
+                !moratoriums.some((o) => o.moratorium_month === m.moratorium_month && o.status !== "rejected") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs shrink-0"
+                    onClick={() => {
+                      setSelectedMonth(m.moratorium_month);
+                      setReason(m.reason);
+                      setRequestOpen(true);
+                    }}
+                  >
+                    Ask again
+                  </Button>
+                )}
 
               {m.status === "pending" && canAuthorize && (
                 <div className="flex gap-1.5 shrink-0">

@@ -1,8 +1,9 @@
 "use client";
 
 import { canCancelInvoice as canCancelInvoiceRole } from "@/lib/invoice-cancel";
+import { canManageProposals, canSendProposals } from "@/lib/contract-proposal-roles";
 import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, FileText, Receipt, MoreHorizontal, Download, Mail, Send, CheckCircle2, XCircle, Eye, CreditCard, Copy, Ban, Loader2, Pencil, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,6 +40,7 @@ import {
 } from "@/lib/constants";
 import { formatDate, formatDateTime, formatCurrency } from "@/lib/utils";
 import { toast } from "sonner";
+import { adhocProformaPdfBase64, downloadAdhocProformaPdf } from "@/lib/adhoc-proforma-client";
 import type { Proposal, ProformaInvoice, Lead } from "@/types";
 import { pushTrailEntry } from "@/lib/nav-trail";
 
@@ -117,6 +119,22 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
   const [invoices, setInvoices] = useState<(ProformaInvoice & { lead?: Lead })[]>([]);
   const [loading, setLoading] = useState(true);
   const [proposalFormOpen, setProposalFormOpen] = useState(false);
+  // Opened from a hand-over job's button (?newProposal=1&job=<id>): the new proposal form opens by itself
+  // once, with the job's note as the title, and the new proposal is tied to the job.
+  const searchParams = useSearchParams();
+  const jobId = searchParams.get("job") ?? undefined;
+  const [jobTitle, setJobTitle] = useState<string | undefined>();
+  const [autoOpened, setAutoOpened] = useState(false);
+  useEffect(() => {
+    if (autoOpened || searchParams.get("newProposal") !== "1") return;
+    setAutoOpened(true);
+    setProposalFormOpen(true);
+    if (!jobId) return;
+    fetch("/api/leads/jobs")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setJobTitle((j?.data as { id: string; brief?: { proposal_kind?: string | null } | null }[] | undefined)?.find((t) => t.id === jobId)?.brief?.proposal_kind || undefined))
+      .catch(() => {});
+  }, [autoOpened, searchParams, jobId]);
   const [editingProposal, setEditingProposal] = useState<(Proposal & { lead?: Lead }) | null>(null);
   const [invoiceFormOpen, setInvoiceFormOpen] = useState(false);
   const [viewInvoice, setViewInvoice] = useState<(ProformaInvoice & { lead?: Lead }) | null>(null);
@@ -144,6 +162,8 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
     fetch("/api/me").then((r) => r.json()).then((j) => setUserRole(j.role ?? null)).catch(() => {});
   }, []);
   const canCancelInvoice = canCancelInvoiceRole(userRole);
+  const canManage = canManageProposals(userRole);
+  const canSend = canSendProposals(userRole);
 
   // Newest non-terminal proposal — where the deposit link lives. Proposals
   // come back newest-first, so this is just the first one that isn't
@@ -194,9 +214,11 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
 
   // ── Download Invoice PDF ──
   const handleDownloadInvoicePDF = async (inv: ProformaInvoice) => {
-    const { generateInvoicePDF } = await import("@/lib/pdf-generator");
-    const doc = generateInvoicePDF(inv, lead || undefined);
-    doc.save(`${inv.invoice_number}.pdf`);
+    try {
+      await downloadAdhocProformaPdf(inv.id, inv.invoice_number);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to download the PDF");
+    }
   };
 
   // ── Email Proposal ──
@@ -228,11 +250,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
       leadEmail: lead?.email || undefined,
       leadPhone: lead?.phone || lead?.mobile || undefined,
       defaultCc: lead?.billing_emails || undefined,
-      generatePDF: async () => {
-        const { generateInvoicePDF } = await import("@/lib/pdf-generator");
-        const doc = generateInvoicePDF(inv, lead || undefined);
-        return doc.output("datauristring").split(",")[1];
-      },
+      generatePDF: () => adhocProformaPdfBase64(inv.id),
     });
     setEmailDialogOpen(true);
   };
@@ -342,10 +360,12 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle className="text-base">Proposals</CardTitle>
-          <Button size="sm" onClick={() => setProposalFormOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            New Proposal
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={() => setProposalFormOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              New Proposal
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
           {proposals.length === 0 ? (
@@ -353,7 +373,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
               icon={FileText}
               title="No proposals yet"
               description="Create a proposal for this lead."
-              actionLabel="Create Proposal"
+              actionLabel={canManage ? "Create Proposal" : undefined}
               onAction={() => setProposalFormOpen(true)}
             />
           ) : (
@@ -422,7 +442,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                               <Eye className="mr-2 h-4 w-4" />
                               View
                             </DropdownMenuItem>
-                            {(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(p.status) && (
+                            {canManage && (PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(p.status) && (
                               <DropdownMenuItem onClick={() => setEditingProposal(p)}>
                                 <Pencil className="mr-2 h-4 w-4" />
                                 Edit
@@ -433,13 +453,15 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                               <Download className="mr-2 h-4 w-4" />
                               Download PDF
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleEmailProposal(p)}>
-                              <Mail className="mr-2 h-4 w-4" />
-                              Email to Lead
-                            </DropdownMenuItem>
+                            {canSend && (
+                              <DropdownMenuItem onClick={() => handleEmailProposal(p)}>
+                                <Mail className="mr-2 h-4 w-4" />
+                                Email to Lead
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             {/* Status transition actions */}
-                            {p.status === "draft" && (
+                            {canManage && p.status === "draft" && (
                               <DropdownMenuItem onClick={() => handleUpdateProposalStatus(p.id, "sent", "Sent")}>
                                 <Send className="mr-2 h-4 w-4" />
                                 Mark as Sent
@@ -451,7 +473,7 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
                                 {p.viewed_at ? `Opened ${formatDate(p.viewed_at)}` : "Opens when customer clicks email link"}
                               </DropdownMenuItem>
                             )}
-                            {(p.status === "sent" || p.status === "viewed") && (
+                            {canManage && (p.status === "sent" || p.status === "viewed") && (
                               <>
                                 <DropdownMenuItem
                                   onClick={() => handleUpdateProposalStatus(p.id, "accepted", "Accepted")}
@@ -683,6 +705,8 @@ export function LeadProposalsTab({ leadId, leadLocationId }: LeadProposalsTabPro
         onSuccess={handleSuccess}
         proposalId={editingProposal?.id}
         initialProposal={editingProposal ?? undefined}
+        handoverJobId={jobId}
+        startingTitle={jobTitle}
       />
       <InvoiceForm
         leadId={leadId}

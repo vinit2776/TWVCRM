@@ -1,8 +1,25 @@
+import { activateCaseIfReady } from "@/lib/case-auto-activation";
+import { resumeHeldSigning } from "@/lib/agreement-completion";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isHandoffV2Enabled, handleStatementPaid } from "@/lib/tally-handoff-server";
 import { computeSettlement, type SettlementPaymentStatus } from "@/lib/settlement";
 import { advanceCaseStage } from "@/lib/case-status-events";
 import { completeVoRenewal } from "@/lib/vo-renewal-completion";
+
+/**
+ * A paid one-off case invoice (`vo_case`) is what moves its case to Paid.
+ * Shared by the manual/recorded settlement path and the Razorpay webhook,
+ * which keeps its own settlement code and used to skip this step. Safe to
+ * call twice: advanceCaseStage never moves a case backwards.
+ */
+export async function advanceCaseForPaidStatement(
+  supabase: SupabaseClient,
+  statement: { case_id?: string | null; statement_type?: string | null } | null | undefined,
+): Promise<void> {
+  if (statement?.case_id && statement.statement_type === "vo_case") {
+    await advanceCaseStage(supabase, statement.case_id, "paid");
+  }
+}
 
 /**
  * Shared tail of "a payment landed on a statement": recompute settlement
@@ -56,8 +73,10 @@ export async function finalizeBillingPayment(
       .select("case_id, statement_type")
       .eq("id", statementId)
       .maybeSingle();
-    if (stmt?.case_id && stmt.statement_type === "vo_case") {
-      await advanceCaseStage(supabase, stmt.case_id as string, "paid");
+    await advanceCaseForPaidStatement(supabase, stmt);
+    if (stmt?.case_id) {
+      await resumeHeldSigning(supabase, stmt.case_id);
+      await activateCaseIfReady(supabase, stmt.case_id, "payment_received");
     }
     if (stmt?.case_id && stmt.statement_type === "vo_renewal") {
       // A renewal paid any way other than its Razorpay link (bank transfer

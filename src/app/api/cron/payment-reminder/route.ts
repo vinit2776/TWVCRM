@@ -5,6 +5,7 @@ import { pingCronHealth } from "@/lib/cron-ping";
 import {
   STAGES, pickStageIndex, daysOverdueFromDueDate,
   sendConsolidatedReminder, fetchCcPools, hasReachedCustomer, byLeastRecentlyReminded,
+  type CcPools,
 } from "@/lib/payment-reminder";
 import {
   groupForConsolidatedReminder, reminderLeadKey, type ReminderCandidate,
@@ -12,7 +13,11 @@ import {
 import {
   pickStageForKind, shouldFire, sendReceivableReminder,
 } from "@/lib/receivable-reminder";
+import { readVoRemindersMode } from "@/lib/vo-reminder-send";
+import { ownedByVoReminder } from "@/lib/vo-adhoc-statements";
 import { fetchDunnableReceivables } from "@/lib/receivable-fetch";
+import { isBookingProforma } from "@/lib/aggregator-booking";
+import { sendAggregatorReminders } from "@/lib/booking-aggregator-reminder";
 
 // This used to be 60s. Sends are sequential (~2s each: email + WhatsApp), so the run was
 // killed ~25 sends in, every day, before the health ping — and the rest of the due
@@ -72,7 +77,7 @@ export async function GET(request: NextRequest) {
       payment_status, razorpay_payment_link_id, razorpay_payment_link_url,
       reminder_count, last_reminder_sent_at, voided_at,
       issuance_channel, tally_delivered_at, proforma_sent_at, emailed_at,
-      gst_invoice_number, gst_invoice_path, pi_cancelled_at,
+      gst_invoice_number, gst_invoice_path, pi_cancelled_at, created_via, case_id, statement_type,
       contract:contracts!billing_statements_contract_id_fkey(
         id, contract_number,
         lead:leads!contracts_lead_id_fkey(id, first_name, last_name, company, email, phone, mobile)
@@ -100,11 +105,16 @@ export async function GET(request: NextRequest) {
 
   const ccPools = await fetchCcPools(admin);
   let sent = 0, skipped = 0, errors = 0, deferred = 0;
+  // Reminders that went out without a Pay button because no working link could be secured.
+  const linkIssues: string[] = [];
   // Statements held back because there's no evidence the customer ever received
   // them. Reported, never silent — each one needs a human to resend it.
   const undelivered: string[] = [];
   const summary: { id: string; stmt: string; stage: number; tone: string; channel: string; status: string; reason?: string }[] = [];
 
+  // While VO reminders are live a case's ad-hoc invoice is chased in the party's
+  // combined email, not here. A failed mode read counts as off: nothing is dropped.
+  const voMode = await readVoRemindersMode(admin).catch(() => "off" as const);
   const ordered = [...(statements || [])].sort(byLeastRecentlyReminded);
 
   // Pass 1 — decide, per statement, whether it is chaseable and whether its own
@@ -113,6 +123,10 @@ export async function GET(request: NextRequest) {
   // overdue invoices gets ONE email listing all of them, not one per invoice.
   const candidates: ReminderCandidate<(typeof ordered)[number]>[] = [];
   for (const s of ordered) {
+    // A booking's PI is chased in the second pass (it has no contract, proposal or
+    // invoice to find the customer through), so it is not counted as skipped here.
+    if (isBookingProforma(s.created_via)) continue;
+    if (ownedByVoReminder({ statement_type: s.statement_type as string | null, created_via: s.created_via as string | null, case_id: s.case_id as string | null }, voMode)) continue;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const contract: any = s.contract;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -210,11 +224,16 @@ export async function GET(request: NextRequest) {
       statements: g.members.map((m) => m.statement),
       appUrl, triggeredBy: "cron", triggeredByUserId: null, ccPools,
     });
-    if (!r.emailSent && !r.whatsAppSent) {
+    if (r.skipped) {
+      // Not a failure: the link shows a payment that is waiting to be reconciled.
+      skipped += g.members.length;
+      summary.push({ id: primary.id, stmt: ids, stage: stageIdx, tone: r.toneLabel, channel: "—", status: "skip", reason: r.skipped });
+    } else if (!r.emailSent && !r.whatsAppSent) {
       errors++;
       summary.push({ id: primary.id, stmt: ids, stage: stageIdx, tone: r.toneLabel, channel: "email+wa", status: "error", reason: r.errors[0] });
     } else {
       sent++;
+      if (r.linkIssues?.length) linkIssues.push(...r.linkIssues);
       summary.push({
         id: primary.id, stmt: ids, stage: stageIdx, tone: r.toneLabel,
         channel: `${r.emailSent ? "email" : ""}${r.emailSent && r.whatsAppSent ? "+" : ""}${r.whatsAppSent ? "wa" : ""}`,
@@ -229,12 +248,19 @@ export async function GET(request: NextRequest) {
   // drives live monthly invoicing — stays untouched.
   const other = await runOtherReceivablesPass(admin, { dry, force, ccPools, startedAt });
   sent += other.sent; skipped += other.skipped; errors += other.errors; deferred += other.deferred;
+  linkIssues.push(...other.linkIssues);
+
+  // Booking aggregators: one email each, for everything they have not paid.
+  const aggregatorResults = await sendAggregatorReminders(admin, { dry, force });
+  sent += aggregatorResults.filter((r) => r.status === "sent").length;
+  errors += aggregatorResults.filter((r) => r.status === "error").length;
 
   const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   await pingCronHealth("cron/payment-reminder", errors > 0 ? "error" : "ok", {
     sent, skipped, errors, deferred,
     elapsed_s: Math.round((Date.now() - startedAt) / 1000),
     undelivered: undelivered.length,
+    ...(linkIssues.length > 0 ? { link_issues: linkIssues.join(", ") } : {}),
     ...(undelivered.length > 0 ? { undelivered_statements: undelivered.join(", ") } : {}),
   });
   return NextResponse.json({
@@ -244,16 +270,19 @@ export async function GET(request: NextRequest) {
     // Open receivables that were never delivered — excluded from dunning and
     // waiting on a resend. Surfaced at the top level so it can't hide inside
     // a long per-statement summary.
+    // Sent without a Pay button (no working link could be secured) — accounts should reissue these.
+    link_issue_count: linkIssues.length,
+    link_issues: linkIssues,
     undelivered_count: undelivered.length,
     undelivered_statements: undelivered,
-    summary, other_summary: other.summary,
+    summary, other_summary: other.summary, aggregator_summary: aggregatorResults,
   });
 }
 
 interface OtherPassOpts {
   dry: boolean;
   force: boolean;
-  ccPools: { accounts: string[]; managerAndAdmin: string[]; adminOnly: string[] };
+  ccPools: CcPools;
   startedAt: number;
 }
 
@@ -263,6 +292,7 @@ async function runOtherReceivablesPass(
 ) {
   const rows = (await fetchDunnableReceivables(admin)).sort(byLeastRecentlyReminded);
   let sent = 0, skipped = 0, errors = 0, deferred = 0;
+  const linkIssues: string[] = [];
   const summary: { kind: string; ref: string; stage: number; status: string; reason?: string }[] = [];
 
   for (const r of rows) {
@@ -305,17 +335,21 @@ async function runOtherReceivablesPass(
     const res = await sendReceivableReminder(admin, {
       kind: r.kind, id: r.id, reference: r.reference, partyName: r.party_name,
       email: r.email, phone: r.phone, amount: r.amount, dueDate: r.due_date,
-      daysOverdue: days, stageIdx, payLinkUrl: r.payment_link_url,
+      daysOverdue: days, stageIdx, payLinkUrl: r.payment_link_url, payLinkId: r.payment_link_id,
       triggeredBy: "cron", triggeredByUserId: null, ccPools,
     });
-    if (!res.emailSent && !res.whatsAppSent) {
+    if (res.skipped) {
+      skipped++;
+      summary.push({ kind: r.kind, ref: r.reference, stage: stageIdx, status: "skip", reason: res.skipped });
+    } else if (!res.emailSent && !res.whatsAppSent) {
       errors++;
       summary.push({ kind: r.kind, ref: r.reference, stage: stageIdx, status: "error", reason: res.errors[0] });
     } else {
       sent++;
+      if (res.linkIssue) linkIssues.push(r.reference);
       summary.push({ kind: r.kind, ref: r.reference, stage: stageIdx, status: "sent" });
     }
   }
 
-  return { considered: rows.length, sent, skipped, errors, deferred, summary };
+  return { considered: rows.length, sent, skipped, errors, deferred, summary, linkIssues };
 }

@@ -128,6 +128,8 @@ export const LEAD_SOURCES = [
   "google_ads",
   "direct_walkin",
   "whatsapp",
+  "website",
+  "inbound_call",
   "referral",
   "cold_call",
   "aggregator",
@@ -138,6 +140,8 @@ export const LEAD_SOURCE_LABELS: Record<string, string> = {
   google_ads: "Google Ads",
   direct_walkin: "Direct/Walk-in",
   whatsapp: "WhatsApp",
+  website: "Website",
+  inbound_call: "Inbound call",
   referral: "Referral",
   cold_call: "Cold Call",
   aggregator: "Aggregator",
@@ -163,6 +167,17 @@ export const WORKSPACE_TYPE_LABELS: Record<string, string> = {
   virtual_office: "Virtual Office",
   managed: "Managed",
   enterprise: "Enterprise",
+};
+
+/** Things a caller asks for beyond the desk itself; kept on the lead so a proposal can price them. */
+export const LEAD_EXTRAS = ["parking", "access_24x7", "gst_invoice", "meeting_room_hours", "pantry"] as const;
+
+export const LEAD_EXTRA_LABELS: Record<string, string> = {
+  parking: "Parking",
+  access_24x7: "24x7 access",
+  gst_invoice: "GST invoice",
+  meeting_room_hours: "Meeting room hours",
+  pantry: "Pantry",
 };
 
 export const ACTIVITY_TYPES = ["call", "meeting", "note", "email", "tour"] as const;
@@ -231,6 +246,7 @@ export const PROPOSAL_STATUSES = [
   "rejected",
   "expired",
   "superseded",
+  "withdrawn",
 ] as const;
 
 export const PROPOSAL_STATUS_LABELS: Record<string, string> = {
@@ -241,6 +257,7 @@ export const PROPOSAL_STATUS_LABELS: Record<string, string> = {
   rejected: "Rejected",
   expired: "Expired",
   superseded: "Superseded",
+  withdrawn: "Withdrawn",
 };
 
 export const PROPOSAL_STATUS_COLORS: Record<string, string> = {
@@ -251,6 +268,7 @@ export const PROPOSAL_STATUS_COLORS: Record<string, string> = {
   rejected: "bg-red-100 text-red-800",
   expired: "bg-orange-100 text-orange-800",
   superseded: "bg-slate-100 text-slate-600",
+  withdrawn: "bg-zinc-200 text-zinc-700",
 };
 
 // Content edits (line items, pricing, terms) are only allowed in these
@@ -578,6 +596,9 @@ export const VOUCHER_LOW_STOCK_THRESHOLD = 10;
 // ==========================================
 export const OTP_EXPIRY_MINUTES = 10;
 export const OTP_MAX_ATTEMPTS = 5;
+// Max NEW OTP requests (each notifies every admin + manager) one user may make per window.
+export const OTP_REQUEST_LIMIT = 5;
+export const OTP_REQUEST_WINDOW_MINUTES = 30;
 
 // ==========================================
 // Usage Charge Constants
@@ -1035,6 +1056,19 @@ export const AGGREGATOR_STATUS_COLORS: Record<string, string> = {
   suspended: "bg-red-100 text-red-800",
 };
 
+// Which invoice a direct-client case receives first. Stored as cases.billing_mode.
+export const CASE_INVOICE_TYPES = ["proforma_first", "gst_direct"] as const;
+
+export const CASE_INVOICE_TYPE_LABELS: Record<string, string> = {
+  proforma_first: "Proforma First",
+  gst_direct: "GST Direct",
+};
+
+export const CASE_INVOICE_TYPE_DESCRIPTIONS: Record<string, string> = {
+  proforma_first: "A proforma invoice with a payment link is sent first. The GST invoice is issued once it is paid.",
+  gst_direct: "The GST tax invoice is issued directly, created by accounts in Tally. No proforma is sent.",
+};
+
 export const AGGREGATOR_BILLING_METHODS = ["postpaid", "prepaid"] as const;
 
 export const AGGREGATOR_BILLING_METHOD_LABELS: Record<string, string> = {
@@ -1111,6 +1145,9 @@ export const CASE_DESIGNATION_OPTIONS = [
 // ==========================================
 // KYC Documents Required per Entity Type
 // ==========================================
+/** A Virtual Office renewal is priced at the current fee plus this, unless the case says otherwise. */
+export const DEFAULT_RENEWAL_ESCALATION_PERCENT = 5;
+
 export const KYC_DOCUMENTS: Record<string, string[]> = {
   individual: [
     "Aadhaar Card",
@@ -1280,6 +1317,48 @@ export const CASE_STATUS_TRANSITIONS: Record<string, string[]> = {
   executed: ["active", "paid"],
 };
 
+// Who may pass, fail or waive a case's compliance checks.
+export const CASE_COMPLIANCE_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
+
+// Who may approve or reject an uploaded case document.
+export const CASE_DOCUMENT_REVIEW_ROLES = ["admin", "manager", "sales_rep", "office_admin", "coordinator"] as const;
+
+// Waiving a check sets the requirement aside, so it takes more authority and a reason.
+export const COMPLIANCE_WAIVE_ROLES = ["admin", "manager"] as const;
+export const COMPLIANCE_NOTE_MIN = 10;
+
+// Statuses before a case is live, where "what is still pending" applies.
+export const CASE_PRE_ACTIVATION_STATUSES = [
+  "intake_received", "docs_requested", "docs_received", "under_review",
+  "compliance_check", "internal_approved", "sent_for_client_approval",
+  "client_approved", "signing_in_progress", "executed", "invoiced", "paid",
+] as const;
+
+// Statuses that claim the money is in, so a prepaid or direct case needs it first.
+export const CASE_PAYMENT_GATED_STATUSES = ["paid", "active"] as const;
+
+export const CASE_PAYMENT_OVERRIDE_ROLES = ["admin"] as const;
+export const CASE_PAYMENT_OVERRIDE_MIN_REASON = 10;
+
+// The people behind a case, by ownership type. The minimums are what we expect to
+// see and only ever raise a warning.
+export const CASE_PEOPLE_RULES: Record<string, { role: string; title: string; min: number }> = {
+  individual: { role: "Person", title: "Person", min: 1 },
+  proprietorship: { role: "Proprietor", title: "Proprietor", min: 1 },
+  partnership: { role: "Partner", title: "Partners", min: 2 },
+  llp: { role: "Designated partner", title: "Designated partners", min: 2 },
+  pvt_ltd: { role: "Director", title: "Directors", min: 2 },
+  public_ltd: { role: "Director", title: "Directors", min: 3 },
+  trust: { role: "Trustee", title: "Trustees", min: 2 },
+  society: { role: "Office bearer", title: "Office bearers", min: 2 },
+  huf: { role: "Karta", title: "Karta", min: 1 },
+  other: { role: "Authorised person", title: "Authorised persons", min: 1 },
+};
+
+// Who may see and edit the people list, which holds PAN numbers.
+export const CASE_PEOPLE_ROLES = ["admin", "manager", "sales_rep", "coordinator", "office_admin"] as const;
+export const CASE_PEOPLE_MAX = 30;
+
 // Statuses where the agreement is actually live, so its end_date means
 // something. The 00525 backfill derived end_date for every case from
 // start_date + tenure_months regardless of whether the agreement was ever
@@ -1422,6 +1501,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "aadhaar_card", label: "Aadhaar Card", required: true },
       { type: "photograph", label: "Passport Size Photo", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     proprietorship: [
       { type: "pan_card", label: "Proprietor PAN Card", required: true },
@@ -1429,6 +1509,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "photograph", label: "Passport Size Photo", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
       { type: "trade_license", label: "Trade License / Shop Establishment / Other certificates", required: false },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     partnership: [
       { type: "partnership_deed", label: "Partnership Deed", required: true },
@@ -1436,6 +1517,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "partner_pan", label: "All Partners PAN Cards", required: true },
       { type: "partner_aadhaar", label: "All Partners Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     llp: [
       { type: "llp_agreement", label: "LLP Agreement", required: true },
@@ -1444,6 +1526,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "partner_pan", label: "Designated Partners PAN Cards", required: true },
       { type: "partner_aadhaar", label: "Designated Partners Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     pvt_ltd: [
       { type: "coi", label: "Certificate of Incorporation", required: true },
@@ -1454,6 +1537,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "director_pan", label: "All Directors PAN Cards", required: true },
       { type: "director_aadhaar", label: "All Directors Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     public_ltd: [
       { type: "coi", label: "Certificate of Incorporation", required: true },
@@ -1464,6 +1548,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "director_pan", label: "All Directors PAN Cards", required: true },
       { type: "director_aadhaar", label: "All Directors Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     trust: [
       { type: "trust_deed", label: "Trust Deed", required: true },
@@ -1473,6 +1558,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "trustee_pan", label: "Trustees PAN Cards", required: true },
       { type: "trustee_aadhaar", label: "Trustees Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     society: [
       { type: "registration_certificate", label: "Society Registration Certificate", required: true },
@@ -1481,6 +1567,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "member_pan", label: "Office Bearers PAN Cards", required: true },
       { type: "member_aadhaar", label: "Office Bearers Aadhaar Cards", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     huf: [
       { type: "huf_deed", label: "HUF Deed", required: true },
@@ -1488,6 +1575,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "karta_pan", label: "Karta PAN Card", required: true },
       { type: "karta_aadhaar", label: "Karta Aadhaar Card", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
     other: [
       { type: "registration_proof", label: "Registration / Constitution Proof (if applicable)", required: false },
@@ -1495,6 +1583,7 @@ export const DOCUMENT_CHECKLISTS: Record<string, Record<string, { type: string; 
       { type: "authorization_letter", label: "Authority Letter (in favour of authorised signatory, if applicable)", required: false },
       { type: "aadhaar_card", label: "Aadhaar Card of Authorised Signatory", required: true },
       { type: "cancelled_cheque", label: "Cancelled Cheque / Bank Statement", required: true },
+      { type: "address_proof", label: "Registered Address Proof", required: true },
     ],
   },
   mca_registration: {
@@ -1865,6 +1954,48 @@ export const PROCUREMENT_APPROVAL_THRESHOLDS = {
 // accepted or changed by the approver, inherited by the PO. Goods POs only.
 export const PRICE_TOLERANCE_OPTIONS = [0, 5, 10] as const;
 export const PRICE_TOLERANCE_MAX_PERCENT = 10;
+
+/** Vendor bill deductions (migration 00757): permanent reductions of what we owe on a bill. */
+export const BILL_DEDUCTION_KINDS = ["credit_note", "discount", "damage_recovery"] as const;
+export type BillDeductionKind = (typeof BILL_DEDUCTION_KINDS)[number];
+export const BILL_DEDUCTION_KIND_LABELS: Record<BillDeductionKind, string> = {
+  credit_note: "Credit note",
+  discount: "Discount",
+  damage_recovery: "Damage recovery",
+};
+
+export const BILL_DEDUCTION_REASONS = [
+  "defective_material",
+  "property_damage",
+  "short_supply",
+  "rate_correction",
+  "negotiated_discount",
+  "other",
+] as const;
+export type BillDeductionReason = (typeof BILL_DEDUCTION_REASONS)[number];
+export const BILL_DEDUCTION_REASON_LABELS: Record<BillDeductionReason, string> = {
+  defective_material: "Defective / wrong material",
+  property_damage: "Damage to our property",
+  short_supply: "Short supply",
+  rate_correction: "Rate / price correction",
+  negotiated_discount: "Negotiated discount",
+  other: "Other",
+};
+
+export const BILL_DEDUCTION_STATUSES = ["claimed", "accepted", "rejected", "withdrawn"] as const;
+export type BillDeductionStatus = (typeof BILL_DEDUCTION_STATUSES)[number];
+export const BILL_DEDUCTION_STATUS_LABELS: Record<BillDeductionStatus, string> = {
+  claimed: "Awaiting decision",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+};
+export const BILL_DEDUCTION_STATUS_COLORS: Record<BillDeductionStatus, string> = {
+  claimed: "bg-amber-100 text-amber-800",
+  accepted: "bg-green-100 text-green-800",
+  rejected: "bg-red-100 text-red-800",
+  withdrawn: "bg-gray-100 text-gray-700",
+};
 export const PRICE_TOLERANCE_REASONS = [
   "Quantity not final",
   "Market rate varies",
@@ -2169,6 +2300,7 @@ export const BILL_PAYMENT_MODE_LABELS: Record<string, string> = {
   cash: "Cash",
   upi: "UPI",
   bank_transfer: "Bank Transfer",
+  advance: "PO advance",
 };
 
 // Bill Approval
@@ -2484,7 +2616,7 @@ export const LEASE_STATUS_COLORS: Record<string, string> = {
   on_hold: "bg-yellow-100 text-yellow-800",
 };
 
-export const LEASE_PAYMENT_STATUSES = ["pending", "approved", "paid", "overdue", "on_hold", "disputed"] as const;
+export const LEASE_PAYMENT_STATUSES = ["pending", "approved", "paid", "overdue", "on_hold", "disputed", "cancelled"] as const;
 
 export const LEASE_PAYMENT_STATUS_LABELS: Record<string, string> = {
   pending: "Pending",
@@ -2493,6 +2625,7 @@ export const LEASE_PAYMENT_STATUS_LABELS: Record<string, string> = {
   overdue: "Overdue",
   on_hold: "On Hold",
   disputed: "Disputed",
+  cancelled: "Cancelled",
 };
 
 export const LEASE_PAYMENT_STATUS_COLORS: Record<string, string> = {
@@ -2502,6 +2635,7 @@ export const LEASE_PAYMENT_STATUS_COLORS: Record<string, string> = {
   overdue: "bg-red-100 text-red-800",
   on_hold: "bg-orange-100 text-orange-800",
   disputed: "bg-purple-100 text-purple-800",
+  cancelled: "bg-gray-100 text-gray-600",
 };
 
 export const ESCALATION_TYPES = ["none", "percentage", "flat", "step_up"] as const;
@@ -2845,3 +2979,46 @@ export const CHARGE_HOLD_ALLOWED_ROLES = ["admin", "manager"];
 // enforces.
 export const USAGE_CHARGE_REVIEW_REQUIRED_AFTER_DAYS = 60;
 
+
+/**
+ * Reasons offered on the one-tap "Not interested" action in the Leads list. Each maps onto the
+ * lead's existing lost reason (reports keep one vocabulary), except Junk, which is a status of its
+ * own and hides the lead from the pipeline.
+ */
+/** Why a lead was marked junk (leads.junk_reason). */
+export const JUNK_REASONS = ["job_seeker", "vendor_or_pitch", "spam_or_test", "wrong_number", "duplicate", "other"] as const;
+export type JunkReason = (typeof JUNK_REASONS)[number];
+
+export const JUNK_REASON_LABELS: Record<JunkReason, string> = {
+  job_seeker: "Job seeker",
+  vendor_or_pitch: "Vendor or sales pitch",
+  spam_or_test: "Spam or test",
+  wrong_number: "Wrong number",
+  duplicate: "Duplicate",
+  other: "Other",
+};
+
+export const NOT_INTERESTED_REASONS = ["junk", "price", "location", "space", "other"] as const;
+export type NotInterestedReason = (typeof NOT_INTERESTED_REASONS)[number];
+
+export const NOT_INTERESTED_REASON_LABELS: Record<NotInterestedReason, string> = {
+  junk: "Junk",
+  price: "Price",
+  location: "Location",
+  space: "Space",
+  other: "Other",
+};
+
+/** The lost reason each Not interested reason is stored as. Junk has none: it sets status `junk`. */
+export const NOT_INTERESTED_TO_LOST_REASON: Record<Exclude<NotInterestedReason, "junk">, string> = {
+  price: "budget",
+  location: "location",
+  space: "requirements_not_met",
+  other: "other",
+};
+
+/** Why a call got no answer, as picked on the one-tap "No answer" action. */
+export const NO_ANSWER_REASONS = ["Switched off", "No response", "Not reachable (no incoming)"] as const;
+
+/** Roles that can handle (own) a lead: follow-ups, reminders and tour alerts go to this person. */
+export const LEAD_HANDLER_ROLES = ["admin", "manager", "sales_rep"] as const;

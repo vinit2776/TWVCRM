@@ -339,11 +339,12 @@ export async function GET(
 
     if (rep.status !== "reported" && rep.reviewed_at) {
       const rejected = rep.status === "rejected";
+      const withdrawn = rep.status === "withdrawn";
       push({
         id: `report-${rep.id}-outcome`, at: rep.reviewed_at, kind: "payment_report",
-        label: rejected ? "Reported payment rejected" : "Reported payment verified",
+        label: withdrawn ? "Reported payment withdrawn" : rejected ? "Reported payment rejected" : "Reported payment verified",
         amount: rep.amount,
-        detail: rep.resolution_note || (rejected ? "No such payment found" : "Matched in the bank"),
+        detail: rep.resolution_note || (withdrawn ? "Withdrawn by the reporter" : rejected ? "No such payment found" : "Matched in the bank"),
         // A rejection explains why a claimed payment never became a receipt —
         // exactly the kind of thing someone reading this later is hunting for.
         highlight: rejected,
@@ -372,6 +373,9 @@ export async function GET(
       const to = HANDOFF_STATE_LABELS[handoff.new as HandoffState] ?? String(handoff.new);
       label = `Workflow → ${to}`;
       highlight = handoff.new === "direct_gst_requested";
+    } else if (a.action === "replace" && changes.gst_invoice_upload) {
+      label = `GST invoice replaced — ${changes.gst_invoice_upload.old ?? "?"} → ${changes.gst_invoice_upload.new ?? "?"}`;
+      highlight = !!changes.replaced_after_sent;
     } else if (a.action !== "update") {
       label = a.action.replace(/_/g, " ").replace(/^./, (c: string) => c.toUpperCase());
     } else {
@@ -385,6 +389,8 @@ export async function GET(
       id: `aud-${a.id}`, at: a.created_at, kind: "audit", label,
       detail: reversedPayment
         ? String(changes.rollback_reason?.new ?? "")
+        : a.action === "replace" && changes.replaced_after_sent
+          ? `After it was sent to the customer — ${String(changes.replace_reason?.new ?? "no reason recorded")}`
         : trigger ? `via ${trigger.replace(/_/g, " ")}` : null,
       actor: actorName(a.performed_by) ?? actorLabel ?? "System",
       highlight,

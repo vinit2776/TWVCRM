@@ -31,6 +31,7 @@ export interface RevisableProposal {
  */
 export function revisionBlockedReason(p: RevisableProposal): string | null {
   if (p.status === "superseded") return "This proposal has already been replaced by a newer revision.";
+  if (p.status === "withdrawn") return "This proposal was withdrawn. Make a new proposal instead.";
   if (p.status === "accepted") {
     return "The customer already accepted this proposal. Create a new proposal and get that accepted instead.";
   }

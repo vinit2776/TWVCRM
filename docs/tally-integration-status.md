@@ -171,3 +171,11 @@ real notification) or a test email/phone.
    `node dist\install-service.js` (run as admin)
 3. Flip `tally_sync_enabled = true` (resume) on the control page
 4. Set Tally + the company to auto-load on the server so reboots recover unattended
+
+## Bridge is read-only (2026-12-15, v1.4.3)
+
+The bridge never writes to Tally. Three layers enforce it:
+1. `GET /api/tally/pending` always returns no jobs (`BRIDGE_READ_ONLY`), so every bridge version, old or new, is handed nothing to post.
+2. Bridge v1.4.3 no longer asks for jobs; its loop only reports Tally reachability and the open company.
+3. `bridge/src/read-only-guard.ts` refuses any request to Tally that is not an Export (Import Data, Create/Alter/Delete), at the single `post()` choke point.
+The old writer functions remain in `tally-client.ts` but cannot run. The `test-receipt-voucher` and `test-credit-note` dev scripts post to a mock and will now be refused.

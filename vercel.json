@@ -15,6 +15,14 @@
       "schedule": "0 15 * * *"
     },
     {
+      "path": "/api/cron/approval-alerts",
+      "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/approval-reminder",
+      "schedule": "0 4 * * *"
+    },
+    {
       "path": "/api/cron/team-activity-digest",
       "schedule": "5 15 * * *"
     },
@@ -59,8 +67,36 @@
       "schedule": "0 4 * * 6"
     },
     {
+      "path": "/api/cron/wa-reply-alert",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/enquiry-escalation",
+      "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/space-match",
+      "schedule": "30 2 * * *"
+    },
+    {
+      "path": "/api/cron/space-review",
+      "schedule": "45 3 * * *"
+    },
+    {
+      "path": "/api/cron/task-spend-reminders",
+      "schedule": "15 5 * * *"
+    },
+    {
+      "path": "/api/cron/amc-reminders",
+      "schedule": "30 5 * * *"
+    },
+    {
       "path": "/api/cron/rent-gap-alert",
       "schedule": "30 4 * * *"
+    },
+    {
+      "path": "/api/cron/voucher-expiry-alert",
+      "schedule": "45 4 * * *"
     },
     {
       "path": "/api/cron/journey-nudge?send=1",
@@ -75,6 +111,14 @@
       "schedule": "0 4 * * *"
     },
     {
+      "path": "/api/cron/vo-payment-reminder",
+      "schedule": "20 4 * * *"
+    },
+    {
+      "path": "/api/cron/auto-renew",
+      "schedule": "30 0 * * *"
+    },
+    {
       "path": "/api/cron/enquiry-reconcile",
       "schedule": "0 5 * * *"
     },
@@ -83,15 +127,15 @@
       "schedule": "30 3 * * *"
     },
     {
-      "path": "/api/cron/aggregator-invoicing",
-      "schedule": "0 4 1 * *"
-    },
-    {
       "path": "/api/cron/renewal-reminders",
       "schedule": "0 4 * * *"
     },
     {
       "path": "/api/cron/vendor-email-digest",
+      "schedule": "0 4 * * 1"
+    },
+    {
+      "path": "/api/cron/consumption-reminder",
       "schedule": "0 4 * * 1"
     },
     {
@@ -117,6 +161,14 @@
     {
       "path": "/api/cron/cosec-events",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/tour-reminders",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/lead-stale-archive",
+      "schedule": "30 22 * * *"
     },
     {
       "path": "/api/cron/lead-reminder-whatsapp",
@@ -163,8 +215,20 @@
       "schedule": "7 * * * *"
     },
     {
+      "path": "/api/cron/energy-alerts",
+      "schedule": "14 * * * *"
+    },
+    {
       "path": "/api/cron/wifi-ledger-capture",
       "schedule": "17 * * * *"
+    },
+    {
+      "path": "/api/cron/wifi-investigation-capture",
+      "schedule": "32 * * * *"
+    },
+    {
+      "path": "/api/cron/wifi-investigation-purge",
+      "schedule": "0 22 * * *"
     },
     {
       "path": "/api/cron/customer-value",

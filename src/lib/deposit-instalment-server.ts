@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { RAZORPAY_MAX_LINK_VALIDITY_SECONDS } from "@/lib/constants";
-import { DEFAULT_MIN_FIRST_PART_PERCENT } from "@/lib/deposit-instalments";
+import { DEFAULT_MIN_FIRST_PART_PERCENT, depositPosition, requiredDeposit } from "@/lib/deposit-instalments";
+import { partialDepositState, type PartialDepositState } from "@/lib/deposit-activation";
+import { buildContractDepositSnapshot } from "@/lib/proposal-deposit-claim";
 
 /**
  * Server-side helpers for the staged deposit. Money state changes go through the
@@ -137,8 +139,8 @@ export async function cancelRazorpayLink(admin: SupabaseClient, linkId: string |
 export interface PartReceivableState {
   /** Money received across paid parts. */
   paid: number;
-  /** The one open (unpaid) ask, if any. */
-  open: { amount: number; due_date: string | null; link_url: string | null } | null;
+  /** Every open (unpaid) ask, oldest first. Several can be out at once. */
+  open: Array<{ id: string; seq: number; no: number; amount: number; due_date: string | null; link_url: string | null }>;
 }
 
 /**
@@ -155,14 +157,76 @@ export async function loadPartReceivableState(
   if (proposalIds.length === 0) return out;
   const { data } = await client
     .from("proposal_deposit_instalments")
-    .select("proposal_id, amount, status, paid_amount, due_date, razorpay_link_url")
+    .select("id, seq, proposal_id, amount, status, paid_amount, due_date, razorpay_link_url")
     .in("proposal_id", proposalIds)
-    .in("status", ["paid", "requested"]);
+    .in("status", ["paid", "requested"])
+    .order("seq", { ascending: true });
+  // Rows arrive in seq order and hold only live parts (paid or still requested),
+  // so the running count per proposal is the part number people see.
+  const counted = new Map<string, number>();
   for (const r of data || []) {
-    const s = out.get(r.proposal_id) ?? { paid: 0, open: null };
+    const no = (counted.get(r.proposal_id) ?? 0) + 1;
+    counted.set(r.proposal_id, no);
+    const s = out.get(r.proposal_id) ?? { paid: 0, open: [] };
     if (r.status === "paid") s.paid = Math.round((s.paid + Number(r.paid_amount ?? r.amount)) * 100) / 100;
-    else s.open = { amount: Number(r.amount), due_date: r.due_date, link_url: r.razorpay_link_url };
+    else s.open.push({ id: r.id, seq: r.seq, no, amount: Number(r.amount), due_date: r.due_date, link_url: r.razorpay_link_url });
     out.set(r.proposal_id, s);
   }
   return out;
+}
+
+/**
+ * What has been received against a proposal's deposit collected in parts, and
+ * whether that is enough (more than half) to activate the contract with a
+ * pending-balance warning. Only paid parts count.
+ */
+export async function loadDepositCollection(
+  client: SupabaseClient,
+  proposal: { id: string; security_deposit_amount?: number | string | null; deposit_exception_amount?: number | string | null; deposit_credit_amount?: number | string | null },
+): Promise<PartialDepositState> {
+  const { data: rows } = await client
+    .from("proposal_deposit_instalments")
+    .select("amount, status, paid_amount")
+    .eq("proposal_id", proposal.id);
+  const required = requiredDeposit(proposal);
+  return partialDepositState(required, depositPosition(required, rows || []).paid);
+}
+
+/**
+ * A contract can be activated while the deposit is still part-paid; it then
+ * holds a pending deposit snapshot and the claim on the proposal's deposit.
+ * When the last part is paid and the proposal's deposit completes, bring the
+ * contract's own deposit record up to date so the pool, exits and receivables
+ * see it as paid. No-op unless the proposal is complete and a contract holds
+ * the claim with a deposit that is still marked pending.
+ */
+export async function syncContractDepositFromParts(
+  admin: SupabaseClient,
+  proposalId: string,
+): Promise<{ synced: boolean; contractId?: string }> {
+  const { data: p } = await admin
+    .from("proposals")
+    .select("security_deposit_amount, security_deposit_months, deposit_payment_status, deposit_payment_amount, deposit_payment_reference, deposit_payment_medium, deposit_payment_received_at, deposit_internal_notes, deposit_claimed_by_contract_id")
+    .eq("id", proposalId)
+    .maybeSingle();
+  if (!p || p.deposit_payment_status !== "paid" || !p.deposit_claimed_by_contract_id) return { synced: false };
+
+  const { data: c } = await admin
+    .from("contracts")
+    .select("id, status, deposit_payment_status")
+    .eq("id", p.deposit_claimed_by_contract_id)
+    .maybeSingle();
+  if (!c || c.deposit_payment_status === "paid") return { synced: false };
+
+  const fields = buildContractDepositSnapshot(p, true);
+  const { error } = await admin
+    .from("contracts")
+    .update(fields)
+    .eq("id", c.id)
+    .neq("deposit_payment_status", "paid");
+  if (error) {
+    console.error("[deposit-parts] could not bring the contract's deposit up to date:", error.message);
+    return { synced: false };
+  }
+  return { synced: true, contractId: c.id as string };
 }

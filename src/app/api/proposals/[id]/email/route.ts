@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { PROPOSAL_SEND_ROLES } from "@/lib/contract-proposal-roles";
+import { denyUnlessRole } from "@/lib/contract-proposal-roles-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logEmailActivity } from "@/lib/audit";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
 import { messaging } from "@/lib/whatsapp";
+import { completeHandoverTasksForProposal } from "@/lib/handover-proposal-server";
+import { renderWhatsAppTemplate } from "@/lib/whatsapp-template-text";
+import type { SendPreview } from "@/lib/send-preview";
 
 // Allow larger request bodies for PDF attachments (default is 4.5MB)
 export const maxDuration = 30; // seconds
@@ -18,6 +23,10 @@ export const maxDuration = 30; // seconds
  * Accepts either:
  *   multipart/form-data  { pdf: File,        recipients: JSON string, force_send_without_link?: "true" }
  *   application/json     { pdfBase64: string, recipients: string[],   force_send_without_link?: boolean }
+ *
+ * With preview = "true" / true it builds the email and WhatsApp exactly as a
+ * send would and returns them as a SendPreview, without storing, sending or
+ * changing anything. No PDF is needed for a preview.
  */
 export async function POST(
   request: NextRequest,
@@ -30,27 +39,32 @@ export async function POST(
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const denied = await denyUnlessRole(supabase, user.id, PROPOSAL_SEND_ROLES, "Only admins, managers, sales reps, coordinators and accounts can email a proposal");
+  if (denied) return denied;
 
   // Support both FormData (binary PDF) and JSON (base64 PDF)
   let recipients: string[];
   let pdfBuffer: Buffer;
   let sendViaWhatsApp = false;
+  let isPreview = false;
 
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData();
     recipients = JSON.parse(formData.get("recipients") as string || "[]");
     sendViaWhatsApp = formData.get("send_via_whatsapp") === "true";
-    const pdfFile = formData.get("pdf") as File;
-    if (!pdfFile) {
+    isPreview = formData.get("preview") === "true";
+    const pdfFile = formData.get("pdf") as File | null;
+    if (!pdfFile && !isPreview) {
       return NextResponse.json({ error: "PDF file is required" }, { status: 400 });
     }
-    pdfBuffer = Buffer.from(await pdfFile.arrayBuffer());
+    pdfBuffer = pdfFile ? Buffer.from(await pdfFile.arrayBuffer()) : Buffer.alloc(0);
   } else {
     const body = await request.json();
     recipients = body.recipients;
     sendViaWhatsApp = body.send_via_whatsapp === true;
-    pdfBuffer = Buffer.from(body.pdfBase64, "base64");
+    isPreview = body.preview === true;
+    pdfBuffer = Buffer.from(body.pdfBase64 || "", "base64");
   }
 
   if (!recipients || recipients.length === 0) {
@@ -60,7 +74,7 @@ export async function POST(
     );
   }
 
-  if (!pdfBuffer || pdfBuffer.length === 0) {
+  if (!isPreview && (!pdfBuffer || pdfBuffer.length === 0)) {
     return NextResponse.json(
       { error: "PDF data is required" },
       { status: 400 }
@@ -104,6 +118,9 @@ export async function POST(
       { status: 409 }
     );
   }
+  if (proposal.status === "withdrawn") {
+    return NextResponse.json({ error: "This proposal was withdrawn. Make a new proposal instead." }, { status: 409 });
+  }
 
   // Get sender info
   const { data: sender } = await supabase
@@ -120,29 +137,6 @@ export async function POST(
   const lead = proposal.lead as any;
   const customerName = lead ? `${lead.first_name || ""} ${lead.last_name || ""}`.trim() : "Client";
   const customerPhone = lead?.phone || lead?.mobile;
-
-  // ── Store PDF to Supabase for WhatsApp delivery + tracking redirect ─────────
-  // The storage path is saved on the proposal so the public tracking link can
-  // serve the PDF directly when the customer clicks "Review Your Proposal".
-  let pdfPublicUrl: string | null = null;
-  let pdfStoragePath: string | null = null;
-  try {
-    const adminSupabase = createAdminClient();
-    // Use a stable path (overwrite on resend) so the tracking link always serves the latest version
-    pdfStoragePath = `proposals/${id}/proposal-latest.pdf`;
-    await adminSupabase.storage
-      .from("crm-documents")
-      .upload(pdfStoragePath, pdfBuffer, { contentType: "application/pdf", upsert: true });
-
-    const { data: signedData } = await adminSupabase.storage
-      .from("crm-documents")
-      .createSignedUrl(pdfStoragePath, 365 * 24 * 3600); // 1 year — sufficient for WA delivery
-    pdfPublicUrl = signedData?.signedUrl ?? null;
-  } catch (err) {
-    // Storage failure is non-blocking; WhatsApp doc send will be skipped
-    console.error("[proposal email] PDF storage error:", err);
-    pdfStoragePath = null;
-  }
 
   // ── Build tracking URL ──────────────────────────────────────────────────────
   const appBaseUrl = process.env.NEXT_PUBLIC_APP_URL || "https://crm.theworkvilla.com";
@@ -210,7 +204,9 @@ export async function POST(
         <p style="color: #015E65; font-size: 13px; font-weight: 700; margin: 20px 0 8px; letter-spacing: 0.3px;">PROPOSAL SUMMARY</p>
         <table style="border-collapse: collapse; width: 100%; background: #f0faf5; border-radius: 6px; margin-bottom: 20px;">
           <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Proposal</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">${proposal.proposal_number}</td></tr>
-          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Monthly Rental</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month + GST</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Monthly Rental (excl. GST)</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${(Number(proposal.subtotal) - Number(proposal.discount_amount || 0)).toLocaleString("en-IN")}/month</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">GST (${Number(proposal.tax_percentage)}%)</td><td style="padding: 10px 16px; color: #333; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.tax_amount).toLocaleString("en-IN")}/month</td></tr>
+          <tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Total Monthly (incl. GST)</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month</td></tr>
           ${hasDeposit ? `<tr><td style="padding: 10px 16px; color: #666; border-bottom: 1px solid #e5e7eb;">Security Deposit</td><td style="padding: 10px 16px; font-weight: bold; color: #015E65; border-bottom: 1px solid #e5e7eb;">₹${depositAmount.toLocaleString("en-IN")} (${depositMonths} month${depositMonths > 1 ? "s" : ""}, refundable)</td></tr>` : ""}
           ${proposal.valid_until ? `<tr><td style="padding: 10px 16px; color: #666;">Valid Until</td><td style="padding: 10px 16px; color: #333;">${new Date(proposal.valid_until).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "long", day: "numeric" })}</td></tr>` : ""}
         </table>
@@ -252,13 +248,58 @@ export async function POST(
     </div>
   `;
 
+  const subject = `Proposal ${proposal.proposal_number} — ${proposal.title} | The WorkVilla`;
+
+  if (isPreview) {
+    const preview: SendPreview = {
+      email: {
+        to: recipients[0],
+        cc: recipients.slice(1),
+        subject,
+        html,
+        attachments: [`${proposal.proposal_number}.pdf`],
+      },
+    };
+    if (sendViaWhatsApp && customerPhone) {
+      const wa = await renderWhatsAppTemplate("twv_proposal_doc", {
+        customer_name: customerName,
+        proposal_number: proposal.proposal_number,
+      });
+      preview.whatsapp = { to: customerPhone, document: `${proposal.proposal_number}.pdf`, ...wa };
+    }
+    return NextResponse.json({ preview });
+  }
+
+  // ── Store PDF to Supabase for WhatsApp delivery + tracking redirect ─────────
+  // The storage path is saved on the proposal so the public tracking link can
+  // serve the PDF directly when the customer clicks "Review Your Proposal".
+  let pdfPublicUrl: string | null = null;
+  let pdfStoragePath: string | null = null;
+  try {
+    const adminSupabase = createAdminClient();
+    // Use a stable path (overwrite on resend) so the tracking link always serves the latest version
+    pdfStoragePath = `proposals/${id}/proposal-latest.pdf`;
+    await adminSupabase.storage
+      .from("crm-documents")
+      .upload(pdfStoragePath, pdfBuffer, { contentType: "application/pdf", upsert: true });
+
+    const { data: signedData } = await adminSupabase.storage
+      .from("crm-documents")
+      .createSignedUrl(pdfStoragePath, 365 * 24 * 3600); // 1 year — sufficient for WA delivery
+    pdfPublicUrl = signedData?.signedUrl ?? null;
+  } catch (err) {
+    // Storage failure is non-blocking; WhatsApp doc send will be skipped
+    console.error("[proposal email] PDF storage error:", err);
+    pdfStoragePath = null;
+  }
+
   try {
     const { data: emailResult, error: emailError } = await resend.emails.send({
       from: EMAIL_FROM,
       replyTo: EMAIL_REPLY_TO,
       to: [recipients[0]],
       ...(recipients.length > 1 ? { cc: recipients.slice(1) } : {}),
-      subject: `Proposal ${proposal.proposal_number} — ${proposal.title} | The WorkVilla`,
+      subject,
       html,
       attachments: [
         {
@@ -282,7 +323,9 @@ export async function POST(
     // Update proposal status to "sent" and store the PDF path for tracking redirect
     const sentUpdate: Record<string, unknown> = { status: "sent", sent_at: new Date().toISOString() };
     if (pdfStoragePath) sentUpdate.pdf_storage_path = pdfStoragePath;
-    await supabase.from("proposals").update(sentUpdate).eq("id", id);
+    await createAdminClient(user.id).from("proposals").update(sentUpdate).eq("id", id);
+    // A "send a proposal" job handed over for this proposal finishes now that it has gone out.
+    await completeHandoverTasksForProposal(createAdminClient(), id, sender?.id ?? null, proposal.proposal_number).catch((e) => console.error("[handover] finish failed:", e));
 
     // Log email activity
     if (proposal.lead_id && sender?.id) {

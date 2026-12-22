@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { dispatchProforma, dispatchGstDirect } from "@/lib/send-proforma";
 import { handleStatementFinalized } from "@/lib/tally-handoff-server";
@@ -15,8 +16,8 @@ import { logAudit } from "@/lib/audit";
  *   2. Sets due_date = today (IST) + 7 days, if not already set
  *   3. Sets finalized_at
  *   4. Calls dispatchProforma() — generates Razorpay link, builds PDF,
- *      emails the customer, fires the WhatsApp template, stamps
- *      proforma_sent_at
+ *      emails the customer and stamps proforma_sent_at. No WhatsApp is
+ *      sent here; Razorpay sends its own SMS/email with the link
  *
  * If dispatch fails, the status is rolled back to draft so the operator can
  * retry without the statement being "stuck" in finalized-but-not-sent limbo.
@@ -29,6 +30,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const piBlock = await rejectIfBookingPiStatement(id);
+  if (piBlock) return piBlock;
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

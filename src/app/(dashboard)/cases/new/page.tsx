@@ -7,13 +7,14 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { pushTrailEntry } from "@/lib/nav-trail";
-import type { CreateCaseInput } from "@/lib/validations";
+import type { CreateCaseInput, CasePersonInput } from "@/lib/validations";
+import { saveCasePeople } from "@/lib/save-case-people";
 import { caseDisplayName } from "@/lib/case-workflow";
 
 function NewCaseContent() {
   const router = useRouter();
 
-  const handleSubmit = async (data: CreateCaseInput) => {
+  const handleSubmit = async (data: CreateCaseInput, people?: CasePersonInput[]) => {
     const res = await fetch("/api/cases", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -28,6 +29,7 @@ function NewCaseContent() {
 
     const { data: newCase } = await res.json();
     toast.success("Case created successfully");
+    if (people?.length) await saveCasePeople(newCase.id, people);
     pushTrailEntry({ href: `/cases/${newCase.id}`, label: caseDisplayName(newCase) });
     router.push(`/cases/${newCase.id}`);
   };

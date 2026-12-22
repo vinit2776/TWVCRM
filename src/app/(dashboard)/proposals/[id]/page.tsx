@@ -1,5 +1,8 @@
 "use client";
 
+import { cleanAddons } from "@/lib/recurring-addons";
+import { canManageContracts, canManageProposals, canSendProposals } from "@/lib/contract-proposal-roles";
+import { termStepRows } from "@/lib/escalation-cycle";
 import { use, useState, useEffect, useCallback, useRef } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { useRouter } from "next/navigation";
@@ -10,10 +13,12 @@ import {
   Send,
   Eye,
   CheckCircle2,
+  Ban,
   XCircle,
   Mail,
   AlertTriangle,
   Banknote,
+  BadgeIndianRupee,
   Upload,
   X,
   Loader2,
@@ -38,6 +43,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
 import {
@@ -56,14 +62,18 @@ import {
   ENTITY_TYPE_LABELS,
 } from "@/lib/constants";
 import { formatDate, formatDateTime, formatCurrency } from "@/lib/utils";
+import { ReportPaymentDialog } from "@/components/queries/report-payment-dialog";
 import { EmailDocumentDialog } from "@/components/shared/email-document-dialog";
 import { revisionBlockedReason } from "@/lib/proposal-revision";
 import { ProposalForm } from "@/components/proposals/proposal-form";
 import { ProposalLifecycle } from "@/components/proposals/proposal-lifecycle";
 import { JourneyPanel } from "@/components/journey/journey-panel";
 import { DepositRequestHistory } from "@/components/proposals/deposit-request-history";
+import { partialDepositState, partialDepositWarning, type PartialDepositState } from "@/lib/deposit-activation";
+import type { DepositPosition } from "@/lib/deposit-instalments";
 import { BookingConfirmationDialog } from "@/components/proposals/booking-confirmation-dialog";
 import { DepositWaiverGate } from "@/components/proposals/deposit-waiver-gate";
+import { LeadDepositSummary } from "@/components/leads/lead-deposit-summary";
 import { DepositPartsPanel } from "@/components/proposals/deposit-parts-panel";
 import { CheckAccountingNoteButton } from "@/components/accounting/check-accounting-note-button";
 import dynamic from "next/dynamic";
@@ -75,14 +85,22 @@ const CreateContractDialog = dynamic(
 import { toast } from "sonner";
 import type { Proposal, Lead } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
+import { NextStepBar } from "@/components/click-confidence/next-step-bar";
+import { proposalNextStep } from "@/lib/click-confidence/proposal-next-step";
+import { PROPOSAL_ACTIONS, canReviseProposal } from "@/lib/click-confidence/proposal-actions";
+import { ActionFactsStrip, ActionTip } from "@/components/click-confidence/action-tip";
 import { canRecordPayments } from "@/lib/constants";
 import { composeProposalTerms, hasCommitmentTerms } from "@/lib/proposal-terms";
 import { RECORD_COMMITMENT_TERMS_ROLES } from "@/lib/contract-commitment";
 import { RecordCommitmentTermsDialog } from "@/components/proposals/record-commitment-terms-dialog";
+import { WithdrawProposalDialog } from "@/components/proposals/withdraw-proposal-dialog";
+import { canWithdrawProposal, isClosedForGood, withdrawBlockedReason } from "@/lib/proposal-withdraw";
 
 function parseCcList(raw: string): string[] {
   return Array.from(new Set(raw.split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean)));
 }
+
+const todayIst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 
 export default function ProposalDetailPage({
   params,
@@ -92,9 +110,22 @@ export default function ProposalDetailPage({
   const { id } = use(params);
   const router = useRouter();
   const [proposal, setProposal] = useState<Proposal & { lead?: Lead } | null>(null);
+  // Stepped fees inside the term, counted in months (a proposal has no dates yet).
+  const proposalStepRows = proposal?.escalation_cycle_months && proposal.tenure_months
+    ? termStepRows({
+        baseRate: Number(proposal.subtotal),
+        percent: Number(proposal.escalation_percentage ?? 0),
+        cycleMonths: proposal.escalation_cycle_months,
+        tenureMonths: proposal.tenure_months,
+      })
+    : [];
   const [loading, setLoading] = useState(true);
   const [editProposalOpen, setEditProposalOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
 
   // Current user (rep) profile for PDF/email attribution
   const { user: currentUser } = useCurrentUser();
@@ -116,23 +147,30 @@ export default function ProposalDetailPage({
   const [manualPayMedium, setManualPayMedium] = useState("");
   // True once any part of the deposit has been asked for or paid: the single-deposit controls stand down.
   const [depositPartsActive, setDepositPartsActive] = useState(false);
+  // More than half of the deposit received in parts: contract activation is allowed, with a pending-balance warning.
+  const [depositCollection, setDepositCollection] = useState<PartialDepositState | null>(null);
+  const handleDepositPosition = useCallback((p: DepositPosition) => setDepositCollection(partialDepositState(p.required, p.paid)), []);
+  // The GST invoice goes out in parallel with the deposit once the deposit has been asked for (not necessarily received).
+  const depositRequested = !!proposal?.deposit_email_sent_at || depositPartsActive;
   const [manualPayNotes, setManualPayNotes] = useState("");
   const [manualPayFile, setManualPayFile] = useState<File | null>(null);
   const [manualPaySubmitting, setManualPaySubmitting] = useState(false);
-  const [manualPayShortfallApproved, setManualPayShortfallApproved] = useState(false);
+  const [manualPayDate, setManualPayDate] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Manual recording of the monthly / pro-rata first invoice. Separate state
   // from the deposit's manualPay* above — both dialogs live on this page and
   // sharing state would let one dialog inherit the other's half-typed values.
   const [monthlyPayDialogOpen, setMonthlyPayDialogOpen] = useState(false);
+  const [reportPiOpen, setReportPiOpen] = useState(false);
+  const [reportDepositOpen, setReportDepositOpen] = useState(false);
   const [monthlyPayAmount, setMonthlyPayAmount] = useState("");
   const [monthlyPayRef, setMonthlyPayRef] = useState("");
   const [monthlyPayMedium, setMonthlyPayMedium] = useState("");
   const [monthlyPayNotes, setMonthlyPayNotes] = useState("");
   const [monthlyPayFile, setMonthlyPayFile] = useState<File | null>(null);
   const [monthlyPaySubmitting, setMonthlyPaySubmitting] = useState(false);
-  const [monthlyPayShortfallApproved, setMonthlyPayShortfallApproved] = useState(false);
+  const [monthlyPayDate, setMonthlyPayDate] = useState("");
   const monthlyPayFileInputRef = useRef<HTMLInputElement>(null);
 
   // Apply deposit credit dialog (admin/manager — deposit held from a prior contract)
@@ -151,6 +189,10 @@ export default function ProposalDetailPage({
   const [depositExceptionProofFile, setDepositExceptionProofFile] = useState<File | null>(null);
   const [depositExceptionSubmitting, setDepositExceptionSubmitting] = useState(false);
   const exceptionFileInputRef = useRef<HTMLInputElement>(null);
+  // Remove an entered exception (admin/manager, reason required)
+  const [removeExceptionOpen, setRemoveExceptionOpen] = useState(false);
+  const [removeExceptionReason, setRemoveExceptionReason] = useState("");
+  const [removeExceptionSubmitting, setRemoveExceptionSubmitting] = useState(false);
 
   // Deposit email preview dialog
   const [depositEmailOpen, setDepositEmailOpen] = useState(false);
@@ -228,7 +270,7 @@ export default function ProposalDetailPage({
       setProposal(p);
 
       // Auto-generate Razorpay payment link if not yet created
-      if (p && !p.razorpay_payment_link_url && p.status !== "rejected" && p.status !== "superseded") {
+      if (p && !p.razorpay_payment_link_url && !["rejected", "superseded", "withdrawn"].includes(p.status)) {
         fetch(`/api/proposals/${id}/payment-link`, { method: "POST" })
           .then((r) => r.ok ? r.json() : null)
           .then((data) => {
@@ -340,7 +382,7 @@ export default function ProposalDetailPage({
     setManualPayMedium("");
     setManualPayNotes("");
     setManualPayFile(null);
-    setManualPayShortfallApproved(false);
+    setManualPayDate(todayIst());
     setManualPayDialogOpen(true);
   };
 
@@ -402,7 +444,33 @@ export default function ProposalDetailPage({
     setDepositExceptionOpen(true);
   };
 
+  const canManage = canManageProposals(currentUser?.role);
+  const canSend = canSendProposals(currentUser?.role);
   const canReduceDeposit = ["admin", "manager"].includes(currentUser?.role || "");
+
+  const submitRemoveException = async () => {
+    setRemoveExceptionSubmitting(true);
+    try {
+      const res = await fetch(`/api/proposals/${id}/deposit-exception`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: removeExceptionReason.trim() }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok) {
+        toast.success("Deposit exception removed");
+        setRemoveExceptionOpen(false);
+        setRemoveExceptionReason("");
+        fetchProposal();
+      } else {
+        toast.error(json?.error || "Failed to remove the deposit exception");
+      }
+    } catch {
+      toast.error("Unexpected error removing the deposit exception");
+    } finally {
+      setRemoveExceptionSubmitting(false);
+    }
+  };
 
   const submitDepositException = async () => {
     const magnitude = parseFloat(depositExceptionAmount);
@@ -659,8 +727,8 @@ export default function ProposalDetailPage({
         const verb = json.is_revise ? "resent" : "sent";
         toast.success(
           json.prorationFactor < 1
-            ? `GST invoice ${verb} (prorated: ${json.daysRemaining}/${json.daysInMonth} days = ₹${json.totalAmount.toLocaleString("en-IN")})`
-            : `GST invoice ${verb}: ₹${json.totalAmount.toLocaleString("en-IN")}`,
+            ? `Proforma invoice ${verb} (prorated: ${json.daysRemaining}/${json.daysInMonth} days = ₹${json.totalAmount.toLocaleString("en-IN")})`
+            : `Proforma invoice ${verb}: ₹${json.totalAmount.toLocaleString("en-IN")}`,
           { duration: 8000 }
         );
         setGstDialogOpen(false);
@@ -689,18 +757,6 @@ export default function ProposalDetailPage({
       toast.error("Add an internal note (at least 10 characters) so accounts can book this correctly");
       return;
     }
-    const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
-    if (expectedAmt > 0 && amt < expectedAmt) {
-      const shortfallPct = (expectedAmt - amt) / expectedAmt;
-      if (shortfallPct > 0.10) {
-        toast.error(`Amount is more than 10% below the expected deposit. Minimum acceptable: ₹${Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}`);
-        return;
-      }
-      if (!manualPayShortfallApproved) {
-        toast.error("Please check the shortfall approval box before submitting.");
-        return;
-      }
-    }
     setManualPaySubmitting(true);
     try {
       const fd = new FormData();
@@ -709,7 +765,7 @@ export default function ProposalDetailPage({
       if (manualPayMedium) fd.append("payment_medium", manualPayMedium);
       if (manualPayNotes.trim()) fd.append("notes", manualPayNotes.trim());
       if (manualPayFile) fd.append("payment_proof", manualPayFile);
-      if (manualPayShortfallApproved) fd.append("shortfall_approved", "true");
+      fd.append("payment_date", manualPayDate);
 
       const res = await fetch(`/api/proposals/${id}/deposit-payment`, {
         method: "POST",
@@ -717,7 +773,11 @@ export default function ProposalDetailPage({
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success("Deposit payment recorded. Confirmation email sent to customer.");
+        toast.success(
+          json.data && !json.data.complete
+            ? `Receipt recorded. ₹${Number(json.data.balance).toLocaleString("en-IN")} stays due.`
+            : "Deposit payment recorded. Confirmation email sent to customer."
+        );
         setManualPayDialogOpen(false);
         fetchProposal();
       } else {
@@ -740,18 +800,6 @@ export default function ProposalDetailPage({
       toast.error("Add an internal note of at least 10 characters.");
       return;
     }
-    const expected = Number(proposal?.total_amount || 0);
-    if (expected > 0 && amt < expected) {
-      const shortfall = (expected - amt) / expected;
-      if (shortfall > 0.10) {
-        toast.error("Amount is more than 10% below the expected total. Cannot record.");
-        return;
-      }
-      if (!monthlyPayShortfallApproved) {
-        toast.error("Please check the shortfall approval box before submitting.");
-        return;
-      }
-    }
     setMonthlyPaySubmitting(true);
     try {
       const fd = new FormData();
@@ -760,15 +808,17 @@ export default function ProposalDetailPage({
       if (monthlyPayMedium) fd.append("payment_medium", monthlyPayMedium);
       if (monthlyPayNotes.trim()) fd.append("notes", monthlyPayNotes.trim());
       if (monthlyPayFile) fd.append("payment_proof", monthlyPayFile);
-      if (monthlyPayShortfallApproved) fd.append("shortfall_approved", "true");
+      fd.append("payment_date", monthlyPayDate);
 
       const res = await fetch(`/api/proposals/${id}/payment`, { method: "POST", body: fd });
       const json = await res.json();
       if (res.ok) {
         toast.success(
-          json.deposit_settled
-            ? "Payment recorded. The linked contract can now be activated."
-            : "Payment recorded. The security deposit is still outstanding."
+          !json.complete
+            ? `Receipt recorded. ₹${Number(json.balance).toLocaleString("en-IN")} stays due.`
+            : json.deposit_settled
+              ? "Payment recorded. The linked contract can now be activated."
+              : "Payment recorded. The security deposit is still outstanding."
         );
         setMonthlyPayDialogOpen(false);
         setMonthlyPayAmount("");
@@ -776,7 +826,6 @@ export default function ProposalDetailPage({
         setMonthlyPayMedium("");
         setMonthlyPayNotes("");
         setMonthlyPayFile(null);
-        setMonthlyPayShortfallApproved(false);
         fetchProposal();
       } else {
         toast.error(json.error || "Failed to record payment");
@@ -823,6 +872,34 @@ export default function ProposalDetailPage({
       </div>
     );
   }
+
+  const proposalNext = proposalNextStep({
+    status: proposal.status,
+    customer: proposal.lead?.company || [proposal.lead?.first_name, proposal.lead?.last_name].filter(Boolean).join(" ") || "The customer",
+    createdAt: proposal.created_at,
+    sentAt: proposal.sent_at ?? null,
+    viewedAt: proposal.viewed_at ?? null,
+    acceptedAt: proposal.accepted_at ?? null,
+    rejectionReason: proposal.rejection_reason ?? null,
+    supersededBy: proposal.superseded_by ?? null,
+    withdrawalReason: proposal.withdrawal_reason ?? null,
+    withdrawnRefundDue: proposal.withdrawn_refund_due ?? null,
+    depositStatus: proposal.deposit_payment_status ?? null,
+    depositToCollect:
+      Number(proposal.security_deposit_amount || 0)
+      - Number(proposal.deposit_credit_amount || 0)
+      + Number(proposal.deposit_exception_amount || 0),
+    depositRequestedAt: proposal.deposit_email_sent_at ?? (depositPartsActive ? proposal.sent_at ?? null : null),
+    depositPaidAt: proposal.deposit_payment_received_at ?? null,
+    firstInvoiceStatus: proposal.payment_status ?? null,
+    firstInvoiceSentAt: proposal.pi_sent_at ?? null,
+    firstInvoicePaidAt: proposal.payment_received_at ?? null,
+    firstInvoiceReceived: proposal.first_payment?.received ?? null,
+    firstInvoiceBalance: proposal.first_payment?.balance ?? null,
+    contract: proposal.linked_contract
+      ? { id: proposal.linked_contract.id, number: proposal.linked_contract.contract_number, createdAt: proposal.linked_contract.created_at }
+      : null,
+  });
 
   return (
     <div className="space-y-6">
@@ -872,7 +949,7 @@ export default function ProposalDetailPage({
         </div>
         <div className="flex flex-wrap gap-2">
           {/* Status transition buttons */}
-          {proposal.status === "draft" && (
+          {canManage && proposal.status === "draft" && (
             <Button
               variant="outline"
               size="sm"
@@ -890,8 +967,9 @@ export default function ProposalDetailPage({
                 : <span>Waiting for customer to open email link</span>}
             </div>
           )}
-          {(proposal.status === "sent" || proposal.status === "viewed") && (
+          {canManage && (proposal.status === "sent" || proposal.status === "viewed") && (
             <>
+              <ActionTip action={PROPOSAL_ACTIONS.accept}>
               <Button
                 size="sm"
                 className="bg-green-600 hover:bg-green-700 text-white"
@@ -907,26 +985,24 @@ export default function ProposalDetailPage({
                 <CheckCircle2 className="mr-2 h-4 w-4" />
                 Accept
               </Button>
+              </ActionTip>
+              <ActionTip action={PROPOSAL_ACTIONS.reject}>
               <Button
                 size="sm"
                 variant="destructive"
                 onClick={() => {
-                  const reason = window.prompt("Please enter the reason for rejection:");
-                  if (reason === null) return; // cancelled
-                  if (!reason.trim()) {
-                    toast.error("Rejection reason is required");
-                    return;
-                  }
-                  handleUpdateStatus("rejected", "Rejected", reason.trim());
+                  setRejectReason("");
+                  setRejectOpen(true);
                 }}
               >
                 <XCircle className="mr-2 h-4 w-4" />
                 Reject
               </Button>
+              </ActionTip>
             </>
           )}
           {/* Smart Email dropdown ----------------------------------------- */}
-          {proposal.status !== "superseded" && (() => {
+          {canSend && !isClosedForGood(proposal.status) && (() => {
             const isActive = !["draft", "rejected"].includes(proposal.status);
             const hasDeposit = Number(proposal.security_deposit_months || 0) > 0;
             const depositPaid = proposal.deposit_payment_status === "paid";
@@ -998,7 +1074,7 @@ export default function ProposalDetailPage({
                           <ReceiptText className="mr-2 h-4 w-4 shrink-0 text-green-600" />
                           <div>
                             <p className="font-medium flex items-center gap-1.5">
-                              GST Invoice
+                              Proforma Invoice
                               <span className="text-[10px] font-semibold bg-green-100 text-green-700 px-1.5 py-0.5 rounded">PAID</span>
                             </p>
                             <p className="text-xs text-muted-foreground">Monthly charge paid — no email needed</p>
@@ -1007,16 +1083,16 @@ export default function ProposalDetailPage({
                       ) : (
                         <DropdownMenuItem
                           onClick={() => openGstDialog(invoiceSentAlready)}
-                          disabled={hasDeposit && !depositPaid}
+                          disabled={hasDeposit && !depositPaid && !depositRequested}
                         >
                           <ReceiptText className="mr-2 h-4 w-4 shrink-0 text-blue-600" />
                           <div>
                             <p className="font-medium">
-                              {invoiceSentAlready ? "Revise & Resend GST Invoice" : "GST Invoice — First Month"}
+                              {invoiceSentAlready ? "Revise & Resend Proforma Invoice" : "Proforma Invoice — First Month"}
                             </p>
                             <p className="text-xs text-muted-foreground">
-                              {hasDeposit && !depositPaid
-                                ? "Deposit must be paid first"
+                              {hasDeposit && !depositPaid && !depositRequested
+                                ? "Send the deposit request first"
                                 : `₹${Number(proposal.total_amount).toLocaleString("en-IN")}/month · Prorated · PDF attached`}
                             </p>
                           </div>
@@ -1028,7 +1104,7 @@ export default function ProposalDetailPage({
               </DropdownMenu>
             );
           })()}
-          {(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) && (
+          {canManage && (PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) && (
             <Button
               variant="outline"
               size="sm"
@@ -1038,11 +1114,26 @@ export default function ProposalDetailPage({
               Edit
             </Button>
           )}
-          {(PROPOSAL_REVISABLE_STATUSES as readonly string[]).includes(proposal.status) && !revisionBlockedReason({ ...proposal, deposit_parts_active: depositPartsActive }) && (
+          {(PROPOSAL_REVISABLE_STATUSES as readonly string[]).includes(proposal.status) && !revisionBlockedReason({ ...proposal, deposit_parts_active: depositPartsActive }) && canReviseProposal(currentUser?.role) && (
+            <ActionTip action={PROPOSAL_ACTIONS.revise}>
             <Button variant="outline" size="sm" onClick={() => setReviseOpen(true)}>
               <Pencil className="mr-2 h-4 w-4" />
               Revise
             </Button>
+            </ActionTip>
+          )}
+          {canWithdrawProposal(currentUser?.role) && !isClosedForGood(proposal.status) && (
+            <ActionTip action={PROPOSAL_ACTIONS.withdraw}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-red-200 text-red-700 hover:bg-red-50"
+              onClick={() => setWithdrawOpen(true)}
+            >
+              <Ban className="mr-2 h-4 w-4" />
+              Withdraw
+            </Button>
+            </ActionTip>
           )}
           <Button
             variant="outline"
@@ -1054,24 +1145,44 @@ export default function ProposalDetailPage({
             <Download className="mr-2 h-4 w-4" />
             Download PDF
           </Button>
-          {/* Create Contract — visible only when deposit is paid (or no deposit required) */}
-          {proposal.status === "accepted" &&
+          {/* A contract already made from this proposal: lead with it, so nobody makes a second by mistake. */}
+          {proposal.linked_contract && (
+            <Button size="sm" variant="outline" className="border-primary text-primary hover:bg-primary/5" asChild>
+              <Link href={`/contracts/${proposal.linked_contract.id}`}>
+                <ScrollText className="mr-2 h-4 w-4" />
+                Open {proposal.linked_contract.contract_number}
+              </Link>
+            </Button>
+          )}
+          {/* Create Contract — visible only when deposit is paid (or no deposit required).
+              A proposal can carry more than one contract, so it stays, worded as a second one. */}
+          {canManageContracts(currentUser?.role) && proposal.status === "accepted" &&
             (proposal.deposit_payment_status === "paid" || Number(proposal.security_deposit_months || 0) === 0) && (
+            <ActionTip action={PROPOSAL_ACTIONS.createContract}>
             <Button
               size="sm"
-              variant="outline"
-              className="border-primary text-primary hover:bg-primary/5"
+              variant={proposal.linked_contract ? "ghost" : "outline"}
+              className={proposal.linked_contract ? "text-muted-foreground" : "border-primary text-primary hover:bg-primary/5"}
               onClick={() => setCreateContractOpen(true)}
+              title={proposal.linked_contract ? `${proposal.linked_contract.contract_number} was already made from this proposal. Use this only for a separate, second contract.` : undefined}
             >
               <ScrollText className="mr-2 h-4 w-4" />
-              Create Contract
+              {proposal.linked_contract ? "Create another contract" : "Create Contract"}
             </Button>
+            </ActionTip>
           )}
         </div>
       </div>
 
+      {/* A superseded proposal already says so in its own card below. */}
+      {proposal.status !== "superseded" && (
+        <NextStepBar
+          next={proposalNext}
+        />
+      )}
+
       {proposal.lead_id && (
-        <JourneyPanel leadId={proposal.lead_id} proposalId={proposal.id} />
+        <JourneyPanel leadId={proposal.lead_id} proposalId={proposal.id} closed={proposal.status === "superseded" || !!proposalNext.stopped} />
       )}
 
       {/* Version notices. A sent proposal's terms are locked; changes go through a revision. */}
@@ -1082,6 +1193,23 @@ export default function ProposalDetailPage({
             <Link href={`/proposals/${proposal.superseded_by}`} className="font-medium text-primary hover:underline">
               Open the latest revision
             </Link>
+          </CardContent>
+        </Card>
+      )}
+      {proposal.status === "withdrawn" && (
+        <Card className="border-zinc-300 bg-zinc-50">
+          <CardContent className="pt-6 text-sm text-zinc-800 space-y-1">
+            <p>
+              <span className="font-medium">Withdrawn</span>
+              {proposal.withdrawn_at ? ` on ${formatDateTime(proposal.withdrawn_at)}` : ""}. The offer stands cancelled, its
+              payment links no longer work, and it can&apos;t be revived. Make a new proposal if the customer still wants the space.
+            </p>
+            {proposal.withdrawal_reason && <p className="text-zinc-600">Reason: {proposal.withdrawal_reason}</p>}
+            {Number(proposal.withdrawn_refund_due || 0) > 0 && (
+              <p className="font-medium text-red-700">
+                Refund due: {formatCurrency(Number(proposal.withdrawn_refund_due))} was received on this proposal and must be refunded by Accounts.
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
@@ -1109,7 +1237,7 @@ export default function ProposalDetailPage({
           <CardTitle className="text-base">Proposal history</CardTitle>
         </CardHeader>
         <CardContent className="pt-0">
-          <ProposalLifecycle proposal={proposal} />
+          <ProposalLifecycle proposal={proposal} depositPartsRequested={depositPartsActive} />
         </CardContent>
       </Card>
 
@@ -1239,6 +1367,40 @@ export default function ProposalDetailPage({
                   </tbody>
                 </table>
               </div>
+              {proposal.escalation_percentage != null && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Escalation on the monthly fee: <span className="font-medium text-foreground">{Number(proposal.escalation_percentage)}%</span>{" "}
+                  {proposalStepRows.length > 0
+                    ? `every ${proposal.escalation_cycle_months} months, each step on the fee then in force.`
+                    : "at each renewal."}
+                </p>
+              )}
+              {proposalStepRows.length > 0 && (
+                <table className="mt-1 text-xs">
+                  <tbody>
+                    {proposalStepRows.map((r) => (
+                      <tr key={r.label}>
+                        <td className="pr-4 py-0.5 text-muted-foreground">{r.label}</td>
+                        <td className="py-0.5 font-medium tabular-nums">{formatCurrency(r.rate)} + GST / month</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {cleanAddons(proposal.recurring_addons).length > 0 && (
+                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50/50 p-3 space-y-2">
+                  <p className="text-sm font-semibold">Recurring add-ons <span className="text-xs font-normal text-muted-foreground">(not escalated, outside the security deposit)</span></p>
+                  {cleanAddons(proposal.recurring_addons).map((a, i) => (
+                    <div key={i} className="flex justify-between text-sm">
+                      <span>{a.description}</span>
+                      <span className="tabular-nums">{formatCurrency(a.amount)} / month + GST</span>
+                    </div>
+                  ))}
+                  <p className="text-xs text-muted-foreground">
+                    They become recurring add-ons on the contract for its full term, and can be switched off or ended there.
+                  </p>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -1260,7 +1422,7 @@ export default function ProposalDetailPage({
               can't be created until the agreed terms are recorded. */}
           {!(PROPOSAL_EDITABLE_STATUSES as readonly string[]).includes(proposal.status) &&
             proposal.status !== "rejected" &&
-            proposal.status !== "superseded" &&
+            !isClosedForGood(proposal.status) &&
             !hasCommitmentTerms(proposal) && (
               <Card className="border-amber-200 bg-amber-50">
                 <CardContent className="pt-6 text-sm text-amber-900 space-y-2">
@@ -1437,7 +1599,21 @@ export default function ProposalDetailPage({
                         {Number(proposal.deposit_exception_amount || 0) !== 0 ? "Edit deposit exception" : "Apply a deposit exception"}
                       </button>
                     )}
+                    {canReduceDeposit && Number(proposal.deposit_exception_amount || 0) !== 0 && (
+                      <button
+                        type="button"
+                        onClick={() => { setRemoveExceptionReason(""); setRemoveExceptionOpen(true); }}
+                        className="text-xs text-red-700 hover:text-red-900 underline flex items-center gap-1"
+                      >
+                        <X className="h-3 w-3" />
+                        Remove deposit exception
+                      </button>
+                    )}
                   </div>
+                )}
+
+                {proposal.lead_id && (
+                  <LeadDepositSummary leadId={proposal.lead_id} currentUserRole={currentUser?.role ?? undefined} />
                 )}
 
                 <DepositPartsPanel
@@ -1446,8 +1622,10 @@ export default function ProposalDetailPage({
                   depositPaymentStatus={proposal.deposit_payment_status}
                   userId={currentUser?.id ?? null}
                   role={currentUser?.role ?? null}
+                  partyLabel={`${proposal.proposal_number} · security deposit`}
                   onChanged={fetchProposal}
                   onPartsActive={setDepositPartsActive}
+                  onPosition={handleDepositPosition}
                 />
 
                 {proposal.deposit_payment_status === "paid" && (
@@ -1508,15 +1686,19 @@ export default function ProposalDetailPage({
                   </p>
                 )}
 
-                {proposal.deposit_payment_status === "pending" && !depositPartsActive && ["sent", "viewed", "accepted"].includes(proposal.status) && (
+                {canSend && proposal.deposit_payment_status === "pending" && !depositPartsActive && ["sent", "viewed", "accepted"].includes(proposal.status) && (
+                  <div className="mt-2">
+                  <ActionTip action={PROPOSAL_ACTIONS.depositEmail} block>
                   <Button
                     size="sm"
-                    className="w-full mt-2"
+                    className="w-full"
                     onClick={openDepositEmailDialog}
                   >
                     <Mail className="mr-2 h-3.5 w-3.5" />
                     {proposal.deposit_email_sent_at ? "Preview & Resend Deposit Email" : "Preview & Send Deposit Email"}
                   </Button>
+                  </ActionTip>
+                  </div>
                 )}
 
                 {/* Manual payment recording. Had no role check of its own —
@@ -1526,15 +1708,37 @@ export default function ProposalDetailPage({
                   !depositPartsActive &&
                   ["sent", "viewed", "accepted"].includes(proposal.status) &&
                   canRecordPayments(currentUser?.role) && (
+                  <div className="mt-1">
+                  <ActionTip action={PROPOSAL_ACTIONS.recordBankTransfer} block>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full mt-1 border-amber-300 text-amber-800 hover:bg-amber-50"
+                    className="w-full border-amber-300 text-amber-800 hover:bg-amber-50"
                     onClick={openManualPayDialog}
                   >
                     <Banknote className="mr-2 h-3.5 w-3.5" />
                     Record Bank Transfer
                   </Button>
+                  </ActionTip>
+                  </div>
+                )}
+                {/* Everyone else tells accounts the customer says they paid; accounts check the bank and record it. */}
+                {proposal.deposit_payment_status === "pending" &&
+                  !depositPartsActive &&
+                  ["sent", "viewed", "accepted"].includes(proposal.status) &&
+                  !canRecordPayments(currentUser?.role) && (
+                  <div className="mt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full border-teal-300 text-teal-700 hover:bg-teal-50"
+                    title="The customer says they've paid the deposit outside the CRM — accounts will check the bank and record it"
+                    onClick={() => setReportDepositOpen(true)}
+                  >
+                    <BadgeIndianRupee className="mr-2 h-3.5 w-3.5" />
+                    Report paid
+                  </Button>
+                  </div>
                 )}
 
                 {proposal.deposit_razorpay_link_url && proposal.deposit_payment_status !== "paid" && !depositPartsActive && (() => {
@@ -1588,7 +1792,7 @@ export default function ProposalDetailPage({
                           Cancel deposit link
                         </Button>
                       )}
-                      {isExpired && (
+                      {canManage && isExpired && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1641,7 +1845,7 @@ export default function ProposalDetailPage({
           {proposal.status !== "draft" && proposal.status !== "rejected" && (() => {
             const depositRequired = Number(proposal.security_deposit_months || 0) > 0;
             const depositPaid = proposal.deposit_payment_status === "paid";
-            const canSendInvoice = !depositRequired || depositPaid;
+            const canSendInvoice = !depositRequired || depositPaid || depositRequested;
             const invoiceSent = !!proposal.occupation_start_date;
 
             return (
@@ -1720,15 +1924,19 @@ export default function ProposalDetailPage({
                           </Button>
                         </div>
                       )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
-                        onClick={() => openGstDialog(true)}
-                      >
-                        <Mail className="mr-2 h-3.5 w-3.5" />
-                        Revise Start Date & Resend Invoice
-                      </Button>
+                      {canSend && (
+                        <ActionTip action={PROPOSAL_ACTIONS.sendProforma} block>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
+                          onClick={() => openGstDialog(true)}
+                        >
+                          <Mail className="mr-2 h-3.5 w-3.5" />
+                          Revise Start Date & Resend Invoice
+                        </Button>
+                        </ActionTip>
+                      )}
                     </>
                   )}
 
@@ -1751,13 +1959,19 @@ export default function ProposalDetailPage({
                   )}
 
                   {/* Send GST Invoice button */}
-                  {!invoiceSent && proposal.payment_status !== "paid" && (
+                  {canSend && !invoiceSent && proposal.payment_status !== "paid" && (
                     <>
                       {!canSendInvoice && (
                         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-                          Security deposit must be paid before sending the GST invoice.
+                          Send the security deposit request before sending the proforma invoice.
                         </p>
                       )}
+                      {canSendInvoice && !depositPaid && depositCollection && (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                          {partialDepositWarning(depositCollection)}
+                        </p>
+                      )}
+                      <ActionTip action={PROPOSAL_ACTIONS.sendProforma} block>
                       <Button
                         size="sm"
                         className="w-full"
@@ -1765,9 +1979,16 @@ export default function ProposalDetailPage({
                         onClick={() => openGstDialog(false)}
                       >
                         <Mail className="mr-2 h-3.5 w-3.5" />
-                        Preview & Send GST Invoice
+                        Preview & Send Proforma Invoice
                       </Button>
+                      </ActionTip>
                     </>
+                  )}
+
+                  {proposal.payment_status !== "paid" && !!proposal.first_payment?.received && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                      ₹{proposal.first_payment.received.toLocaleString("en-IN")} received · ₹{proposal.first_payment.balance.toLocaleString("en-IN")} still due
+                    </p>
                   )}
 
                   {/* Manual record — for payments that never touch the Razorpay
@@ -1775,17 +1996,35 @@ export default function ProposalDetailPage({
                       the contract activation gate is the admin override. */}
                   {proposal.payment_status !== "paid" &&
                     canRecordPayments(currentUser?.role) && (
+                      <ActionTip action={PROPOSAL_ACTIONS.recordPaymentReceived} block>
                       <Button
                         size="sm"
                         variant="outline"
                         className="w-full border-blue-300 text-blue-700 hover:bg-blue-100"
                         onClick={() => {
-                          setMonthlyPayAmount(String(proposal.total_amount ?? ""));
+                          setMonthlyPayAmount(String(proposal.first_payment?.balance ?? proposal.total_amount ?? ""));
+                          setMonthlyPayDate(todayIst());
                           setMonthlyPayDialogOpen(true);
                         }}
                       >
                         <Banknote className="mr-2 h-3.5 w-3.5" />
                         Record Payment Received
+                      </Button>
+                      </ActionTip>
+                    )}
+                  {/* Everyone else tells accounts the customer says they paid; accounts verify against the bank and record it. */}
+                  {proposal.payment_status !== "paid" &&
+                    !canRecordPayments(currentUser?.role) &&
+                    proposal.pi_statement_id && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-full border-teal-300 text-teal-700 hover:bg-teal-50"
+                        title="The customer says they've paid this proforma outside the CRM — accounts will check the bank and record it"
+                        onClick={() => setReportPiOpen(true)}
+                      >
+                        <BadgeIndianRupee className="mr-2 h-3.5 w-3.5" />
+                        Report paid
                       </Button>
                     )}
                 </CardContent>
@@ -1895,6 +2134,59 @@ export default function ProposalDetailPage({
         </div>
       </div>
 
+      {/* Reject: the reason box also says what the click does. */}
+      <Dialog open={rejectOpen} onOpenChange={(o) => { if (!rejecting) setRejectOpen(o); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <XCircle className="h-5 w-5 text-red-600" />
+              Reject {proposal.proposal_number}?
+            </DialogTitle>
+          </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.reject} />
+          <div className="space-y-1.5">
+            <Label htmlFor="reject-reason">Reason for rejection</Label>
+            <Textarea
+              id="reject-reason"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              rows={3}
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="ghost" onClick={() => setRejectOpen(false)} disabled={rejecting}>Not now</Button>
+            <Button
+              variant="destructive"
+              disabled={rejecting || !rejectReason.trim()}
+              onClick={async () => {
+                setRejecting(true);
+                try {
+                  await handleUpdateStatus("rejected", "Rejected", rejectReason.trim());
+                  setRejectOpen(false);
+                } finally {
+                  setRejecting(false);
+                }
+              }}
+            >
+              {rejecting ? "Rejecting…" : `Reject ${proposal.proposal_number}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <WithdrawProposalDialog
+        open={withdrawOpen}
+        onOpenChange={setWithdrawOpen}
+        proposalId={proposal.id}
+        proposalNumber={proposal.proposal_number}
+        blockedReason={withdrawBlockedReason({
+          status: proposal.status,
+          contracts: proposal.linked_contract ? [{ contract_number: proposal.linked_contract.contract_number, status: proposal.linked_contract.status }] : [],
+        })}
+        onWithdrawn={fetchProposal}
+      />
+
       {/* Revise (sent proposal): creates PROP-xxxx-R2 and supersedes this one */}
       {reviseOpen && proposal.lead_id && (
         <ProposalForm
@@ -1956,6 +2248,7 @@ export default function ProposalDetailPage({
         documentNumber={proposal.proposal_number}
         leadEmail={proposal.lead?.email || undefined}
         leadPhone={proposal.lead?.phone || proposal.lead?.mobile || undefined}
+        facts={PROPOSAL_ACTIONS.sendProposal}
         onGeneratePDF={async () => {
           // Negotiation-phase proposal — no deposit payment link included.
           // The deposit link is only sent after acceptance via the /accept route.
@@ -1971,7 +2264,7 @@ export default function ProposalDetailPage({
 
       {/* Deposit Email Preview Dialog */}
       <Dialog open={depositEmailOpen} onOpenChange={setDepositEmailOpen}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
+        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Mail className="h-5 w-5 text-primary" />
@@ -1981,129 +2274,136 @@ export default function ProposalDetailPage({
               {proposal.proposal_number} — Refundable deposit ₹{Number(proposal.security_deposit_amount || 0).toLocaleString("en-IN")}
             </p>
           </DialogHeader>
+          {/* Everything between the title and the buttons scrolls, so the buttons stay on screen
+              on a phone or a short laptop screen. */}
+          <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1">
+            <ActionFactsStrip action={PROPOSAL_ACTIONS.depositEmail} />
 
-          {depositEmailLoading && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              <span className="ml-2 text-sm text-muted-foreground">Loading preview…</span>
-            </div>
-          )}
+            {depositEmailLoading && (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                <span className="ml-2 text-sm text-muted-foreground">Loading preview…</span>
+              </div>
+            )}
+
+            {depositEmailPreview && (
+              <div className="flex flex-col gap-3">
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">To</p>
+                    <p className="font-mono text-foreground">{depositEmailPreview.to.join(", ") || "—"}</p>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">Subject</p>
+                    <p className="font-medium text-foreground">{depositEmailPreview.subject}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dep-cc">CC (comma-separated)</Label>
+                  <Input
+                    id="dep-cc"
+                    type="text"
+                    placeholder="accounts@customer.com, cfo@customer.com"
+                    value={depositCc}
+                    onChange={(e) => setDepositCc(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
+                </div>
+
+                {!depositEmailPreview.to.length && (
+                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    This lead has no email address, so the email can&apos;t be sent. Use <strong>Download</strong> to send the request manually.
+                  </div>
+                )}
+
+                {depositEmailPreview.link_already_exists ? (
+                  <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                    This proposal already has an active Razorpay deposit link — the existing link will be used.
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    A new Razorpay payment link will be created and inserted into the email when you click <strong>Send Now</strong>.
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dep-internal-note">
+                    Internal Note (for Accounts) <span className="text-destructive">*</span>
+                  </Label>
+                  <Textarea
+                    id="dep-internal-note"
+                    ref={depositNoteRef}
+                    value={depositInternalNote}
+                    onChange={(e) => {
+                      setDepositInternalNote(e.target.value);
+                      if (e.target.value.trim().length >= 10) setDepositNoteMissing(false);
+                    }}
+                    placeholder="Why this deposit request exists — never shown to the customer"
+                    rows={2}
+                    aria-invalid={depositNoteMissing}
+                    className={depositNoteMissing ? "border-destructive focus-visible:ring-destructive" : undefined}
+                  />
+                  <p className={`text-xs ${depositNoteMissing ? "text-destructive" : "text-muted-foreground"}`}>
+                    Required before sending or downloading — at least 10 characters.
+                  </p>
+                  <CheckAccountingNoteButton
+                    note={depositInternalNote}
+                    accountingHead="Security Deposit"
+                    context={`${proposal.proposal_number} — security deposit request`}
+                  />
+                </div>
+
+                <div className="space-y-1.5 rounded-md border border-primary/40 bg-primary/5 p-2.5">
+                  <Label htmlFor="dep-customer-message" className="text-primary">
+                    Message to Customer <span className="font-normal text-muted-foreground">(optional)</span>
+                  </Label>
+                  <Textarea
+                    id="dep-customer-message"
+                    value={depositCustomerMessage}
+                    onChange={(e) => setDepositCustomerMessage(e.target.value)}
+                    placeholder="e.g. This covers the extra seat added from 24 Jun"
+                    rows={2}
+                    maxLength={500}
+                  />
+                  <p className="text-xs text-muted-foreground">Shown to the customer in the email, right below the greeting.</p>
+                </div>
+
+                <div className="shrink-0 overflow-auto rounded-md border bg-white p-1">
+                  <iframe
+                    title="Deposit email preview"
+                    srcDoc={depositEmailPreview.html}
+                    className="w-full h-[420px] border-0"
+                    sandbox=""
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           {depositEmailPreview && (
-            <div className="flex-1 min-h-0 flex flex-col gap-3">
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">To</p>
-                  <p className="font-mono text-foreground">{depositEmailPreview.to.join(", ") || "—"}</p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">Subject</p>
-                  <p className="font-medium text-foreground">{depositEmailPreview.subject}</p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="dep-cc">CC (comma-separated)</Label>
-                <Input
-                  id="dep-cc"
-                  type="text"
-                  placeholder="accounts@customer.com, cfo@customer.com"
-                  value={depositCc}
-                  onChange={(e) => setDepositCc(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
-              </div>
-
-              {!depositEmailPreview.to.length && (
-                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                  This lead has no email address, so the email can&apos;t be sent. Use <strong>Download</strong> to send the request manually.
-                </div>
-              )}
-
-              {depositEmailPreview.link_already_exists ? (
-                <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                  This proposal already has an active Razorpay deposit link — the existing link will be used.
-                </div>
-              ) : (
-                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  A new Razorpay payment link will be created and inserted into the email when you click <strong>Send Now</strong>.
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="dep-internal-note">
-                  Internal Note (for Accounts) <span className="text-destructive">*</span>
-                </Label>
-                <Textarea
-                  id="dep-internal-note"
-                  ref={depositNoteRef}
-                  value={depositInternalNote}
-                  onChange={(e) => {
-                    setDepositInternalNote(e.target.value);
-                    if (e.target.value.trim().length >= 10) setDepositNoteMissing(false);
-                  }}
-                  placeholder="Why this deposit request exists — never shown to the customer"
-                  rows={2}
-                  aria-invalid={depositNoteMissing}
-                  className={depositNoteMissing ? "border-destructive focus-visible:ring-destructive" : undefined}
-                />
-                <p className={`text-xs ${depositNoteMissing ? "text-destructive" : "text-muted-foreground"}`}>
-                  Required before sending or downloading — at least 10 characters.
-                </p>
-                <CheckAccountingNoteButton
-                  note={depositInternalNote}
-                  accountingHead="Security Deposit"
-                  context={`${proposal.proposal_number} — security deposit request`}
-                />
-              </div>
-
-              <div className="space-y-1.5 rounded-md border border-primary/40 bg-primary/5 p-2.5">
-                <Label htmlFor="dep-customer-message" className="text-primary">
-                  Message to Customer <span className="font-normal text-muted-foreground">(optional)</span>
-                </Label>
-                <Textarea
-                  id="dep-customer-message"
-                  value={depositCustomerMessage}
-                  onChange={(e) => setDepositCustomerMessage(e.target.value)}
-                  placeholder="e.g. This covers the extra seat added from 24 Jun"
-                  rows={2}
-                  maxLength={500}
-                />
-                <p className="text-xs text-muted-foreground">Shown to the customer in the email, right below the greeting.</p>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-auto rounded-md border bg-white p-1">
-                <iframe
-                  title="Deposit email preview"
-                  srcDoc={depositEmailPreview.html}
-                  className="w-full h-[420px] border-0"
-                  sandbox=""
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <Button variant="outline" onClick={() => setDepositEmailOpen(false)} disabled={depositEmailSending || depositDownloading}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={handleDownloadDepositRequest}
-                  disabled={depositEmailSending || depositDownloading}
-                  title="Creates the payment link, marks the deposit as requested and downloads a PDF to share manually — no email is sent"
-                >
-                  {depositDownloading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-                  {depositDownloading ? "Preparing…" : "Download"}
-                </Button>
-                <Button
-                  onClick={handleSendDepositEmail}
-                  disabled={depositEmailSending || depositDownloading || !depositEmailPreview.to.length}
-                  className="bg-primary hover:bg-primary/90"
-                >
-                  {depositEmailSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  <Send className="mr-2 h-4 w-4" />
-                  {depositEmailSending ? "Sending…" : "Send Now"}
-                </Button>
-              </div>
+            <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
+              <Button variant="outline" onClick={() => setDepositEmailOpen(false)} disabled={depositEmailSending || depositDownloading}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={handleDownloadDepositRequest}
+                disabled={depositEmailSending || depositDownloading}
+                title="Creates the payment link, marks the deposit as requested and downloads a PDF to share manually — no email is sent"
+              >
+                {depositDownloading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                {depositDownloading ? "Preparing…" : "Download"}
+              </Button>
+              <Button
+                onClick={handleSendDepositEmail}
+                disabled={depositEmailSending || depositDownloading || !depositEmailPreview.to.length}
+                className="bg-primary hover:bg-primary/90"
+              >
+                {depositEmailSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Send className="mr-2 h-4 w-4" />
+                {depositEmailSending ? "Sending…" : "Send Now"}
+              </Button>
             </div>
           )}
         </DialogContent>
@@ -2111,11 +2411,11 @@ export default function ProposalDetailPage({
 
       {/* GST Invoice Preview Dialog */}
       <Dialog open={gstDialogOpen} onOpenChange={setGstDialogOpen}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
+        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Mail className="h-5 w-5 text-primary" />
-              {gstIsRevise ? "Revise & Resend GST Invoice" : "Preview & Send GST Invoice"}
+              {gstIsRevise ? "Revise & Resend Proforma Invoice" : "Preview & Send Proforma Invoice"}
             </DialogTitle>
             <p className="text-sm text-muted-foreground">
               {proposal.proposal_number} — Monthly charge ₹{Number(proposal.total_amount).toLocaleString("en-IN")}
@@ -2126,164 +2426,171 @@ export default function ProposalDetailPage({
               )}
             </p>
           </DialogHeader>
+          {/* Everything between the title and the buttons scrolls, so the buttons stay on screen
+              on a phone or a short laptop screen. */}
+          <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1">
+            <ActionFactsStrip action={PROPOSAL_ACTIONS.sendProforma} />
 
-          <div className="flex items-end gap-2">
-            <div className="flex-1 space-y-1.5">
-              <Label htmlFor="gst-date">Occupation Start Date</Label>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="gst-date">Occupation Start Date</Label>
+                <Input
+                  id="gst-date"
+                  type="date"
+                  value={gstDate}
+                  onChange={(e) => { setGstDate(e.target.value); setGstPreview(null); }}
+                />
+                <p className="text-xs text-muted-foreground">The invoice is prorated from this date to month-end.</p>
+              </div>
+              <Button
+                variant="outline"
+                onClick={refreshGstPreview}
+                disabled={gstPreviewLoading || !gstDate}
+              >
+                {gstPreviewLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {gstPreview ? "Refresh Preview" : "Generate Preview"}
+              </Button>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="gst-cc">CC (comma-separated)</Label>
               <Input
-                id="gst-date"
-                type="date"
-                value={gstDate}
-                onChange={(e) => { setGstDate(e.target.value); setGstPreview(null); }}
+                id="gst-cc"
+                type="text"
+                placeholder="accounts@customer.com, cfo@customer.com"
+                value={gstCc}
+                onChange={(e) => setGstCc(e.target.value)}
               />
-              <p className="text-xs text-muted-foreground">The invoice is prorated from this date to month-end.</p>
+              <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
             </div>
-            <Button
-              variant="outline"
-              onClick={refreshGstPreview}
-              disabled={gstPreviewLoading || !gstDate}
-            >
-              {gstPreviewLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {gstPreview ? "Refresh Preview" : "Generate Preview"}
-            </Button>
-          </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="gst-cc">CC (comma-separated)</Label>
-            <Input
-              id="gst-cc"
-              type="text"
-              placeholder="accounts@customer.com, cfo@customer.com"
-              value={gstCc}
-              onChange={(e) => setGstCc(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">Pre-filled from the lead&apos;s saved billing contacts. Edited addresses are remembered for next time.</p>
-          </div>
+            {gstPreviewLoading && !gstPreview && (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                <span className="ml-2 text-sm text-muted-foreground">Calculating…</span>
+              </div>
+            )}
 
-          {gstPreviewLoading && !gstPreview && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              <span className="ml-2 text-sm text-muted-foreground">Calculating…</span>
-            </div>
-          )}
+            {gstPreview && (
+              <div className="flex flex-col gap-3">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Invoice No.</p>
+                    <p className="font-mono font-semibold text-foreground">{gstPreview.invoiceNumber || "Assigned on send"}</p>
+                  </div>
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Period</p>
+                    <p className="font-semibold text-foreground">{gstPreview.daysRemaining}/{gstPreview.daysInMonth} days</p>
+                  </div>
+                  <div className="rounded-md border bg-muted/30 px-3 py-2">
+                    <p className="text-muted-foreground">Subtotal{gstItemsDirty && " (edited)"}</p>
+                    <p className="font-semibold text-foreground">₹{gstLiveSubtotal.toLocaleString("en-IN")}</p>
+                  </div>
+                  <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+                    <p className="text-muted-foreground">Total Payable{gstItemsDirty && " (edited)"}</p>
+                    <p className="font-bold text-primary">₹{gstLiveTotal.toLocaleString("en-IN")}</p>
+                  </div>
+                </div>
+
+                {/* Editable line items — amount override / added-removed lines.
+                    Untouched, these mirror the auto-prorated proposal items;
+                    edited, they're sent as items_override on Send. */}
+                <div className="rounded-md border">
+                  <div className="grid grid-cols-12 gap-2 px-3 py-1.5 text-[11px] font-medium text-muted-foreground border-b bg-muted/30">
+                    <div className="col-span-6">Description</div>
+                    <div className="col-span-2">Qty</div>
+                    <div className="col-span-3">Rate</div>
+                    <div className="col-span-1" />
+                  </div>
+                  <div className="divide-y">
+                    {gstItems.map((item, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-2 px-3 py-1.5 items-center">
+                        <Input
+                          className="col-span-6 h-7 text-xs"
+                          value={item.description}
+                          onChange={(e) => updateGstItem(idx, "description", e.target.value)}
+                        />
+                        <Input
+                          className="col-span-2 h-7 text-xs"
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={item.qty}
+                          onChange={(e) => updateGstItem(idx, "qty", Number(e.target.value) || 0)}
+                        />
+                        <Input
+                          className="col-span-3 h-7 text-xs"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.unit_price}
+                          onChange={(e) => updateGstItem(idx, "unit_price", Number(e.target.value) || 0)}
+                        />
+                        <button
+                          type="button"
+                          className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive disabled:opacity-30"
+                          onClick={() => removeGstItem(idx)}
+                          disabled={gstItems.length <= 1}
+                          title="Remove line"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5 border-t bg-muted/10">
+                    <button type="button" className="text-xs text-primary hover:underline" onClick={addGstItem}>
+                      + Add line
+                    </button>
+                    <span className="text-xs text-muted-foreground">
+                      Line total: ₹{gstItemsTotal.toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">To</p>
+                    <p className="font-mono text-foreground">{gstPreview.to.join(", ") || "—"}</p>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-muted-foreground">Subject</p>
+                    <p className="font-medium text-foreground truncate">{gstPreview.subject}</p>
+                  </div>
+                </div>
+
+                {gstIsRevise && (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <strong>Revise & Resend:</strong> This will cancel the previously sent payment link and void that invoice, then issue a new proforma invoice number and send a fresh email (with the new PDF) to the customer.
+                  </div>
+                )}
+
+                <div className="shrink-0 overflow-auto rounded-md border bg-white p-1">
+                  <iframe
+                    title="Proforma invoice email preview"
+                    srcDoc={gstPreview.html}
+                    className="w-full h-[400px] border-0"
+                    sandbox=""
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           {gstPreview && (
-            <div className="flex-1 min-h-0 flex flex-col gap-3">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Invoice No.</p>
-                  <p className="font-mono font-semibold text-foreground">{gstPreview.invoiceNumber || "Assigned on send"}</p>
-                </div>
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Period</p>
-                  <p className="font-semibold text-foreground">{gstPreview.daysRemaining}/{gstPreview.daysInMonth} days</p>
-                </div>
-                <div className="rounded-md border bg-muted/30 px-3 py-2">
-                  <p className="text-muted-foreground">Subtotal{gstItemsDirty && " (edited)"}</p>
-                  <p className="font-semibold text-foreground">₹{gstLiveSubtotal.toLocaleString("en-IN")}</p>
-                </div>
-                <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
-                  <p className="text-muted-foreground">Total Payable{gstItemsDirty && " (edited)"}</p>
-                  <p className="font-bold text-primary">₹{gstLiveTotal.toLocaleString("en-IN")}</p>
-                </div>
-              </div>
-
-              {/* Editable line items — amount override / added-removed lines.
-                  Untouched, these mirror the auto-prorated proposal items;
-                  edited, they're sent as items_override on Send. */}
-              <div className="rounded-md border">
-                <div className="grid grid-cols-12 gap-2 px-3 py-1.5 text-[11px] font-medium text-muted-foreground border-b bg-muted/30">
-                  <div className="col-span-6">Description</div>
-                  <div className="col-span-2">Qty</div>
-                  <div className="col-span-3">Rate</div>
-                  <div className="col-span-1" />
-                </div>
-                <div className="divide-y">
-                  {gstItems.map((item, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 px-3 py-1.5 items-center">
-                      <Input
-                        className="col-span-6 h-7 text-xs"
-                        value={item.description}
-                        onChange={(e) => updateGstItem(idx, "description", e.target.value)}
-                      />
-                      <Input
-                        className="col-span-2 h-7 text-xs"
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={item.qty}
-                        onChange={(e) => updateGstItem(idx, "qty", Number(e.target.value) || 0)}
-                      />
-                      <Input
-                        className="col-span-3 h-7 text-xs"
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.unit_price}
-                        onChange={(e) => updateGstItem(idx, "unit_price", Number(e.target.value) || 0)}
-                      />
-                      <button
-                        type="button"
-                        className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive disabled:opacity-30"
-                        onClick={() => removeGstItem(idx)}
-                        disabled={gstItems.length <= 1}
-                        title="Remove line"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between px-3 py-1.5 border-t bg-muted/10">
-                  <button type="button" className="text-xs text-primary hover:underline" onClick={addGstItem}>
-                    + Add line
-                  </button>
-                  <span className="text-xs text-muted-foreground">
-                    Line total: ₹{gstItemsTotal.toLocaleString("en-IN")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">To</p>
-                  <p className="font-mono text-foreground">{gstPreview.to.join(", ") || "—"}</p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="font-medium text-muted-foreground">Subject</p>
-                  <p className="font-medium text-foreground truncate">{gstPreview.subject}</p>
-                </div>
-              </div>
-
-              {gstIsRevise && (
-                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <strong>Revise & Resend:</strong> This will cancel the previously sent payment link and void that invoice, then issue a new GST invoice number and send a fresh email (with the new PDF) to the customer.
-                </div>
-              )}
-
-              <div className="flex-1 min-h-0 overflow-auto rounded-md border bg-white p-1">
-                <iframe
-                  title="GST invoice email preview"
-                  srcDoc={gstPreview.html}
-                  className="w-full h-[400px] border-0"
-                  sandbox=""
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <Button variant="outline" onClick={() => setGstDialogOpen(false)} disabled={gstSending}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={handleSendGstInvoice}
-                  disabled={gstSending || !gstPreview.to.length}
-                  className="bg-primary hover:bg-primary/90"
-                >
-                  {gstSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  <Send className="mr-2 h-4 w-4" />
-                  {gstSending ? "Sending…" : gstIsRevise ? "Resend Invoice" : "Send Invoice"}
-                </Button>
-              </div>
+            <div className="flex shrink-0 flex-wrap justify-end gap-2 pt-1">
+              <Button variant="outline" onClick={() => setGstDialogOpen(false)} disabled={gstSending}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleSendGstInvoice}
+                disabled={gstSending || !gstPreview.to.length}
+                className="bg-primary hover:bg-primary/90"
+              >
+                {gstSending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Send className="mr-2 h-4 w-4" />
+                {gstSending ? "Sending…" : gstIsRevise ? "Resend Invoice" : "Send Invoice"}
+              </Button>
             </div>
           )}
         </DialogContent>
@@ -2354,62 +2661,40 @@ export default function ProposalDetailPage({
             </DialogTitle>
             <p className="text-sm text-muted-foreground">{proposal.proposal_number} — Security Deposit</p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.recordBankTransfer} />
 
           <div className="space-y-4">
             {(() => {
               const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
               const enteredAmt = parseFloat(manualPayAmount) || 0;
-              const shortfall = expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt
-                ? (expectedAmt - enteredAmt) / expectedAmt
-                : 0;
-              const canApproveShortfall = ["admin", "manager"].includes(currentUser?.role || "");
               return (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mp-amount">Amount Received (₹) <span className="text-destructive">*</span></Label>
-                    <Input
-                      id="mp-amount"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={manualPayAmount}
-                      onChange={(e) => { setManualPayAmount(e.target.value); setManualPayShortfallApproved(false); }}
-                      placeholder="e.g. 22000"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Expected deposit: ₹{expectedAmt.toLocaleString("en-IN")}
+                <div className="space-y-1.5">
+                  <Label htmlFor="mp-amount">Amount Received (₹) <span className="text-destructive">*</span></Label>
+                  <Input
+                    id="mp-amount"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={manualPayAmount}
+                    onChange={(e) => setManualPayAmount(e.target.value)}
+                    placeholder="e.g. 22000"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Expected deposit: ₹{expectedAmt.toLocaleString("en-IN")}
+                  </p>
+                  {enteredAmt > 0 && enteredAmt < expectedAmt && (
+                    <p className="text-xs text-amber-800">
+                      Part receipt: ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")} will stay due.
                     </p>
-                  </div>
-
-                  {shortfall > 0.10 && (
-                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                      ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> below the expected deposit (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). Minimum acceptable is ₹{Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}. Cannot record.
-                    </div>
                   )}
-
-                  {shortfall > 0 && shortfall <= 0.10 && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 space-y-2">
-                      <p className="text-xs text-amber-800">
-                        ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> less than expected (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). {canApproveShortfall ? "Check the box below to approve this shortfall." : "Only a manager or admin can approve a shortfall."}
-                      </p>
-                      {canApproveShortfall && (
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={manualPayShortfallApproved}
-                            onChange={(e) => setManualPayShortfallApproved(e.target.checked)}
-                            className="h-4 w-4 rounded border-amber-400 accent-amber-600"
-                          />
-                          <span className="text-xs font-medium text-amber-900">
-                            I approve accepting ₹{enteredAmt.toLocaleString("en-IN")} as full settlement of the security deposit
-                          </span>
-                        </label>
-                      )}
-                    </div>
-                  )}
-                </>
+                </div>
               );
             })()}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="mp-date">Date received in bank</Label>
+                <Input id="mp-date" type="date" max={todayIst()} value={manualPayDate} onChange={(e) => setManualPayDate(e.target.value)} />
+              </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -2507,27 +2792,40 @@ export default function ProposalDetailPage({
               </Button>
               <Button
                 onClick={handleManualPaySubmit}
-                disabled={manualPaySubmitting || manualPayNotes.trim().length < 10 || (() => {
-                  const expectedAmt = Math.max(0, Number(proposal.security_deposit_amount || 0) + Number(proposal.deposit_exception_amount || 0) - Number(proposal.deposit_credit_amount || 0));
-                  const enteredAmt = parseFloat(manualPayAmount) || 0;
-                  if (expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt) {
-                    const shortfall = (expectedAmt - enteredAmt) / expectedAmt;
-                    if (shortfall > 0.10) return true;
-                    if (shortfall > 0 && !manualPayShortfallApproved) return true;
-                  }
-                  return false;
-                })()}
+                disabled={manualPaySubmitting || manualPayNotes.trim().length < 10}
                 className="bg-amber-600 hover:bg-amber-700 text-white"
               >
                 {manualPaySubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {manualPaySubmitting ? "Saving…" : "Mark as Paid & Notify Customer"}
+                {manualPaySubmitting ? "Saving…" : "Record Receipt & Notify Customer"}
               </Button>
             </div>
           </div>
         </DialogContent>
       </Dialog>
 
+      <ReportPaymentDialog
+        open={reportDepositOpen}
+        onOpenChange={setReportDepositOpen}
+        entityType="proposal_deposit"
+        entityId={proposal?.id ?? null}
+        partyLabel={`${proposal?.lead?.company || [proposal?.lead?.first_name, proposal?.lead?.last_name].filter(Boolean).join(" ")} · ${proposal?.proposal_number} · security deposit`}
+        suggestedAmount={
+          proposal
+            ? Number(proposal.security_deposit_amount || 0) - Number(proposal.deposit_credit_amount || 0) + Number(proposal.deposit_exception_amount || 0)
+            : null
+        }
+        onReported={fetchProposal}
+      />
       {/* Record the monthly / pro-rata first invoice payment (bank transfer) */}
+      <ReportPaymentDialog
+        open={reportPiOpen}
+        onOpenChange={setReportPiOpen}
+        entityType="billing_statement"
+        entityId={proposal?.pi_statement_id ?? null}
+        partyLabel={`${proposal?.lead?.company || [proposal?.lead?.first_name, proposal?.lead?.last_name].filter(Boolean).join(" ")} · ${proposal?.proposal_number} · first-month proforma`}
+        suggestedAmount={proposal?.pi_statement_total ?? null}
+        onReported={fetchProposal}
+      />
       <Dialog open={monthlyPayDialogOpen} onOpenChange={setMonthlyPayDialogOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -2539,73 +2837,43 @@ export default function ProposalDetailPage({
               {proposal.proposal_number} — Monthly / Pro-rata Charge
             </p>
           </DialogHeader>
+          <ActionFactsStrip action={PROPOSAL_ACTIONS.recordPaymentReceived} />
 
           <div className="space-y-4">
             {(() => {
-              const expectedAmt = Number(proposal.total_amount || 0);
+              const expectedAmt = proposal.first_payment?.expected ?? Number(proposal.total_amount || 0);
+              const dueAmt = proposal.first_payment?.balance ?? expectedAmt;
               const enteredAmt = parseFloat(monthlyPayAmount) || 0;
-              const shortfall =
-                expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt
-                  ? (expectedAmt - enteredAmt) / expectedAmt
-                  : 0;
-              const canApproveShortfall = ["admin", "manager"].includes(currentUser?.role || "");
               return (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mrp-amount">
-                      Amount Received (₹) <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      id="mrp-amount"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={monthlyPayAmount}
-                      onChange={(e) => {
-                        setMonthlyPayAmount(e.target.value);
-                        setMonthlyPayShortfallApproved(false);
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Expected: ₹{expectedAmt.toLocaleString("en-IN")}
+                <div className="space-y-1.5">
+                  <Label htmlFor="mrp-amount">
+                    Amount Received (₹) <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="mrp-amount"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={monthlyPayAmount}
+                    onChange={(e) => setMonthlyPayAmount(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Expected: ₹{expectedAmt.toLocaleString("en-IN")}
+                    {dueAmt < expectedAmt ? ` · still due ₹${dueAmt.toLocaleString("en-IN")}` : ""}
+                  </p>
+                  {enteredAmt > 0 && enteredAmt < dueAmt && (
+                    <p className="text-xs text-amber-800">
+                      Part receipt: ₹{(dueAmt - enteredAmt).toLocaleString("en-IN")} will stay due.
                     </p>
-                  </div>
-
-                  {shortfall > 0.10 && (
-                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                      ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> below the expected
-                      total (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}). Minimum
-                      acceptable is ₹{Math.ceil(expectedAmt * 0.9).toLocaleString("en-IN")}. Cannot record.
-                    </div>
                   )}
-
-                  {shortfall > 0 && shortfall <= 0.10 && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 space-y-2">
-                      <p className="text-xs text-amber-800">
-                        ⚠️ Amount is <strong>{(shortfall * 100).toFixed(1)}%</strong> less than expected
-                        (shortfall ₹{(expectedAmt - enteredAmt).toLocaleString("en-IN")}).{" "}
-                        {canApproveShortfall
-                          ? "Check the box below to approve this shortfall."
-                          : "Only a manager or admin can approve a shortfall."}
-                      </p>
-                      {canApproveShortfall && (
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={monthlyPayShortfallApproved}
-                            onChange={(e) => setMonthlyPayShortfallApproved(e.target.checked)}
-                            className="h-4 w-4 rounded border-amber-400 accent-amber-600"
-                          />
-                          <span className="text-xs font-medium text-amber-900">
-                            I approve accepting ₹{enteredAmt.toLocaleString("en-IN")} as full settlement
-                          </span>
-                        </label>
-                      )}
-                    </div>
-                  )}
-                </>
+                </div>
               );
             })()}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="mrp-date">Date received in bank</Label>
+                <Input id="mrp-date" type="date" max={todayIst()} value={monthlyPayDate} onChange={(e) => setMonthlyPayDate(e.target.value)} />
+              </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -2715,23 +2983,10 @@ export default function ProposalDetailPage({
               </Button>
               <Button
                 onClick={handleMonthlyPaySubmit}
-                disabled={
-                  monthlyPaySubmitting ||
-                  monthlyPayNotes.trim().length < 10 ||
-                  (() => {
-                    const expectedAmt = Number(proposal.total_amount || 0);
-                    const enteredAmt = parseFloat(monthlyPayAmount) || 0;
-                    if (expectedAmt > 0 && enteredAmt > 0 && enteredAmt < expectedAmt) {
-                      const shortfall = (expectedAmt - enteredAmt) / expectedAmt;
-                      if (shortfall > 0.10) return true;
-                      if (shortfall > 0 && !monthlyPayShortfallApproved) return true;
-                    }
-                    return false;
-                  })()
-                }
+                disabled={monthlyPaySubmitting || monthlyPayNotes.trim().length < 10}
               >
                 {monthlyPaySubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {monthlyPaySubmitting ? "Saving…" : "Mark as Paid"}
+                {monthlyPaySubmitting ? "Saving…" : "Record Receipt"}
               </Button>
             </div>
           </div>
@@ -2842,6 +3097,29 @@ export default function ProposalDetailPage({
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Remove Deposit Exception Dialog */}
+      <Dialog open={removeExceptionOpen} onOpenChange={(o) => { if (!removeExceptionSubmitting) setRemoveExceptionOpen(o); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Remove the deposit exception?</DialogTitle>
+            <DialogDescription>
+              The required deposit goes back to ₹{Number(proposal?.security_deposit_amount || 0).toLocaleString("en-IN")}
+              {Number(proposal?.deposit_credit_amount || 0) > 0 ? " less the held credit" : ""}. Any deposit link or email already sent for the adjusted amount must be cancelled first.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="rde-reason">Reason <span className="text-destructive">*</span> <span className="text-muted-foreground font-normal">(min 10 characters)</span></Label>
+            <Textarea id="rde-reason" rows={2} value={removeExceptionReason} onChange={(e) => setRemoveExceptionReason(e.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoveExceptionOpen(false)} disabled={removeExceptionSubmitting}>Keep it</Button>
+            <Button variant="destructive" onClick={submitRemoveException} disabled={removeExceptionSubmitting || removeExceptionReason.trim().length < 10}>
+              {removeExceptionSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Remove exception
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

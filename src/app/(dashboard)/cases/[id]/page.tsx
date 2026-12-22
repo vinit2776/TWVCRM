@@ -1,6 +1,7 @@
 "use client";
 
-import { use, useState } from "react";
+import { termLabel } from "@/lib/vo-term";
+import { use, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -23,13 +24,15 @@ import { Separator } from "@/components/ui/separator";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { CaseStatusPipeline } from "@/components/cases/case-status-pipeline";
-import { CaseDocumentsTab } from "@/components/cases/case-documents-tab";
-import { CaseComplianceTab } from "@/components/cases/case-compliance-tab";
+import { CasePendingItems } from "@/components/cases/case-pending-items";
+import { CaseDetailsStatus } from "@/components/cases/case-details-status";
+import { CaseKycTab } from "@/components/cases/case-kyc-tab";
 import { CaseAgreementTab } from "@/components/cases/case-agreement-tab";
 import { SpecialClauseCard, SpecialClauseBadge } from "@/components/contracts/special-clause-card";
 import { specialClauseGate } from "@/lib/special-clause/gate";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { CaseLeaveAgreementTab } from "@/components/cases/case-leave-agreement-tab";
+import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
 import { CaseBillingTab } from "@/components/cases/case-billing-tab";
 import { CaseCommentsTab } from "@/components/cases/case-comments-tab";
 import { CaseEmailsTab } from "@/components/cases/case-emails-tab";
@@ -51,6 +54,7 @@ import { caseDisplayName } from "@/lib/case-workflow";
 import { caseExpiry } from "@/lib/case-expiry";
 import { StartRenewalDialog } from "@/components/cases/start-renewal-dialog";
 import { PartnerRenewalDialog } from "@/components/cases/partner-renewal-dialog";
+import { CASE_ADDENDUM_ANCHOR_ID, CaseAddendaCard, ChangeClientButton } from "@/components/cases/case-addendum-card";
 import {
   Dialog,
   DialogContent,
@@ -71,11 +75,23 @@ export default function CaseDetailPage({
   const router = useRouter();
   // The Renewals desk links straight to the Renewal tab, and can open Start renewal.
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get("tab") === "renewal" ? "renewal" : "overview";
+  const tabParam = searchParams.get("tab") ?? "";
+  // Old links to the separate document and compliance tabs land on the merged one.
+  const kycTab = (tab: string) => (tab === "documents" || tab === "compliance" ? "kyc" : tab);
+  const initialTab = ["renewal", "agreement", "proposal", "kyc"].includes(kycTab(tabParam)) ? kycTab(tabParam) : "overview";
+  const [kycVersion, setKycVersion] = useState(0);
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  // The tabs sit below the fold, so switching alone looks like nothing happened.
+  const goToTab = (tab: string) => {
+    setActiveTab(kycTab(tab));
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const { data: caseData, loading, refetch } = useCase(id);
   const { user } = useCurrentUser();
   // Special clause not yet approved: neither agreement may be sent, signed or stamped.
   const clauseGate = specialClauseGate(caseData?.special_clause_status);
+  const caseAddress = [caseData?.client_address, caseData?.client_city, caseData?.client_state, caseData?.client_pincode].filter(Boolean).join(", ");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
@@ -83,6 +99,13 @@ export default function CaseDetailPage({
   const [partnerRenewalOpen, setPartnerRenewalOpen] = useState(searchParams.get("partner_renewal") === "1");
   // Bumped after a renewal starts so the Renewal tab reloads its history.
   const [renewalVersion, setRenewalVersion] = useState(0);
+  // Bumped when an addendum is created or moves on, so the header button and the Changes to the client card reload.
+  const [addendumVersion, setAddendumVersion] = useState(0);
+  const onAddendumCreated = () => {
+    setAddendumVersion((v) => v + 1);
+    setActiveTab("overview");
+    setTimeout(() => document.getElementById(CASE_ADDENDUM_ANCHOR_ID)?.scrollIntoView({ behavior: "smooth", block: "start" }), 400);
+  };
 
   const handleDelete = async () => {
     setDeleting(true);
@@ -98,7 +121,8 @@ export default function CaseDetailPage({
     setDeleteOpen(false);
   };
 
-  if (loading) {
+  // Only the first read shows the skeleton: a reread must not remount the tabs.
+  if (loading && !caseData) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-8 w-64" />
@@ -172,7 +196,8 @@ export default function CaseDetailPage({
             </div>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <ChangeClientButton caseId={caseData.id} userRole={user?.role ?? null} refreshKey={addendumVersion} onCreated={onAddendumCreated} />
           <Button
             variant="outline"
             onClick={() => router.push(`/cases/${caseData.id}/edit`)}
@@ -203,6 +228,14 @@ export default function CaseDetailPage({
         agreementStatus={caseData.ll_agreement?.status}
         billingStatus={caseData.billing_statement}
       />
+
+      <CasePendingItems
+        caseId={id}
+        version={`${caseData.updated_at ?? ""}-${kycVersion}`}
+        onOpenTab={goToTab}
+        onChangeStatus={() => setStatusDialogOpen(true)}
+      />
+      <CaseDetailsStatus caseId={id} details={caseData} />
 
       {/* Expiry band — only once the agreement is live. end_date was
           backfilled for every case from start_date + tenure_months, so a
@@ -267,28 +300,29 @@ export default function CaseDetailPage({
         </div>
       )}
 
-      <SpecialClauseCard
-        subject={{ kind: "case", id }}
-        status={caseData.special_clause_status}
-        locked={caseData.ll_agreement_status === "executed" || caseData.ll_agreement_status === "signing" || caseData.agreement_status === "executed"}
-        userRole={user?.role ?? null}
-        facts={{
-          "Customer": caseData.client_company_name || caseData.client_name || "",
-          "Service": VO_PURPOSE_LABELS[caseData.purpose as keyof typeof VO_PURPOSE_LABELS] ?? String(caseData.purpose ?? ""),
-          "Licence fee (before tax)": caseData.rate ? formatCurrency(caseData.rate) : "",
-          "Term (months)": String(caseData.tenure_months ?? ""),
-          "Security deposit": caseData.security_deposit ? formatCurrency(caseData.security_deposit) : "None",
-        }}
-        onChanged={refetch}
-      />
+      <div id="special-clause">
+        <SpecialClauseCard
+          subject={{ kind: "case", id }}
+          status={caseData.special_clause_status}
+          locked={caseData.ll_agreement_status === "executed" || caseData.ll_agreement_status === "signing" || caseData.agreement_status === "executed"}
+          userRole={user?.role ?? null}
+          facts={{
+            "Customer": caseData.client_company_name || caseData.client_name || "",
+            "Service": VO_PURPOSE_LABELS[caseData.purpose as keyof typeof VO_PURPOSE_LABELS] ?? String(caseData.purpose ?? ""),
+            "Licence fee (before tax)": caseData.rate ? formatCurrency(caseData.rate) : "",
+            "Term": termLabel(caseData.tenure_months, caseData.tenure_extra_days),
+            "Security deposit": caseData.security_deposit ? formatCurrency(caseData.security_deposit) : "None",
+          }}
+          onChanged={refetch}
+        />
+      </div>
 
-      <Tabs defaultValue={initialTab}>
+      <Tabs ref={tabsRef} value={activeTab} onValueChange={setActiveTab} className="scroll-mt-4">
         <TabsList className="flex-wrap">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
           <TabsTrigger value="renewal">Renewal</TabsTrigger>
-          <TabsTrigger value="documents">Documents</TabsTrigger>
-          <TabsTrigger value="compliance">Compliance</TabsTrigger>
+          <TabsTrigger value="kyc">KYC &amp; Compliance</TabsTrigger>
           <TabsTrigger value="proposal" className="flex items-center gap-1">Proposal <InfoTooltip text="Commercial offer with pricing and terms for this case" side="bottom" /></TabsTrigger>
           <TabsTrigger value="agreement" className="flex items-center gap-1">Agreement <InfoTooltip text="Formal Leave & License agreement with legal clauses and e-stamping" side="bottom" /></TabsTrigger>
           <TabsTrigger value="billing">Billing</TabsTrigger>
@@ -297,6 +331,10 @@ export default function CaseDetailPage({
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6 mt-4">
+          <CaseAddendaCard
+            caseId={caseData.id} userRole={user?.role ?? null} refreshKey={addendumVersion}
+            onChanged={() => { setAddendumVersion((v) => v + 1); refetch(); }}
+          />
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-6">
               {/* Client Info */}
@@ -352,12 +390,12 @@ export default function CaseDetailPage({
                 <CardContent>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                     <div>
-                      <span className="text-muted-foreground block text-xs">Monthly Rate</span>
+                      <span className="text-muted-foreground block text-xs">Licence fee (before tax)</span>
                       <span className="font-semibold">{caseData.rate ? formatCurrency(caseData.rate) : "Not set"}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Tenure</span>
-                      <span>{caseData.tenure_months} months</span>
+                      <span>{termLabel(caseData.tenure_months, caseData.tenure_extra_days)}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Start Date</span>
@@ -493,37 +531,22 @@ export default function CaseDetailPage({
           />
         </TabsContent>
 
-        <TabsContent value="documents" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Document Checklist</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <CaseDocumentsTab caseId={id} />
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="compliance" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Compliance Checks</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <CaseComplianceTab caseId={id} />
-            </CardContent>
-          </Card>
+        <TabsContent value="kyc" className="mt-4">
+          <CaseKycTab caseId={id} onCaseChanged={() => { refetch(); setKycVersion((v) => v + 1); }} />
         </TabsContent>
 
         <TabsContent value="proposal" className="mt-4">
-          <CaseAgreementTab caseId={id} clauseGate={clauseGate} />
+          <CaseAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} />
         </TabsContent>
 
         <TabsContent value="agreement" className="mt-4">
-          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} />
+          <CaseLeaveAgreementTab caseId={id} clauseGate={clauseGate} caseAddress={caseAddress} onOpenTab={goToTab} />
         </TabsContent>
 
         <TabsContent value="billing" className="mt-4">
+          <div className="mb-3 flex justify-end">
+            <StatementOfAccountButton endpoint={`/api/cases/${id}/statement-of-account`} />
+          </div>
           <CaseBillingTab caseId={id} />
         </TabsContent>
 

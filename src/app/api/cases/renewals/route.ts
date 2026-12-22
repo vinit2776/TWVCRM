@@ -1,3 +1,4 @@
+import { caseBillingOf, type CaseBillingRow } from "@/lib/case-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { getCachedSettings } from "@/lib/app-settings-cache";
@@ -40,7 +41,7 @@ export async function GET(request: NextRequest) {
     .from("cases")
     .select(
       `id, case_number, status, purpose, client_name, client_company_name, client_email, client_phone,
-       aggregator_id, bill_to, end_date, tenure_months, rate, renewal_escalation_percentage,
+       aggregator_id, billing_profile_id, payment_timing, bill_to, end_date, tenure_months, rate, renewal_escalation_percentage,
        renewal_notices_enabled, renewal_grace_ends_at, metadata,
        aggregator:aggregators!cases_aggregator_id_fkey(id, name, billing_method, primary_email, primary_phone),
        location:locations!cases_location_id_fkey(id, name)`
@@ -119,7 +120,7 @@ export async function GET(request: NextRequest) {
 
     const aggregator = Array.isArray(c.aggregator) ? c.aggregator[0] : c.aggregator;
     const location = Array.isArray(c.location) ? c.location[0] : c.location;
-    const isPostpaid = !!c.aggregator_id && aggregator?.billing_method === "postpaid";
+    const isPostpaid = caseBillingOf(c as unknown as CaseBillingRow).postpaid;
     const routing = renewalRecipients({
       client_name: c.client_name as string,
       client_company_name: c.client_company_name as string | null,

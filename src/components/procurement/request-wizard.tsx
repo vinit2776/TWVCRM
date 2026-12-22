@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, ChevronLeft, Package, Wrench, CalendarClock, ReceiptText, ClipboardCheck, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { RecurringBillCard } from "@/components/procurement/recurring-bill-shortcuts";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import {
   ITEM_CATALOG_DEPARTMENTS,
@@ -108,6 +109,7 @@ export function RequestWizard() {
             <h1 className="text-xl font-semibold">What kind of service?</h1>
             <p className="text-sm text-muted-foreground">This decides which budget the spend counts against.</p>
           </div>
+          <RecurringBillCard context="request" />
           <div className="grid gap-3 sm:grid-cols-2">
             {SERVICE_DEPARTMENTS.map((d) => (
               <OptionCard
@@ -153,6 +155,7 @@ export function RequestWizard() {
             <h1 className="text-xl font-semibold">What do you want to buy?</h1>
             <p className="text-sm text-muted-foreground">Your answer sets up the right form for you.</p>
           </div>
+          <RecurringBillCard context="request" />
           {lastDepartment && (
             <button
               type="button"

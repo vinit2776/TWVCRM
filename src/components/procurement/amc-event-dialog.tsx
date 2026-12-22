@@ -17,8 +17,8 @@ import { createClient } from "@/lib/supabase/client";
 import type { AmcEventType } from "@/types";
 import { countsTowardVisits } from "@/lib/amc-lifecycle";
 
-const EVENT_TYPE_LABELS: Record<AmcEventType, string> = {
-  breakdown:       "Breakdown / Emergency Call",
+// Breakdowns have their own form (breakdown-dialogs.tsx); this one is for scheduled visits and phone help.
+const EVENT_TYPE_LABELS: Partial<Record<AmcEventType, string>> = {
   preventive:      "Preventive Maintenance Visit",
   remote_support:  "Remote / Phone Support",
   annual_service:  "Annual Full Service",
@@ -47,7 +47,7 @@ interface Props {
 export function AmcEventDialog({
   open, onOpenChange, poId, eventNumber, visitsCovered, visitsUsed, defaultAssetId, poAssets, perAssetUsed, onSuccess
 }: Props) {
-  const [eventType, setEventType] = useState<AmcEventType>("breakdown");
+  const [eventType, setEventType] = useState<AmcEventType>("preventive");
   const [eventDate, setEventDate] = useState(new Date().toISOString().split("T")[0]);
   const [technicianName, setTechnicianName] = useState("");
   const [issueDescription, setIssueDescription] = useState("");
@@ -73,8 +73,11 @@ export function AmcEventDialog({
   const countsAsVisit = countsTowardVisits(eventType);
   const atLimit = countsAsVisit && visitsCovered !== null && usedHere >= visitsCovered;
 
+  // Breakdown and remote help are calls; the other two are scheduled visits.
+  const dialogTitle = countsAsVisit ? "Log scheduled visit" : "Log remote support call";
+
   function reset() {
-    setEventType("breakdown");
+    setEventType("preventive");
     setEventDate(new Date().toISOString().split("T")[0]);
     setTechnicianName("");
     setIssueDescription("");
@@ -153,8 +156,12 @@ export function AmcEventDialog({
     <Dialog open={open} onOpenChange={(o) => { if (!uploading) { onOpenChange(o); if (!o) reset(); } }}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Log Breakdown Visit #{eventNumber}</DialogTitle>
+          <DialogTitle>{dialogTitle} #{eventNumber}</DialogTitle>
         </DialogHeader>
+
+        <p className="text-xs text-muted-foreground">
+          This does not unlock payment. To get a visit invoiced, upload the vendor&apos;s service report.
+        </p>
 
         {/* Visit limit warning */}
         {atLimit && (
@@ -311,7 +318,7 @@ export function AmcEventDialog({
           </Button>
           <Button onClick={handleSubmit} disabled={uploading || !issueDescription.trim()}>
             {uploading && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-            Log Visit #{eventNumber}
+            Save #{eventNumber}
           </Button>
         </DialogFooter>
       </DialogContent>

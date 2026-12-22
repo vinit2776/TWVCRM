@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { canStartESigning } from "@/lib/click-confidence/contract-actions";
 import { buildAddendumPdfBuffer } from "@/lib/addendum-generator";
 import {
   uploadForEStampAndSigning,
@@ -87,6 +88,12 @@ export async function POST(
 
   switch (action) {
     case "initiate": {
+      if (!canStartESigning(dbUser?.role)) {
+        return NextResponse.json(
+          { error: "Only an admin, manager or sales rep can send a contract for e-signing" },
+          { status: 403 }
+        );
+      }
       if (["rejected", "terminated", "completed"].includes(contract.status)) {
         return NextResponse.json(
           { error: "Cannot initiate e-signing on a rejected, terminated, or completed contract" },
@@ -179,7 +186,7 @@ export async function POST(
       }
 
       // Store Leegality details on the contract
-      await supabase
+      await createAdminClient(user.id)
         .from("contracts")
         .update({
           leegality_document_id: result.documentId,
@@ -248,7 +255,7 @@ export async function POST(
         update.signed_at = new Date().toISOString();
       }
 
-      await supabase.from("contracts").update(update).eq("id", contractId);
+      await createAdminClient(user.id).from("contracts").update(update).eq("id", contractId);
 
       return NextResponse.json({ data: status });
     }
@@ -283,7 +290,7 @@ export async function POST(
       }
 
       const previousStatus = contract.leegality_status;
-      await supabase
+      await createAdminClient(user.id)
         .from("contracts")
         .update({
           leegality_document_id: null,

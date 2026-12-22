@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { messaging } from "@/lib/whatsapp";
@@ -249,6 +250,13 @@ export async function PATCH(
     const newStatus = body.status;
 
     if (currentStatus === "draft" && newStatus === "finalized") {
+      // Finalizing texts the customer (below), so only the roles that send bills may do it.
+      if (!dbUserEarly || !canFinalizeStatement(dbUserEarly.role)) {
+        return NextResponse.json(
+          { error: "Only admin, manager, accounts or sales rep can finalize a statement" },
+          { status: 403 }
+        );
+      }
       allowedFields.status = "finalized";
       allowedFields.finalized_at = new Date().toISOString();
       if (dbUserEarly?.id) allowedFields.finalized_by = dbUserEarly.id;

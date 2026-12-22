@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
 
 export interface ReviewSendTarget {
   statementId: string;
@@ -125,6 +127,8 @@ export function ReviewSendStatementDialog({
               : "This sends the invoice that already exists — nothing new is created. Nothing goes out until you click Send."}
           </DialogDescription>
         </DialogHeader>
+
+        {!handoff && <ActionFactsStrip action={BILLING_ACTIONS.reviewSend} />}
 
         {!handoff && <div className="flex gap-1 border-b">
           {(["invoice", "email"] as const).map((t) => (

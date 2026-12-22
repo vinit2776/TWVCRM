@@ -10,6 +10,7 @@
  * current rate for the month: rolling early would charge the new rate before
  * it applies.
  */
+import { caseBillingOf } from "@/lib/case-billing";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { rollCaseToNextTerm } from "@/lib/vo-renewal-completion";
 import { partnerRenewalIsCurrent, partnerRenewalRecord } from "@/lib/vo-renewal-reminders";
@@ -38,8 +39,7 @@ export async function rollPartnerRenewal(
   }
   if (caseRow.status === "renewed") return { outcome: "already_renewed" };
 
-  const aggregator = Array.isArray(caseRow.aggregator) ? caseRow.aggregator[0] : caseRow.aggregator;
-  const postpaid = !!caseRow.aggregator_id && (aggregator as { billing_method?: string } | null)?.billing_method === "postpaid";
+  const postpaid = caseBillingOf(caseRow).postpaid;
   if (!postpaid) {
     return { outcome: "not_a_partner_case", message: "Only postpaid partner cases are rolled over without a bill." };
   }

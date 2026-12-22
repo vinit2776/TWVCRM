@@ -1,65 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/server";
-import { verifyWebhookSignature, parseWebhookPayload, downloadStampedDocument } from "@/lib/leegality";
-import { checkVoExecutionPaymentGate } from "@/lib/vo-execution-gate";
-import { advanceCaseOnAgreementExecuted } from "@/lib/case-status-events";
-
-/**
- * Fetch the signed PDF from Leegality and store it in crm-documents.
- * Returns the new documents.id, or null if the download/upload failed —
- * callers must not let this block the signing-status update, since the
- * document itself already exists at Leegality even if our copy fails.
- */
-async function storeSignedDocument(
-  adminSupabase: SupabaseClient,
-  params: {
-    documentId: string;
-    title: string;
-    storagePathPrefix: string;
-  }
-): Promise<{ documentRecordId: string | null; error: string | null }> {
-  try {
-    const { pdfBase64, fileName } = await downloadStampedDocument(params.documentId);
-    if (!pdfBase64) {
-      return { documentRecordId: null, error: "Leegality returned an empty document" };
-    }
-
-    const fileBuffer = Buffer.from(pdfBase64, "base64");
-    const storagePath = `${params.storagePathPrefix}/leegality-signed-${Date.now()}.pdf`;
-
-    const { error: uploadError } = await adminSupabase.storage
-      .from("crm-documents")
-      .upload(storagePath, fileBuffer, {
-        contentType: "application/pdf",
-        upsert: false,
-      });
-    if (uploadError) {
-      return { documentRecordId: null, error: `Storage upload failed: ${uploadError.message}` };
-    }
-
-    const { data: docRecord, error: insertError } = await adminSupabase
-      .from("documents")
-      .insert({
-        title: params.title,
-        file_name: fileName,
-        file_path: storagePath,
-        mime_type: "application/pdf",
-        size_bytes: fileBuffer.length,
-        category: "contract_document",
-      })
-      .select("id")
-      .single();
-    if (insertError) {
-      return { documentRecordId: null, error: `documents insert failed: ${insertError.message}` };
-    }
-
-    return { documentRecordId: docRecord.id, error: null };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { documentRecordId: null, error: `Document fetch failed: ${message}` };
-  }
-}
+import { verifyWebhookSignature, parseWebhookPayload } from "@/lib/leegality";
+import { completeESignedAgreement, storeSignedDocument } from "@/lib/agreement-completion";
 
 /**
  * POST /api/webhooks/leegality
@@ -128,7 +70,7 @@ export async function POST(request: NextRequest) {
   // Look up the agreement by Leegality document ID
   const { data: agreement } = await adminSupabase
     .from("case_agreements")
-    .select("id, case_id, type")
+    .select("id")
     .eq("leegality_document_id", documentId)
     .maybeSingle();
 
@@ -157,50 +99,17 @@ export async function POST(request: NextRequest) {
   if (status === "COMPLETED") {
     const now = new Date().toISOString();
 
-    // Update L&L case agreement
+    // Case agreement (shared with the "check status" action)
     if (agreement) {
-      const { documentRecordId, error: docError } = await storeSignedDocument(adminSupabase, {
-        documentId,
-        title: `${agreement.type === "leave_license" ? "Leave & License Agreement" : "Agreement"} — Signed via Leegality`,
-        storagePathPrefix: `case-agreements/${agreement.case_id}`,
-      });
-      if (docError) {
-        console.error(`[Leegality Webhook] Failed to store signed document for agreement ${agreement.id}:`, docError);
-        documentNotes.push(`case_agreement document store failed: ${docError}`);
+      const result = await completeESignedAgreement(adminSupabase, agreement.id);
+      if (result.detail) {
+        console.warn(`[Leegality Webhook] Agreement ${agreement.id} ${result.outcome}: ${result.detail}`);
+        documentNotes.push(`case_agreement ${result.outcome}: ${result.detail}`);
       }
-
-      // Prepaid/direct-client cases require a paid VO invoice before the
-      // agreement can execute — same gate as every other mark-executed path
-      // (src/lib/vo-execution-gate.ts). The customer already e-signed via
-      // Leegality by this point, so we still record that (leegality_status,
-      // signed document) but hold status at its current value instead of
-      // flipping to 'executed' — accounts can complete it manually once
-      // payment lands. Ack 200 regardless so Leegality doesn't retry.
-      const gateError = agreement.type === "leave_license"
-        ? await checkVoExecutionPaymentGate(adminSupabase, agreement.case_id)
-        : null;
-
-      await adminSupabase
-        .from("case_agreements")
-        .update({
-          ...(gateError ? {} : { status: "executed", signed_at: now }),
-          leegality_status: "COMPLETED",
-          ...(documentRecordId ? { generated_document_id: documentRecordId } : {}),
-        })
-        .eq("id", agreement.id);
-
-      if (gateError) {
-        console.warn(`[Leegality Webhook] L&L agreement ${agreement.id} e-signed but held (unpaid): ${gateError}`);
-        documentNotes.push(`Signed via Leegality but not marked executed — invoice unpaid`);
-      } else {
-        await adminSupabase
-          .from("cases")
-          .update({ ll_agreement_status: "executed" })
-          .eq("id", agreement.case_id);
-
-        await advanceCaseOnAgreementExecuted(adminSupabase, agreement.case_id);
-
-        console.log(`[Leegality Webhook] L&L agreement ${agreement.id} marked executed.`);
+      // A failed write is the one case where Leegality should send it again.
+      if (result.outcome === "failed") {
+        await logEvent({ document_id: documentId, status, outcome: "error", outcome_detail: documentNotes.join(", "), raw_payload: payload });
+        return NextResponse.json({ error: "Could not record the signature" }, { status: 500 });
       }
     }
 

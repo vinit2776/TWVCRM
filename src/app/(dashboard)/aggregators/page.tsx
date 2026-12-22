@@ -75,10 +75,15 @@ export default function AggregatorsPage() {
             {pagination.total} total aggregators
           </p>
         </div>
-        <Button onClick={() => router.push("/aggregators/new")}>
-          <Plus className="mr-2 h-4 w-4" />
-          Add Aggregator
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => router.push("/aggregators/reminders")}>
+            Payment reminders
+          </Button>
+          <Button onClick={() => router.push("/aggregators/new")}>
+            <Plus className="mr-2 h-4 w-4" />
+            Add Aggregator
+          </Button>
+        </div>
       </div>
 
       {/* Filters */}

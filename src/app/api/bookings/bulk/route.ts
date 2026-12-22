@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { logAudit } from "@/lib/audit";
 import { executeBookingCancellationSideEffects } from "@/lib/booking-cancel";
 
@@ -47,6 +48,11 @@ export async function POST(request: NextRequest) {
             results.push({ id: bookingId, success: false, error: "Not checked in" });
             continue;
           }
+          const due = await unpaidExtrasAtCheckout(createAdminClient(), bookingId);
+          if (due > 0) {
+            results.push({ id: bookingId, success: false, error: `₹${due} of extras unpaid. Open the booking to check out.` });
+            continue;
+          }
           await supabase.from("bookings").update({
             status: "checked_out",
             check_out_at: new Date().toISOString(),
@@ -81,7 +87,7 @@ export async function POST(request: NextRequest) {
             bookingDate: booking.booking_date,
             startTime: booking.start_time,
             endTime: booking.end_time,
-          });
+          }, { prepaid: { trigger: "cancel", actorId: dbUser.id } });
 
           results.push({ id: bookingId, success: true });
           break;

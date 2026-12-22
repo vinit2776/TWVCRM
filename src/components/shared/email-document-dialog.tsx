@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,6 +15,10 @@ import { Loader2, Plus, X, Mail, AlertTriangle, SendHorizonal } from "lucide-rea
 import { Checkbox } from "@/components/ui/checkbox";
 import { MessageCircle } from "lucide-react";
 import { toast } from "sonner";
+import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
+import type { ClickAction } from "@/lib/click-confidence/actions";
+import { SendPreviewPanel } from "@/components/shared/send-preview-panel";
+import { sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
 
 interface EmailDocumentDialogProps {
   open: boolean;
@@ -33,6 +37,19 @@ interface EmailDocumentDialogProps {
   contractIsRenewal?: boolean;
   onGeneratePDF: () => string | Promise<string>; // Returns base64 string (sync or async)
   onSuccess?: () => void;
+  /** What sending does, shown at the top so the dialog doubles as the check before the send. */
+  facts?: ClickAction;
+  /** A short summary of the email, shown only if the full preview can't load. */
+  preview?: EmailPreview;
+}
+
+export interface EmailPreview {
+  subject: string;
+  /** Short lines of what the email says, as label/value rows. */
+  lines: { label: string; value: string }[];
+  attachment?: string;
+  /** One sentence about a button or link in the email. */
+  note?: string;
 }
 
 function initialRecipients(leadEmail?: string, defaultCc?: string[]): string[] {
@@ -51,6 +68,8 @@ export function EmailDocumentDialog({
   contractIsRenewal,
   onGeneratePDF,
   onSuccess,
+  facts,
+  preview,
 }: EmailDocumentDialogProps) {
   const [recipients, setRecipients] = useState<string[]>(
     initialRecipients(leadEmail, defaultCc)
@@ -72,6 +91,55 @@ export function EmailDocumentDialog({
   const [depositLinkError, setDepositLinkError] = useState<string | null>(null);
   // Cached PDF blob so we don't regenerate on retry
   const [cachedPdfBlob, setCachedPdfBlob] = useState<Blob | null>(null);
+
+  const apiPath =
+    documentType === "proposal"
+      ? `/api/proposals/${documentId}/email`
+      : documentType === "contract"
+        ? `/api/contracts/${documentId}/email`
+        : `/api/invoices/${documentId}/email`;
+
+  // ── What the customer will get ──────────────────────────────────────────────
+  // The send route's own preview mode builds the email (and WhatsApp) with the
+  // same code it sends with, and sends nothing. Refreshed when the recipients,
+  // the WhatsApp box or the attachments change.
+  const [sendPreview, setSendPreview] = useState<SendPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewKey = JSON.stringify([recipients, sendWhatsApp && !!leadPhone, sendAgreement, sendAddendum]);
+  useEffect(() => {
+    if (!open || recipients.length === 0 || noAttachmentsSelected) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setPreviewLoading(true);
+      try {
+        const fd = new FormData();
+        fd.append("preview", "true");
+        fd.append("recipients", JSON.stringify(recipients));
+        if (sendWhatsApp && leadPhone) fd.append("send_via_whatsapp", "true");
+        if (showAttachmentPicker) {
+          fd.append("send_agreement", String(sendAgreement));
+          fd.append("send_addendum", String(sendAddendum));
+        }
+        const res = await fetch(apiPath, { method: "POST", body: fd });
+        const json = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && json?.preview) {
+          setSendPreview(json.preview);
+          setPreviewError(null);
+        } else {
+          setPreviewError(json?.error || `HTTP ${res.status}`);
+        }
+      } catch {
+        if (!cancelled) setPreviewError("network error");
+      } finally {
+        if (!cancelled) setPreviewLoading(false);
+      }
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+    // previewKey stands in for recipients, the WhatsApp box and the attachment picks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, previewKey, apiPath]);
 
   const addRecipient = () => {
     const email = newEmail.trim().toLowerCase();
@@ -131,13 +199,6 @@ export function EmailDocumentDialog({
           setCachedPdfBlob(pdfBlob);
         }
       }
-
-      const apiPath =
-        documentType === "proposal"
-          ? `/api/proposals/${documentId}/email`
-          : documentType === "contract"
-            ? `/api/contracts/${documentId}/email`
-            : `/api/invoices/${documentId}/email`;
 
       const formData = new FormData();
       formData.append("recipients", JSON.stringify(recipients));
@@ -202,13 +263,15 @@ export function EmailDocumentDialog({
       setSendWhatsApp(false);
       setSendAgreement(true);
       setSendAddendum(true);
+      setSendPreview(null);
+      setPreviewError(null);
     }
     onOpenChange(isOpen);
   };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Mail className="h-5 w-5" />
@@ -216,6 +279,20 @@ export function EmailDocumentDialog({
           </DialogTitle>
           <p className="text-sm text-muted-foreground">{documentNumber}</p>
         </DialogHeader>
+        {facts && <ActionFactsStrip action={facts} />}
+        {preview && previewError && !depositLinkError && (
+          <div className="space-y-1.5 rounded-md border bg-slate-50 p-3 text-sm">
+            <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">What the customer receives</p>
+            <p className="font-medium">{preview.subject}</p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+              {preview.lines.map((l) => (
+                <div key={l.label} className="contents"><dt className="text-muted-foreground">{l.label}</dt><dd>{l.value}</dd></div>
+              ))}
+            </dl>
+            {preview.attachment && <p className="text-xs"><span className="text-muted-foreground">Attached: </span>{preview.attachment}</p>}
+            {preview.note && <p className="text-muted-foreground text-xs">{preview.note}</p>}
+          </div>
+        )}
 
         {/* ── Deposit link failure warning ── */}
         {depositLinkError ? (
@@ -262,7 +339,7 @@ export function EmailDocumentDialog({
           <div className="space-y-4">
             {/* Recipients */}
             <div className="space-y-2">
-              <Label>Recipients</Label>
+              <Label>Send to</Label>
 
               {recipients.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -293,7 +370,7 @@ export function EmailDocumentDialog({
 
               <div className="flex gap-2">
                 <Input
-                  placeholder="Add CC recipient..."
+                  placeholder={recipients.length === 0 ? "Customer's email address (To)..." : "Add a CC (optional)..."}
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                   onKeyDown={handleKeyDown}
@@ -303,6 +380,9 @@ export function EmailDocumentDialog({
                   <Plus className="h-4 w-4" />
                 </Button>
               </div>
+              {recipients.length === 0 && (
+                <p className="text-xs text-amber-700">No email is on file for the customer. Type the address the invoice should go to.</p>
+              )}
               <p className="text-xs text-muted-foreground">
                 First recipient is <strong>To</strong>. Additional recipients are added as <strong>CC</strong>.
               </p>
@@ -354,6 +434,10 @@ export function EmailDocumentDialog({
               </div>
             )}
 
+            {recipients.length > 0 && !noAttachmentsSelected && (
+              <SendPreviewPanel preview={sendPreview} loading={previewLoading} error={previewError} />
+            )}
+
             {/* Actions */}
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -363,7 +447,9 @@ export function EmailDocumentDialog({
                 {sending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {sending
                   ? "Sending..."
-                  : `Send to ${recipients.length} recipient${recipients.length !== 1 ? "s" : ""}`}
+                  : sendPreview
+                    ? sendChannelsLabel(sendPreview)
+                    : `Send to ${recipients.length} recipient${recipients.length !== 1 ? "s" : ""}`}
               </Button>
             </div>
           </div>
