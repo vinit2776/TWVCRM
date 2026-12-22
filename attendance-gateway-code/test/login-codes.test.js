@@ -122,22 +122,22 @@ test('first login with a manager code, confirm the email, then log back in with 
   const phone = browser();
   mail = [];
   const page = await phone.ask('emp-001');
-  assert.equal(page.url, '/login/code');
-  assert.equal(mail.length, 0, 'an address nobody confirmed is never sent a login code');
+  assert.match(page.html, /Verify your email first/);
+  assert.equal(mail.length, 0, 'an address nobody verified is never sent a login code');
 
   const handed = await managerCode('EMP-001');
   const setup = await phone.enter('emp-001', handed);
   assert.equal(setup.url, '/email-setup', 'asked to confirm right after login');
   assert.match(setup.html, /Is it yours\?/);
   assert.match(setup.html, /one@example\.com/);
-  assert.match((await phone.get('/dashboard')).html, /Confirm your email so you can log in/, '"Not now" reaches the dashboard, with a reminder');
+  assert.match((await phone.get('/dashboard')).html, /Verify your email so you can log in/, '"Not now" reaches the dashboard, with a reminder');
 
   await phone.post('/email-setup/send', { email: 'one@example.com' });
   assert.doesNotMatch(mail[0].text, /EMP-001/, 'a stranger at a mistyped address learns no employee ID');
   const confirm = lastCode();
   assert.match((await phone.post('/email-setup/confirm', { code: wrongFor(confirm) })).html, /isn't right/);
   const home = await phone.post('/email-setup/confirm', { code: confirm });
-  assert.match(home.html, /Email confirmed\. Your login codes/);
+  assert.match(home.html, /Email verified\. Your login codes/);
   assert.doesNotMatch(home.html, /\/change-password/, 'no password in the menu');
 
   await phone.get('/logout');
@@ -162,20 +162,36 @@ test('an employee password no longer opens anything', async () => {
   assert.match((await phone.get('/change-password')).url, /^\/dashboard/);
 });
 
-test('the login page gives nothing away, also after wrong codes', async () => {
-  const strip = (html, id) => html.split(id).join('ID');
-  const a = browser('10.0.1.1'), b = browser('10.0.1.2');
+test('the code page says where the code went, and when there were too many tries or codes', async () => {
+  const a = browser('10.0.1.1');
   mail = [];
-  const pages = [[await a.ask('EMP-002'), await b.ask('EMP-999')]];
-  assert.equal(mail.length, 1);
+  const page = await a.ask('emp2');
+  assert.equal(page.url, '/login/code');
+  assert.match(page.html, /tw•••••@example\.com/);
+  assert.doesNotMatch(page.html, /two@example/, 'never the whole address');
+  assert.doesNotMatch((await browser('10.0.1.2').get('/login/code')).html, /example\.com/, 'nor to a browser that asked for nothing');
   const wrong = wrongFor(lastCode());
-  for (let i = 0; i < 6; i++) pages.push([await a.enter('EMP-002', wrong), await b.enter('EMP-999', wrong)]);
-  for (let i = 0; i < 5; i++) pages.push([await a.ask('EMP-002'), await b.ask('EMP-999')]);
-  for (const [known, unknown] of pages) assert.equal(strip(known.html, 'EMP-002'), strip(unknown.html, 'EMP-999'));
-  assert.match(pages[4][0].html, /isn't right/);
-  assert.match(pages[5][0].html, /Too many wrong codes/);
-  assert.match(pages.at(-1)[0].html, /Too many codes sent/, 'the sixth in an hour from one network is refused');
+  for (let i = 0; i < 4; i++) assert.match((await a.enter('EMP-002', wrong)).html, /isn't right/);
+  assert.match((await a.enter('EMP-002', wrong)).html, /Too many wrong codes/);
+  for (let i = 0; i < 4; i++) await a.ask('EMP-002');
+  assert.match((await a.ask('EMP-002')).html, /Too many codes sent/, 'the sixth in an hour from one network is refused');
   assert.equal(mail.length, 5);
+});
+
+test('an unknown ID is said to be unknown, and one network can only look up so many', async () => {
+  const a = browser('10.0.12.1');
+  assert.match((await a.ask('EMP-999')).html, /We can't find EMP-999/);
+  assert.match((await a.ask('<b>x')).html, /We can't find &lt;b&gt;x/);
+  const now = Date.now();
+  await db.batch(Array.from({ length: R.LOOKUPS_PER_NETWORK_HOUR }, () => ({
+    sql: "INSERT INTO login_codes (kind, user_id, id_key, code_hash, ip, created_at, expires_at) VALUES ('lookup', 0, 'x', '', '10.0.12.2', ?, ?)", args: [now, now],
+  })));
+  mail = [];
+  const b = browser('10.0.12.2');
+  for (const id of ['EMP-002', 'EMP-999']) assert.match((await b.ask(id)).html, /Too many tries from this network/);
+  assert.equal(mail.length, 0);
+  assert.match((await b.enter('2', await managerCode('EMP-002'))).url, /^\/email-setup/, "a manager's code still works");
+  await db.execute("UPDATE employees SET confirmed_email = email WHERE id = 'EMP-002'");
 });
 
 test('emailed codes: five tries, expiry, a late earlier one, and only in the browser that asked', async () => {
@@ -279,15 +295,210 @@ test('the language switch only returns to a page on this site', async () => {
   assert.equal(await where('https://evil.example'), '/dashboard');
 });
 
-test('registering someone gives them a login code', async () => {
-  const boss = await bossBrowser();
-  const { html } = await boss.post('/admin/employee-registration', {
-    employee_number: '77', name: 'New Person', mobile: '9876543210', email: 'seven@example.com', date_joined: '2026-12-01',
-    account_role: 'employee', role: 'Full-time', branch_mode: 'one', branch: 'Branch 1', shift_custom: '1', shift_start: '09:30', shift_end: '18:30',
+// --- Verifying an email with a link ---
+const linkIn = (m) => new URL(m.text.match(/https?:\S+\/verify-email\?token=\w+/)[0]);
+const pathOf = (url) => url.pathname + url.search;
+const verify = (b, link, username) => b.post('/verify-email', { token: link.searchParams.get('token'), username });
+const employee = (id) => one('SELECT * FROM employees WHERE id = ?', [id]);
+const reset = (id, email = null, unvouched = 0) => db.batch([
+  { sql: 'UPDATE employees SET email = ?, confirmed_email = NULL, email_unvouched = ? WHERE id = ?', args: [email, unvouched, id] },
+  { sql: 'DELETE FROM email_verifications', args: [] },
+]);
+const enrol = async (number, email) => (await bossBrowser()).post('/admin/employee-registration', {
+  employee_number: String(number), name: `New Person ${number}`, mobile: '9876543210', email, date_joined: '2026-12-01',
+  account_role: 'employee', role: 'Full-time', branch_mode: 'one', branch: 'Branch 1', shift_custom: '1', shift_start: '09:30', shift_end: '18:30',
+});
+const waitFor = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise(r => setTimeout(r, 10)); };
+
+test('what stands between an ID and a code', () => {
+  assert.equal(R.loginStep(null), 'unknown');
+  assert.equal(R.loginStep({ confirmed_email: 'a@x.in', email: 'b@x.in' }), 'verified');
+  assert.equal(R.loginStep({ email: 'a@x.in' }), 'verify');
+  assert.equal(R.loginStep({ email: 'a@x.in', email_unvouched: 1 }), 'add', 'nobody but the phone holder has seen this address');
+  assert.equal(R.loginStep({}, { verified_at: null, closed_at: null }), 'verify_own');
+  assert.equal(R.loginStep({}, { verified_at: 1, closed_at: null }), 'waiting');
+  assert.equal(R.loginStep({}, { verified_at: 1, closed_at: 2, decision: 'declined' }), 'add');
+  assert.deepEqual(['59', 'emp59', 'EMP-059', 'admin'].map(R.loginIdFrom), ['EMP-059', 'EMP-059', 'EMP-059', 'admin']);
+  assert.deepEqual(['priya@x.in', 'ab@x.in', 'a@x.in'].map(R.maskEmail), ['pr•••••@x.in', 'a•••••@x.in', 'a•••••@x.in']);
+});
+
+test('enrolling with an email sends a link; no code until it is verified; then codes work', async () => {
+  mail = [];
+  const { html } = await enrol(77, 'seven@example.com');
+  assert.match(html, /New Person 77 is registered as EMP-077/);
+  assert.doesNotMatch(html, /Login code:/);
+  assert.deepEqual(mail.map(m => m.to[0]), ['seven@example.com']);
+  assert.doesNotMatch(mail[0].text + mail[0].html, /EMP-077/, 'a stranger at a mistyped address learns no employee ID');
+  const link = linkIn(mail[0]);
+
+  const phone = browser('10.1.1.1');
+  const early = await phone.ask('77');
+  assert.match(early.html, /isn't verified, so we can't send you a login code\. We sent a link to se•••••@example\.com on \d+ \w+/);
+  assert.match(early.html, /Send verification email again/);
+  assert.match((await phone.post('/login', { username: 'EMP-077', check: '1' })).html, /isn't verified yet/);
+  assert.match((await phone.post('/login/verify-email', { username: 'EMP-077' })).html, /Verification email sent to se•••••@example\.com/);
+  assert.equal(mail.length, 2);
+
+  assert.match((await phone.get(pathOf(link))).html, /Enter your employee ID to finish/);
+  assert.equal((await employee('EMP-077')).confirmed_email, null, 'opening the link is not enough: mail scanners do that');
+  assert.match((await verify(phone, link, 'EMP-001')).html, /doesn't match this email/);
+  assert.match((await verify(phone, link, 'emp 77')).html, /Your login codes will now be sent to this email/);
+  assert.equal((await employee('EMP-077')).confirmed_email, 'seven@example.com');
+  assert.match((await phone.get(pathOf(link))).html, /Email verified/, 'tapping it again is not an error');
+  assert.match((await phone.get(pathOf(linkIn(mail[1])))).html, /no longer works/);
+
+  mail = [];
+  await phone.ask('77');
+  assert.deepEqual(mail[0].to, ['seven@example.com']);
+  assert.match((await phone.enter('EMP-077', lastCode())).url, /^\/dashboard/);
+});
+
+test('enrolling without an email, or when the email fails, gives a login code instead', async () => {
+  const { html } = await enrol(78, '');
+  assert.equal((await browser('10.1.2.1').enter('EMP-078', html.match(/Login code: (\d{6})</)[1])).url, '/email-setup');
+  const realError = console.error;
+  console.error = () => {};
+  mailFails = true;
+  try {
+    const failed = await enrol(79, 'nine@example.com');
+    assert.match(failed.html, /couldn't be sent/);
+    assert.match(failed.html, /Login code: \d{6}</);
+    assert.match((await browser('10.1.2.2').post('/login/verify-email', { username: '79' })).html, /couldn't send the email/);
+  } finally { mailFails = false; console.error = realError; }
+});
+
+test('a link dies after five wrong IDs, a week, a corrected address, or a manager code', async () => {
+  const boss = await bossBrowser(), b = browser('10.1.3.1');
+  const fresh = async () => {
+    await reset('EMP-004', 'typo@example.com');
+    mail = [];
+    await boss.post('/admin/employee/send-verification', { employee_id: 'EMP-004', email: 'typo@example.com' });
+    return linkIn(mail[0]);
+  };
+  let link = await fresh();
+  await Promise.all(Array.from({ length: 9 }, () => verify(b, link, 'EMP-001')));
+  assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/, 'guessed at');
+  link = await fresh();
+  await db.execute('UPDATE email_verifications SET expires_at = 1');
+  assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/, 'expired');
+  link = await fresh();
+  await managerCode('EMP-004');
+  assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/, 'replaced by a manager code');
+  link = await fresh();
+  const e = await employee('EMP-004');
+  mail = [];
+  const saved = await boss.post('/admin/employee/edit', {
+    employee_id: 'EMP-004', name: e.name, mobile: '9876543210', email: 'right@example.com', date_joined: '2026-12-01',
+    account_role: 'employee', branch_mode: 'one', branch: 'Branch 1', shift_custom: '1', shift_start: '09:30', shift_end: '18:30',
   });
-  const code = html.match(/Login code: (\d{6})</);
-  assert.ok(code, (html.match(/color:#C62828[^>]*>([^<]*)/) || [])[1]);
-  assert.equal((await browser('10.0.8.1').enter('EMP-077', code[1])).url, '/email-setup');
+  assert.match(saved.html, /Verification email sent to/);
+  assert.deepEqual(mail[0].to, ['right@example.com']);
+  assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/, 'the address was corrected');
+  assert.match((await verify(b, linkIn(mail[0]), 'EMP-004')).html, /Your login codes will now/);
+  assert.match((await verify(b, new URL('http://x/verify-email?token=nope'), 'EMP-004')).html, /no longer works/);
+});
+
+test('no email: they add one, verify it, and it does nothing until a manager approves', async () => {
+  await reset('EMP-003');
+  const phone = browser('10.1.4.1'), stranger = browser('10.1.4.2');
+  assert.match((await phone.ask('3')).html, /Add your email/);
+  assert.match((await phone.post('/login/add-email', { username: 'EMP-003', email: 'nope' })).html, /valid email/);
+  mail = [];
+  assert.match((await phone.post('/login/add-email', { username: 'EMP-003', email: 'Mine@Example.com' })).html, /Verification email sent to mine@example\.com/);
+  assert.deepEqual(mail[0].to, ['mine@example.com']);
+  assert.match((await stranger.ask('EMP-003')).html, /Add your email/, "another browser doesn't see it");
+  await db.execute("UPDATE employees SET confirmed_email = 'boss@example.com', email = 'boss@example.com' WHERE id = 'EMP-001'");
+  await db.execute("UPDATE users SET role = 'manager' WHERE username IN ('EMP-001', 'EMP-003')");
+  const link = linkIn(mail[0]);
+  mail = [];
+  assert.match((await verify(phone, link, '3')).html, /Waiting for your manager/);
+  await waitFor(() => mail.length);
+  assert.ok(mail[0].to.includes('boss@example.com') && !mail[0].to.includes('mine@example.com'), 'managers are told');
+  assert.match(mail[0].text, /mine@example\.com/);
+  mail = [];
+  assert.match((await phone.ask('EMP-003')).html, /Waiting for your manager/);
+  assert.match((await phone.get('/login/status')).html, /Waiting for your manager/);
+  assert.equal(mail.length, 0, 'no code before approval');
+  assert.equal((await employee('EMP-003')).email, null);
+
+  // Their own request is for someone else to decide.
+  const { id } = await one('SELECT id FROM email_verifications WHERE verified_at IS NOT NULL AND closed_at IS NULL');
+  const self = browser('10.1.4.3');
+  // A code issued directly, because "Give login code" would settle the request.
+  await db.execute({
+    sql: "INSERT INTO login_codes (kind, user_id, id_key, code_hash, created_at, expires_at) SELECT 'manager', id, 'x', (SELECT password_hash FROM users WHERE username = 'EMP-001'), ?, ? FROM users WHERE username = 'EMP-003'",
+    args: [Date.now(), Date.now() + 60000],
+  });
+  assert.match((await self.enter('EMP-003', 'password123')).url, /^\/(dashboard|email-setup)/, 'signed in as a manager');
+  assert.doesNotMatch((await self.get('/admin/employee-registration')).html, /mine@example\.com/);
+  await self.post('/admin/employee/email-approval', { id, decision: 'approve' });
+  assert.equal((await employee('EMP-003')).confirmed_email, null, 'not approved by themselves');
+  await db.execute("UPDATE users SET role = 'employee' WHERE username IN ('EMP-001', 'EMP-003')");
+  assert.equal((await (await setUp('EMP-002', 'two@example.com', '10.1.4.9')).post('/admin/employee/email-approval', { id, decision: 'approve' })).status, 403);
+
+  const boss = await bossBrowser();
+  assert.match((await boss.get('/dashboard')).html, /Emails waiting for approval \(1\)[\s\S]*mine@example\.com/);
+  assert.match((await boss.get('/admin/employee-registration')).html, /Employee Registration \(1\)/);
+  mail = [];
+  await boss.post('/admin/employee/email-approval', { id, decision: 'approve' });
+  assert.equal((await employee('EMP-003')).confirmed_email, 'mine@example.com');
+  assert.match(mail[0].subject, /email is approved/);
+  assert.doesNotMatch((await boss.get('/dashboard')).html, /Emails waiting for approval/);
+  await phone.ask('EMP-003');
+  assert.match((await phone.enter('EMP-003', lastCode())).url, /^\/dashboard/);
+});
+
+test('a declined email never gets a code, and the employee is told', async () => {
+  await reset('EMP-003');
+  const phone = browser('10.1.5.1'), boss = await bossBrowser();
+  mail = [];
+  await phone.post('/login/add-email', { username: 'EMP-003', email: 'other@example.com' });
+  const link = linkIn(mail[0]);
+  await verify(phone, link, 'EMP-003');
+  const { id } = await one('SELECT id FROM email_verifications WHERE closed_at IS NULL');
+  await boss.post('/admin/employee/email-approval', { id, decision: 'decline' });
+  await boss.post('/admin/employee/email-approval', { id, decision: 'approve' });
+  assert.equal((await employee('EMP-003')).confirmed_email, null, 'decided once');
+  assert.match((await phone.ask('EMP-003')).html, /didn't approve that email/);
+  assert.match((await verify(phone, link, 'EMP-003')).html, /no longer works/);
+});
+
+test('an address the employee typed in the app needs a manager before a link can verify it', async () => {
+  await reset('EMP-005', 'manager-typed@example.com');
+  const thief = browser('10.1.6.1');
+  await thief.enter('EMP-005', await managerCode('EMP-005'));
+  await thief.post('/email-setup/send', { email: 'thief@example.com' });
+  await thief.post('/email-setup/confirm', { code: lastCode() });
+  await managerCode('EMP-005'); // the phone was lost
+  mail = [];
+  assert.match((await thief.ask('EMP-005')).html, /Add your email/, 'not offered a link to the address they switched to');
+  await thief.post('/login/verify-email', { username: 'EMP-005' });
+  assert.equal(mail.length, 0);
+  const boss = await bossBrowser();
+  assert.match((await boss.post('/admin/employee/send-verification', { employee_id: 'EMP-005', email: 'manager-typed@example.com' })).html, /has changed since/);
+  assert.equal(mail.length, 0, 'vouches only for the address the manager was looking at');
+});
+
+test('verification emails are limited per network, and per address', async () => {
+  await reset('EMP-004', 'four@example.com');
+  await db.execute("UPDATE employees SET email = NULL, confirmed_email = NULL WHERE id IN ('EMP-003', 'EMP-005')");
+  mail = [];
+  const b = browser('10.1.7.1');
+  for (let i = 0; i < 5; i++) await b.post('/login/verify-email', { username: 'EMP-004' });
+  assert.match((await b.post('/login/verify-email', { username: 'EMP-004' })).html, /Too many emails sent/);
+  assert.equal(mail.length, 5);
+  for (let i = 0; i < 4; i++) await browser(`10.1.8.${i}`).post('/login/add-email', { username: 'EMP-003', email: 'victim@example.com' });
+  await browser('10.1.8.8').post('/login/add-email', { username: 'EMP-005', email: 'victim@example.com' });
+  assert.match((await browser('10.1.8.9').post('/login/add-email', { username: 'EMP-005', email: 'VICTIM@example.com' })).html, /Too many emails sent/);
+  assert.equal(mail.length, 10);
+});
+
+test('the waiting pages come in Tamil', async () => {
+  await reset('EMP-004', 'four@example.com');
+  const b = browser('10.1.9.1');
+  await b.get('/login?lang=ta');
+  assert.match((await b.ask('4')).html, /முதலில் உங்கள் மின்னஞ்சலை உறுதிசெய்யவும்/);
+  assert.match((await b.get('/login/status?lang=en')).html, /Verify your email first/);
 });
 
 test('the main admin keeps a password, changed only with the current one', async () => {
@@ -319,7 +530,8 @@ test('an email that fails to send is said where it helps and logged without the 
     const phone = browser('10.0.10.2');
     await phone.enter('EMP-005', html.match(/Login code: (\d{6})</)[1]);
     assert.match((await phone.post('/email-setup/send', { email: 'five@example.com' })).html, /couldn't send/);
-    assert.match((await browser('10.0.10.3').ask('EMP-003')).html, /If EMP-003 has a confirmed email/);
+    await db.execute("UPDATE employees SET email = 'fails@example.com', confirmed_email = 'fails@example.com' WHERE id = 'EMP-003'");
+    assert.match((await browser('10.0.10.3').ask('EMP-003')).html, /The code couldn't be sent[\s\S]*fa•••••@example\.com/);
   } finally {
     mailFails = false;
     console.error = realError;
