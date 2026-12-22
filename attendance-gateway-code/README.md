@@ -317,12 +317,24 @@ a new setting fails that test until it is classified.
   rate-limited on username **and** IP together, so nobody can lock a real user out
   from an arbitrary network.
 - `employees.email` is the address on file; `employees.confirmed_email` is the one its
-  owner confirmed with a code while signed in, and **the only one a login code is sent
-  to**. A manager can set the first, never the second. An emailed code lasts 30
-  minutes, takes 5 tries, and only works in the browser that asked for it.
-- The login page answers the same way, and no faster, for an ID that doesn't exist or
-  has no confirmed email. Limits on codes are in `login-codes.js`; the daily one per
-  account is what makes guessing a 6-digit code hopeless, so don't raise it lightly.
+  owner proved they can read, and **the only one a login code is sent to**. A manager can
+  set the first, never the second. An emailed code lasts 30 minutes, takes 5 tries, and
+  only works in the browser that asked for it.
+- An address is verified with a **link** (`email_verifications`), emailed when someone is
+  registered (an email is required), when a manager changes it or presses "Send verification
+  email", and on request from the login page; or with a code while signed in
+  (`email_codes`). The link lasts 7 days and asks for the employee ID, so a stranger who
+  got it by a typo can't use it, and a mail scanner opening it changes nothing. The email
+  must therefore never mention the ID.
+- **A link only verifies an address a manager vouched for.** `employees.email_unvouched`
+  is 1 when the employee typed it, since that could be whoever holds their phone. An
+  address typed on the login page (`own = 1`) stays out of `employees` until a manager
+  other than the employee approves it, on the dashboard or Employee Registration.
+- The login page says what is holding someone up: unknown ID, email not verified (with the
+  address partly hidden), no email, or waiting for approval. That deliberately tells
+  anyone who tries an ID whether it exists; it opens nothing by itself, and lookups are
+  limited per network. Limits are in `login-codes.js`; the daily one per account is what
+  makes guessing a 6-digit code hopeless, so don't raise it lightly.
 - A manager's "Give login code" lasts 24 hours and logs the employee out everywhere
   (so it also covers a lost phone).
 - `GET /api/employees` and `GET /api/attendance` need either the `X-API-Key` punch

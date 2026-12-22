@@ -812,10 +812,10 @@ const SCHEMA_SQL = `
   );
   -- 6-digit codes that log someone in. kind is 'email' (sent to their confirmed address,
   -- and only usable in the browser that asked: request_hash) or 'manager' (read out by a
-  -- manager). user_id is 0 when nothing was sent, because the ID is unknown or has no
-  -- confirmed email: the row is still kept so that limits and wrong tries answer exactly as
-  -- they would for a real one. id_key is a hash of the ID typed, never the text: people put
-  -- passwords in that box by mistake. Times here and in email_codes are epoch ms.
+  -- manager), or 'lookup' for an ID typed on the login page: no code, only there to limit how
+  -- many IDs one network can look up. id_key is a hash of the ID typed, never the text:
+  -- people put passwords in that box by mistake. Times here and in the next two tables are
+  -- epoch ms.
   CREATE TABLE IF NOT EXISTS login_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -843,6 +843,27 @@ const SCHEMA_SQL = `
     used_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id, created_at);
+  -- Links that prove the same thing without being signed in. own = 1 is an address typed on
+  -- the login page, where anyone could be typing: verifying it is not enough, a manager has
+  -- to approve it (decision), and request_hash ties it to the browser that asked. ip is ''
+  -- when a manager caused the email. closed_at is set once a row can do nothing more.
+  CREATE TABLE IF NOT EXISTS email_verifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    own INTEGER NOT NULL DEFAULT 0,
+    token_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    verified_at INTEGER,
+    closed_at INTEGER,
+    decision TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_verifications_user ON email_verifications(user_id, created_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_email_verifications_token ON email_verifications(token_hash);
   CREATE TABLE IF NOT EXISTS admin_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_username TEXT NOT NULL,
@@ -1090,52 +1111,207 @@ async function sendAccountEmail(to, email, employeeId) {
 async function accountByUsername(username) {
   return (await db.prepare('SELECT * FROM users WHERE upper(username) = upper(?)').get(username)) || null;
 }
+// The login for whatever was typed: "EMP-015", "emp15" or "15".
+async function accountForLogin(typed) {
+  return (await accountByUsername(typed)) || (await accountByUsername(LOGIN_CODES.loginIdFrom(typed)));
+}
 // Only logins with no employee profile (the main admin) have a password. Everyone else has
 // nowhere to type one, so a hash left over from before codes opens nothing.
 function usesPassword(account) {
   return !!account && !account.employee_id;
 }
-// Lets an email finish after the response has gone. Uses Vercel's request context, the
-// way its @vercel/functions package does (not added: it brings two dozen dependencies).
-// Where there is none, as when run locally, the email is waited for instead.
-async function sendAfterResponse(sending) {
-  const context = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
-  if (context && typeof context.waitUntil === 'function') return context.waitUntil(sending);
-  await sending;
+// Where links in account emails point: the live address in production, and whichever host is
+// being used on a preview or a developer's machine.
+function siteUrl(req) {
+  if (process.env.VERCEL_ENV === 'production') return APP_URL;
+  return `${req.headers['x-forwarded-proto'] || (process.env.VERCEL ? 'https' : 'http')}://${req.headers.host}`;
 }
-// Emails a login code if this ID has a confirmed address. Returns an i18n error key when
-// too many were asked for, else null, and never says whether one was sent.
 const loginIdKey = (username) => LOGIN_CODES.hashRequestToken(username.trim().toUpperCase());
-async function requestLoginCode(username, ip, requestToken) {
+// Finds the ID someone typed and what stands between them and a login code (loginStep).
+// Every answer reveals something about an ID, so each one counts towards a network limit.
+async function lookUpLogin(typed, ip, requestToken) {
   const now = Date.now();
-  const idKey = loginIdKey(username);
   await db.prepare('DELETE FROM login_codes WHERE created_at < ?').run(now - 2 * LOGIN_CODES.MANAGER_CODE_TTL_MS);
+  const seen = await db.prepare("SELECT COUNT(*) AS c FROM login_codes WHERE kind = 'lookup' AND ip = ? AND created_at > ?").get(ip, now - LOGIN_CODES.HOUR_MS);
+  if (seen.c >= LOGIN_CODES.LOOKUPS_PER_NETWORK_HOUR) {
+    logSecurityEvent('login_lookup_rate_limited', { ip });
+    return { step: 'limited', username: typed };
+  }
+  await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, ip, created_at, expires_at) VALUES ('lookup', 0, ?, '', ?, ?, ?)")
+    .run(loginIdKey(typed), ip, now, now);
+  const account = await accountForLogin(typed);
+  const employee = account && account.employee_id ? await getEmployee(account.employee_id) : null;
+  const own = employee && requestToken ? await ownVerification(account.id, requestToken) : null;
+  return { step: LOGIN_CODES.loginStep(employee, own), username: account ? account.username : typed, account, employee, own };
+}
+// Emails a login code to the verified address. Returns an i18n error key, or null once sent.
+async function requestLoginCode(account, employee, ip, requestToken) {
+  const now = Date.now();
+  const idKey = loginIdKey(account.username);
   const recent = await db.prepare("SELECT ip, created_at FROM login_codes WHERE kind = 'email' AND id_key = ? AND created_at > ?").all(idKey, now - 24 * LOGIN_CODES.HOUR_MS);
   const network = await db.prepare("SELECT COUNT(*) AS c FROM login_codes WHERE kind = 'email' AND ip = ? AND created_at > ?").get(ip, now - LOGIN_CODES.HOUR_MS);
   if (!LOGIN_CODES.canRequestLoginCode(recent, ip, network.c, now)) {
     logSecurityEvent('login_code_rate_limited', { ip });
     return 'auth.error_login_limit';
   }
-  const account = await accountByUsername(username);
-  const employee = account && account.employee_id ? await getEmployee(account.employee_id) : null;
-  const to = (employee && employee.confirmed_email) || '';
   const code = LOGIN_CODES.generateCode();
-  await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, request_hash, ip, created_at, expires_at) VALUES ('email', ?, ?, ?, ?, ?, ?, ?)")
-    .run(to ? account.id : 0, idKey, hashPassword(code), LOGIN_CODES.hashRequestToken(requestToken), ip, now, now + LOGIN_CODES.CODE_TTL_MS);
-  // Not waited for on Vercel: a slow email service would make the response for an ID with
-  // an email slower than the 1.5s floor, and give away which IDs have one.
-  if (to) await sendAfterResponse(sendAccountEmail(to, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id));
-  return null;
+  const row = await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, request_hash, ip, created_at, expires_at) VALUES ('email', ?, ?, ?, ?, ?, ?, ?)")
+    .run(account.id, idKey, hashPassword(code), LOGIN_CODES.hashRequestToken(requestToken), ip, now, now + LOGIN_CODES.CODE_TTL_MS);
+  if (await sendAccountEmail(employee.confirmed_email, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id)) return null;
+  // Still counted by the limits above, but the page mustn't say this one is on its way.
+  await db.prepare('UPDATE login_codes SET used_at = ? WHERE id = ?').run(now, row.lastInsertRowid);
+  return 'auth.failed_heading';
+}
+// Whether this browser has a live emailed code for this ID, so the page can say where it went.
+async function hasLiveEmailCode(username, requestToken) {
+  if (!requestToken) return false;
+  return !!(await db.prepare("SELECT 1 FROM login_codes WHERE kind = 'email' AND request_hash = ? AND id_key = ? AND used_at IS NULL AND expires_at > ?")
+    .get(LOGIN_CODES.hashRequestToken(requestToken), loginIdKey(username), Date.now()));
+}
+
+// --- Verifying an email with a link, without being signed in ---
+// This browser's latest request to use an address typed on the login page. A declined one
+// comes back too, so the page can say so.
+async function ownVerification(userId, requestToken) {
+  const row = await db.prepare(
+    `SELECT * FROM email_verifications WHERE user_id = ? AND own = 1 AND request_hash = ?
+       AND (closed_at IS NULL OR decision = 'declined') AND (verified_at IS NOT NULL OR expires_at > ?)
+     ORDER BY id DESC LIMIT 1`
+  ).get(userId, LOGIN_CODES.hashRequestToken(requestToken), Date.now());
+  return row || null;
+}
+const closeVerifications = (userId) => ({ sql: 'UPDATE email_verifications SET closed_at = ? WHERE user_id = ? AND closed_at IS NULL', args: [Date.now(), userId] });
+// Emails a link that verifies `email`. `request` ({ ip, token }) is given when it was asked
+// for on the login page, where it is rate-limited. Returns an i18n error key or null.
+async function sendVerifyLink(req, { account, employee, email, own = false, request = null, lang = langOf(account) }) {
+  const now = Date.now();
+  const ip = request ? request.ip : '';
+  if (request) {
+    const recent = await db.prepare("SELECT ip, created_at FROM email_verifications WHERE user_id = ? AND ip <> '' AND created_at > ?").all(account.id, now - 24 * LOGIN_CODES.HOUR_MS);
+    const network = await db.prepare('SELECT COUNT(*) AS c FROM email_verifications WHERE ip = ? AND created_at > ?').get(ip, now - LOGIN_CODES.HOUR_MS);
+    const address = await db.prepare('SELECT COUNT(*) AS c FROM email_verifications WHERE lower(email) = lower(?) AND created_at > ?').get(email, now - LOGIN_CODES.HOUR_MS);
+    if (!LOGIN_CODES.canRequestLoginCode(recent, ip, network.c, now) || address.c >= LOGIN_CODES.VERIFY_LINKS_PER_ADDRESS_HOUR) {
+      logSecurityEvent('verify_link_rate_limited', { ip });
+      return 'auth.error_verify_limit';
+    }
+  }
+  const token = LOGIN_CODES.generateRequestToken();
+  const row = await db.prepare('INSERT INTO email_verifications (user_id, email, own, token_hash, request_hash, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(account.id, email, own ? 1 : 0, LOGIN_CODES.hashRequestToken(token), own ? LOGIN_CODES.hashRequestToken(request.token) : '', ip, now, now + LOGIN_CODES.VERIFY_LINK_TTL_MS);
+  if (await sendAccountEmail(email, LOGIN_CODES.verifyLinkEmail(lang, { url: `${siteUrl(req)}/verify-email?token=${token}` }), employee.id)) return null;
+  await db.prepare('UPDATE email_verifications SET closed_at = ? WHERE id = ?').run(now, row.lastInsertRowid);
+  return 'auth.error_send';
+}
+// When the last link still open for the address on file was emailed (epoch ms), or null.
+async function verifyLinkSentAt(userId, email) {
+  const row = await db.prepare('SELECT MAX(created_at) AS at FROM email_verifications WHERE user_id = ? AND own = 0 AND closed_at IS NULL AND lower(email) = lower(?)').get(userId, email);
+  return row.at || null;
+}
+// 'live', 'done' (used already: people tap a link twice) or 'dead', with its row.
+async function verifyLinkState(token) {
+  const row = token ? await db.prepare('SELECT * FROM email_verifications WHERE token_hash = ?').get(LOGIN_CODES.hashRequestToken(token)) : null;
+  if (!row) return { state: 'dead' };
+  if (row.verified_at && row.decision !== 'declined') return { state: 'done', row };
+  const live = !row.closed_at && row.expires_at > Date.now() && row.tries < LOGIN_CODES.VERIFY_LINK_MAX_TRIES;
+  return { state: live ? 'live' : 'dead', row };
+}
+// Returns { state } as above, or { error } when the ID typed isn't the one the link is for.
+async function useVerifyLink(token, typedId) {
+  const { state, row } = await verifyLinkState(token);
+  if (state !== 'live') return { state, row };
+  // Counted before comparing, in one statement, so parallel guesses can't share a try.
+  const claim = await db.prepare('UPDATE email_verifications SET tries = tries + 1 WHERE id = ? AND closed_at IS NULL AND verified_at IS NULL AND tries < ?').run(row.id, LOGIN_CODES.VERIFY_LINK_MAX_TRIES);
+  if (!claim.changes) return { state: 'dead' };
+  const account = await accountForLogin(typedId);
+  if (!account || account.id !== row.user_id) {
+    return row.tries + 1 >= LOGIN_CODES.VERIFY_LINK_MAX_TRIES ? { state: 'dead' } : { error: 'auth.link_wrong_id' };
+  }
+  const employee = await getEmployee(account.employee_id);
+  if (!employee) return { state: 'dead' };
+  const now = Date.now();
+  if (row.own) {
+    await db.batch([
+      { sql: 'UPDATE email_verifications SET verified_at = ? WHERE id = ?', args: [now, row.id] },
+      // Other links this browser asked for: one request is enough for the manager to see.
+      { sql: 'UPDATE email_verifications SET closed_at = ? WHERE user_id = ? AND own = 1 AND request_hash = ? AND id <> ? AND closed_at IS NULL', args: [now, row.user_id, row.request_hash, row.id] },
+    ]);
+    await logActivity('email_approval_asked', employee.id, '', { actorUsername: '', actorRole: 'system' });
+    waitUntil(sendApprovalAlert(employee, row.email));
+    return { state: 'done', row, account };
+  }
+  // A manager may have corrected the address after this link went out.
+  if (LOGIN_CODES.vouchedEmail(employee).toLowerCase() !== row.email.toLowerCase()) return { state: 'dead' };
+  await setVerifiedEmail(account, employee, row.email, [{ sql: 'UPDATE email_verifications SET verified_at = ? WHERE id = ?', args: [now, row.id] }]);
+  await logActivity('email_confirmed', employee.id, '', { actorUsername: account.username, actorRole: account.role });
+  return { state: 'done', row, account };
+}
+// Makes `email` the one login codes go to. Codes already sent went to the previous address,
+// links still open are for addresses that no longer matter, and the previous address is told.
+async function setVerifiedEmail(account, employee, email, statements = []) {
+  await db.batch([
+    ...statements,
+    { sql: 'UPDATE employees SET email = ?, confirmed_email = ? WHERE id = ?', args: [email, email, employee.id] },
+    { sql: 'UPDATE login_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), account.id] },
+    closeVerifications(account.id),
+  ]);
+  if (employee.confirmed_email && employee.confirmed_email.toLowerCase() !== email.toLowerCase()) {
+    await sendAccountEmail(employee.confirmed_email, LOGIN_CODES.emailChangedEmail(langOf(account), { username: account.username }), employee.id);
+  }
+}
+
+// --- Approving an email typed on the login page ---
+// Nobody approves their own: a manager's request is for someone else to decide.
+async function pendingEmailApprovals(viewerEmployeeId) {
+  return await db.prepare(
+    `SELECT v.id, v.email, v.verified_at, u.id AS user_id, u.username, u.language, u.role, e.id AS employee_id, e.name
+     FROM email_verifications v JOIN users u ON u.id = v.user_id JOIN employees e ON e.id = u.employee_id
+     WHERE v.own = 1 AND v.verified_at IS NOT NULL AND v.closed_at IS NULL AND e.id <> ? ORDER BY v.verified_at`
+  ).all(viewerEmployeeId || '');
+}
+async function sendApprovalAlert(employee, email) {
+  await emailApprovers({
+    employeeId: employee.id, employeeName: employee.name, name: 'Login email', appliedFor: 'a login email',
+    field: 'Email', when: email, reason: '', path: '/admin/employee-registration#emailApprovals',
+  });
+}
+async function decideEmailApproval(req, user, id, approve) {
+  const request = (await pendingEmailApprovals(user.employeeId)).find(r => r.id === id);
+  if (!request) return;
+  // Claimed in one statement, so two managers can't decide it both ways.
+  const claim = await db.prepare('UPDATE email_verifications SET closed_at = ?, decision = ? WHERE id = ? AND closed_at IS NULL')
+    .run(Date.now(), approve ? 'approved' : 'declined', id);
+  if (!claim.changes) return;
+  await logAdminAction(user.username, approve ? 'approve_email' : 'decline_email', 'employee', request.employee_id, request.name);
+  if (!approve) return;
+  const account = { id: request.user_id, username: request.username, language: request.language, role: request.role };
+  await setVerifiedEmail(account, await getEmployee(request.employee_id), request.email, [
+    { sql: 'UPDATE employees SET email_unvouched = 0 WHERE id = ?', args: [request.employee_id] },
+  ]);
+  await sendAccountEmail(request.email, LOGIN_CODES.emailApprovedEmail(langOf(account), { url: `${siteUrl(req)}/login` }), request.employee_id);
+}
+function emailApprovalsCard(requests) {
+  if (!requests.length) return '';
+  const rows = requests.map(r => `
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 0;border-top:1px solid #EEF1F3;">
+        <div style="flex:1;min-width:200px;overflow-wrap:anywhere;"><strong>${escapeHtml(r.name)}</strong> (${escapeHtml(r.employee_id)})<div>${escapeHtml(r.email)}</div></div>
+        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'approve' }, 'Approve', '#2E7D32')}
+        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'decline' }, 'Decline', '#C62828')}
+      </div>`).join('');
+  return `
+    <div class="card" id="emailApprovals" style="border-color:#E3B15A;padding-bottom:8px;">
+      <div style="font-weight:700;margin-bottom:4px;">Emails waiting for approval (${requests.length})</div>
+      <p style="color:#5F6B78;font-size:0.9em;margin:0 0 10px;">Someone used these employee IDs at login and asked for codes to go to these emails. Check with the employee first: whoever reads the inbox can log in as them.</p>${rows}
+    </div>`;
 }
 // Returns { account } or { error: i18n key }. Accepts any live code emailed to this browser
 // (an earlier one may arrive last) and any live one from a manager.
 async function checkLoginCode(username, typed, requestToken) {
   const now = Date.now();
-  const found = await accountByUsername(username);
+  const found = await accountForLogin(username);
   const account = found && found.employee_id ? found : null;
   const requestHash = requestToken ? LOGIN_CODES.hashRequestToken(requestToken) : '-';
   const mine = "((kind = 'email' AND request_hash = ? AND id_key = ?) OR (kind = 'manager' AND user_id = ?)) AND used_at IS NULL AND expires_at > ?";
-  const args = [requestHash, loginIdKey(username), account ? account.id : -1, now];
+  const args = [requestHash, loginIdKey(found ? found.username : username), account ? account.id : -1, now];
   // Counted before comparing, in one statement, so parallel guesses can't share a try.
   const tried = await db.prepare(`UPDATE login_codes SET tries = tries + 1 WHERE ${mine} AND tries < ? RETURNING id, user_id, code_hash`).all(...args, LOGIN_CODES.CODE_MAX_TRIES);
   const code = LOGIN_CODES.cleanCode(typed);
@@ -1176,7 +1352,8 @@ async function sendEmailCode(user, employee, email) {
   await db.batch([
     { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
     { sql: 'INSERT INTO email_codes (user_id, email, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)', args: [user.userId, email, hashPassword(code), now, now + LOGIN_CODES.CODE_TTL_MS] },
-    { sql: 'UPDATE employees SET email = ? WHERE id = ?', args: [email, employee.id] },
+    // Typed by whoever is signed in, so not one a manager has vouched for.
+    { sql: 'UPDATE employees SET email = ?, email_unvouched = CASE WHEN lower(email) = ? THEN email_unvouched ELSE 1 END WHERE id = ?', args: [email, email, employee.id] },
   ]);
   if (email !== employee.email) await logActivity('email_entered', employee.id);
   return (await sendAccountEmail(email, LOGIN_CODES.confirmEmailEmail(langOf(user), { code }), employee.id)) ? null : 'auth.error_send';
@@ -1191,18 +1368,9 @@ async function confirmEmailCode(user, employee, typed) {
   if (!verifyPassword(LOGIN_CODES.cleanCode(typed), row.code_hash)) {
     return row.tries + 1 >= LOGIN_CODES.CODE_MAX_TRIES ? 'auth.error_tries' : 'auth.error_code';
   }
-  const now = Date.now();
-  await db.batch([
-    { sql: 'UPDATE email_codes SET used_at = ? WHERE id = ?', args: [now, row.id] },
-    { sql: 'UPDATE employees SET email = ?, confirmed_email = ? WHERE id = ?', args: [row.email, row.email, employee.id] },
-    // Login codes already sent went to the previous address.
-    { sql: 'UPDATE login_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [now, user.userId] },
-  ]);
+  const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
+  await setVerifiedEmail(account, employee, row.email, [{ sql: 'UPDATE email_codes SET used_at = ? WHERE id = ?', args: [Date.now(), row.id] }]);
   await logActivity('email_confirmed', employee.id);
-  if (employee.confirmed_email && employee.confirmed_email !== row.email) {
-    const account = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.userId);
-    await sendAccountEmail(employee.confirmed_email, LOGIN_CODES.emailChangedEmail(langOf(account), { username: account.username }), employee.id);
-  }
   return null;
 }
 // Pages before sign-in have no account to read a language from, so it lives in a cookie.
@@ -1254,7 +1422,7 @@ async function init() {
   // Before → after for an edit, as JSON (see activity-log.js). '' on older entries.
   try { await db.exec("ALTER TABLE activity_log ADD COLUMN changes TEXT NOT NULL DEFAULT ''"); } catch { /* already exists */ }
   try { await db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
-  // Whether this login has already been shown the "Confirm your email" screen.
+  // Whether this login has already been shown the "Verify your email" screen.
   try { await db.exec('ALTER TABLE sessions ADD COLUMN email_setup_shown INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
   // The biometric device's own enrolled user ID (small integer, e.g. "1"), distinct
   // from this app's EMP-00N id, so ADMS pushes can be matched to an employee.
@@ -1348,9 +1516,15 @@ async function init() {
   try { await db.exec('ALTER TABLE employees ADD COLUMN mobile TEXT'); } catch { /* already exists */ }
   // Optional, unlike mobile — left NULL for anyone who doesn't have one on file.
   try { await db.exec('ALTER TABLE employees ADD COLUMN email TEXT'); } catch { /* already exists */ }
-  // The address its owner has confirmed with a code, and the only one a password reset
-  // link is sent to. Differs from `email` while a new address is waiting to be confirmed.
+  // The address its owner has proved they can read, and the only one a login code is sent
+  // to. Differs from `email` while a new address is waiting to be verified.
   try { await db.exec('ALTER TABLE employees ADD COLUMN confirmed_email TEXT'); } catch { /* already exists */ }
+  // 1 when `email` was typed by the employee rather than a manager (see vouchedEmail). The
+  // Activity Log has recorded every one of those since employees could enter an address.
+  try {
+    await db.exec('ALTER TABLE employees ADD COLUMN email_unvouched INTEGER NOT NULL DEFAULT 0');
+    await db.exec("UPDATE employees SET email_unvouched = 1 WHERE id IN (SELECT employee_id FROM activity_log WHERE action = 'email_entered')");
+  } catch { /* already exists */ }
   // Employee-chosen UI language (English/Tamil) — admin accounts never set this away
   // from the default, since the toggle only renders for role 'employee'.
   try { await db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en'"); } catch { /* already exists */ }
@@ -2687,11 +2861,18 @@ function startRequestAlert(table, id) {
   waitUntil(sendRequestAlert(table, Number(id)));
 }
 async function sendRequestAlert(table, id) {
+  if (!CONFIG.RESEND_API_KEY) return;
   let request = null;
   try {
-    if (!CONFIG.RESEND_API_KEY) return;
     request = await REQUEST_ALERTS.requestForAlert(db, table, id, todayStr());
-    if (!request) return;
+  } catch (err) {
+    console.error('[request-alerts] could not read the request:', err && err.message);
+  }
+  if (request) await emailApprovers(request);
+}
+async function emailApprovers(request) {
+  try {
+    if (!CONFIG.RESEND_API_KEY) return;
     const to = REQUEST_ALERTS.alertRecipients(await REQUEST_ALERTS.approverAccounts(db), parseRecipients(CONFIG.REQUEST_ALERT_EXTRA_EMAILS) || [], request.employeeId);
     if (to.length === 0) return;
     await sendEmail({ apiKey: CONFIG.RESEND_API_KEY, from: CONFIG.REPORT_EMAIL_FROM, to, ...REQUEST_ALERTS.alertEmail(request, APP_URL) });
@@ -2699,7 +2880,7 @@ async function sendRequestAlert(table, id) {
     // The provider's message can quote addresses back, so only its status is logged.
     console.error('[request-alerts] email failed:', (String(err && err.message).match(/^Resend \d+/) || ['could not send'])[0]);
     try {
-      await logActivity('request_alert_failed', request && request.employeeId, request ? request.name : '', { actorUsername: '', actorRole: 'system' });
+      await logActivity('request_alert_failed', request.employeeId, request.name, { actorUsername: '', actorRole: 'system' });
     } catch { /* the failure is already on the console */ }
   }
 }
@@ -3000,6 +3181,7 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
   const unreadCount = isAdmin ? await unreadNotificationCountAll() : (user ? await unreadNotificationCount(employeeId) : 0);
   const pendingDeviations = isAdmin ? (await getDeviationDays({ pending: true })).length : 0;
   const waiting = isAdmin ? await REQUEST_ALERTS.pendingCounts(db, user.employeeId) : {};
+  if (isAdmin) waiting['employee-registration'] = (await pendingEmailApprovals(user.employeeId)).length;
   const waitingText = nav => waiting[nav] ? ` (${waiting[nav]})` : '';
   const pendingDocs = (!isAdmin && employeeId) ? await pendingDocumentCount(employeeId) : 0;
   // A same-page-return POST toggle, same pattern as calendarViewToggle — no separate
@@ -3165,7 +3347,7 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         <a href="/overtime?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'overtime' ? 'active' : ''}"><span class="ico">⏱</span> <span class="lbl">${t(lang, 'nav.overtime')}${waitingText('overtime')}</span></a>
         ${CONFIG.LOCATIONIQ_API_KEY ? `<a href="/field-trip?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'field-trip' ? 'active' : ''}"><span class="ico">🚗</span> <span class="lbl">${t(lang, 'nav.field_trips')}${waitingText('field-trip')}</span></a>` : ''}
         ${!isAdmin ? `<a id="navDocuments" href="/documents?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'documents' ? 'active' : ''}"><span class="ico">📁</span> <span class="lbl">${t(lang, 'nav.documents')}${pendingDocs ? ` (${pendingDocs})` : ''}</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/employee-registration" class="${activeNav === 'employee-registration' ? 'active' : ''}"><span class="ico">🧑‍💼</span> <span class="lbl">Employee Registration</span></a>` : ''}
+        ${isAdmin ? `<a href="/admin/employee-registration" class="${activeNav === 'employee-registration' ? 'active' : ''}"><span class="ico">🧑‍💼</span> <span class="lbl">Employee Registration${waitingText('employee-registration')}</span></a>` : ''}
         ${isAdmin ? `<a href="/admin/remote-punches" class="${activeNav === 'remote-punches' ? 'active' : ''}"><span class="ico">📍</span> <span class="lbl">Remote Punches</span></a>` : ''}
         ${isAdmin ? `<a href="/admin/deviations" class="${activeNav === 'deviations' ? 'active' : ''}"><span class="ico">⚠️</span> <span class="lbl">Deviations${pendingDeviations ? ` (${pendingDeviations})` : ''}</span></a>` : ''}
         ${isAdmin ? `<a href="/admin/reports" class="${activeNav === 'reports' ? 'active' : ''}"><span class="ico">📊</span> <span class="lbl">Reports</span></a>` : ''}
@@ -3340,6 +3522,12 @@ function authPage({ title, lang, langLinks = null, returnPath = null, error = nu
       input { width: 100%; padding: 9px; border-radius: 6px; border: 1px solid #D0D5DA; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
       label { display: block; margin-top: 10px; font-size: 0.85em; color: #5F6B78; }
       button:not(.plain) { width: 100%; margin-top: 18px; padding: 12px; border-radius: 8px; border: none; background: #1565C0; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+      .steps { list-style: none; margin: 0 0 14px; padding: 0; }
+      .steps li { display: flex; gap: 10px; align-items: center; padding: 5px 0; font-size: 0.9em; color: #5F6B78; }
+      .steps i { font-style: normal; flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: #E9EDF1; }
+      .steps .done i { background: #E8F5E9; color: #1B5E20; }
+      .steps .now { color: #1B2430; font-weight: 600; } .steps .now i { background: #1565C0; color: #fff; }
+      .steps .stuck { color: #8A4B00; font-weight: 600; } .steps .stuck i { background: #FFE0B2; }
       .link, button.link.plain { display: block; width: 100%; text-align: center; margin: 14px 0 0; padding: 4px 0; border: none; background: none; color: #1565C0; font: inherit; font-size: 0.92em; text-decoration: none; cursor: pointer; }
     </style></head>
     <body><div class="box">
@@ -3369,20 +3557,89 @@ function renderLogin(error, { lang = 'en', username = '' } = {}) {
       </form>`,
   });
 }
-// Reads the same whether or not a code was sent. Also where a manager's code is typed.
-function renderLoginCode(lang, username, error) {
+// Shows how far along someone is: `at` is the step they're on, `stuck` when it can't go on
+// until they do something else.
+function loginSteps(lang, keys, at, stuck = false) {
+  return `<ol class="steps">${keys.map((key, i) => {
+    const state = i < at ? 'done' : i > at ? '' : stuck ? 'stuck' : 'now';
+    return `<li class="${state}"${i === at ? ' aria-current="step"' : ''}><i aria-hidden="true">${state === 'done' ? '✓' : state === 'stuck' ? '!' : i + 1}</i>${t(lang, `auth.${key}`)}</li>`;
+  }).join('')}</ol>`;
+}
+const LOGIN_STEPS = ['step_id', 'step_verified', 'step_code'];
+const ADD_EMAIL_STEPS = ['step_add', 'step_verify', 'step_manager', 'step_code'];
+// A form that carries the ID along and shows only its button.
+const idForm = (action, username, label, { cls = '', fields = {} } = {}) => `<form method="POST" action="${action}">${Object.entries({ username, ...fields }).map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}">`).join('')}<button type="submit"${cls ? ` class="${cls}"` : ''}>${escapeHtml(label)}</button></form>`;
+const otherIdLink = (lang) => `<a class="link" href="/login">${t(lang, 'auth.other_id')}</a>`;
+const haveCodeLink = (lang) => `<a class="link" href="/login/code?from=manager">${t(lang, 'auth.have_code')}</a>`;
+
+// Where a code is typed. `sentTo` is the address one was just emailed to (shown masked);
+// without it, this is for a code read out by a manager. `failedTo`: it couldn't be emailed.
+function renderLoginCode(lang, username, { sentTo = '', failedTo = '', error = null } = {}) {
+  const intro = sentTo ? t(lang, 'auth.login_sent', { email: LOGIN_CODES.maskEmail(sentTo) })
+    : failedTo ? t(lang, 'auth.failed_intro', { email: LOGIN_CODES.maskEmail(failedTo) })
+      : t(lang, 'auth.manager_code_intro');
   return authPage({
-    title: t(lang, 'auth.code_heading'), lang, langLinks: langLinksFor('/login/code'), error,
-    body: `<p>${escapeHtml(t(lang, 'auth.login_sent', { id: username }))}</p>
+    title: t(lang, sentTo ? 'auth.code_heading' : failedTo ? 'auth.failed_heading' : 'auth.manager_code_heading'),
+    lang, langLinks: langLinksFor('/login/code', sentTo ? '' : '&from=manager'), error,
+    body: `${sentTo || failedTo ? loginSteps(lang, LOGIN_STEPS, 2, !!failedTo) : ''}<p>${escapeHtml(intro)}</p>
       <form method="POST" action="/login/code">
         <input type="hidden" name="username" value="${escapeHtml(username)}">
         ${codeField(lang)}
         <button type="submit">${t(lang, 'auth.login')}</button>
       </form>
-      <p style="margin-top:14px;">${t(lang, 'auth.login_help')}</p>
-      <form method="POST" action="/login"><input type="hidden" name="username" value="${escapeHtml(username)}"><button type="submit" class="link plain">${t(lang, 'auth.new_code')}</button></form>
-      <a class="link" href="/login">${t(lang, 'auth.other_id')}</a>`,
+      ${sentTo ? `<p style="margin-top:14px;">${t(lang, 'auth.login_help')}</p>` : ''}
+      ${sentTo || failedTo ? idForm('/login', username, t(lang, 'auth.new_code'), { cls: 'link plain' }) : ''}
+      ${otherIdLink(lang)}`,
   });
+}
+// Why no login code can be sent yet, and what to do about it. `notice` is 'sent' right after
+// a link went out, or 'not_yet' when they said they had verified and hadn't.
+function renderLoginStatus(lang, { step, username, employee, own }, { notice = '', error = null, sentAt = null, change = false, typed = '' } = {}) {
+  const page = (title, body, extra = {}) => authPage({ title: t(lang, title), lang, langLinks: langLinksFor('/login/status'), error, ...extra, body: `${body}${haveCodeLink(lang)}${otherIdLink(lang)}` });
+  if (step === 'waiting') {
+    return page('auth.wait_heading', `${loginSteps(lang, ADD_EMAIL_STEPS, 2)}<p>${t(lang, 'auth.wait_intro')}</p><p>${t(lang, 'auth.wait_hurry')}</p>
+      ${idForm('/login', username, t(lang, 'auth.wait_check'))}`);
+  }
+  if (step === 'add' || (step === 'verify_own' && change)) {
+    return page('auth.step_add', `${loginSteps(lang, ADD_EMAIL_STEPS, 0)}<p>${t(lang, 'auth.add_intro')}</p>
+      <form method="POST" action="/login/add-email"><input type="hidden" name="username" value="${escapeHtml(username)}">
+        ${authField('email', t(lang, 'auth.email'), 'email', `value="${escapeHtml(typed)}" autocomplete="email" maxlength="200" placeholder="name@gmail.com" autofocus`)}
+        <button type="submit">${t(lang, 'auth.verify_send')}</button></form>`,
+    { error: error || (own && own.decision === 'declined' ? t(lang, 'auth.add_declined') : null) });
+  }
+  // 'verify' or 'verify_own': a link has to be tapped.
+  const mine = step === 'verify_own';
+  // Their own typing is shown in full, so a typo stands out; only this browser gets here.
+  const email = mine ? own.email : LOGIN_CODES.maskEmail(employee.email);
+  const at = mine ? own.created_at : sentAt;
+  const date = at ? new Date(at).toLocaleDateString(lang === 'ta' ? 'ta-IN' : 'en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : '';
+  const why = notice === 'not_yet' && at ? t(lang, 'auth.verify_not_yet', { email })
+    : date ? t(lang, 'auth.verify_sent_on', { email, date }) : t(lang, 'auth.verify_never', { email });
+  const send = (cls) => idForm('/login/verify-email', username, t(lang, date ? 'auth.verify_again' : 'auth.verify_send'), { cls });
+  const done = (cls) => idForm('/login', username, t(lang, 'auth.verify_done'), { cls, fields: { check: '1' } });
+  return page('auth.verify_heading', `${mine ? loginSteps(lang, ADD_EMAIL_STEPS, 1, true) : loginSteps(lang, ['step_id', 'step_unverified', 'step_code'], 1, true)}
+      ${notice === 'sent' && !error ? '' : `<p>${escapeHtml(why)}</p>`}
+      ${notice === 'sent' && !error ? done('') + send('link plain') : send('') + (date ? done('link plain') : '')}
+      <p style="margin-top:14px;">${date ? t(lang, 'auth.verify_spam') : ''} ${mine ? '' : t(lang, 'auth.verify_wrong')}</p>
+      ${mine ? `<a class="link" href="/login/status?change=1">${t(lang, 'auth.setup_other')}</a>` : ''}`,
+  { success: notice === 'sent' && !error ? t(lang, 'auth.verify_sent', { email }) : null });
+}
+// What a link in a verification email opens. It asks for the ID so that a stranger who got
+// the email by a typo can't verify it, and so that a mail scanner opening links does nothing.
+function renderVerifyLink(lang, token, { state, row, account, error = null }) {
+  const links = langLinksFor('/verify-email', `&token=${encodeURIComponent(token)}`);
+  const page = (title, body, success = null) => authPage({ title: t(lang, title), lang, langLinks: links, error, success, body });
+  if (state === 'dead') {
+    return page('auth.link_dead_heading', `<p>${t(lang, 'auth.link_dead')}</p><a class="link" href="/login">${t(lang, 'auth.to_login')}</a>`);
+  }
+  if (state === 'done') {
+    if (row.own && !row.closed_at) return page('auth.wait_heading', `${loginSteps(lang, ADD_EMAIL_STEPS, 2)}<p>${t(lang, 'auth.wait_intro')}</p><p>${t(lang, 'auth.wait_hurry')}</p>`);
+    return page('auth.step_verified', `${account ? loginSteps(lang, LOGIN_STEPS, 2) + idForm('/login', account.username, t(lang, 'auth.send_login')) : `<a class="link" href="/login">${t(lang, 'auth.to_login')}</a>`}`, t(lang, 'auth.link_done'));
+  }
+  return page('auth.setup_heading', `<p>${t(lang, 'auth.link_intro')}</p>
+    <form method="POST" action="/verify-email"><input type="hidden" name="token" value="${escapeHtml(token)}">
+      ${authField('username', t(lang, 'auth.employee_id'), 'text', 'placeholder="EMP-015" autocomplete="username" autocapitalize="characters" maxlength="60" autofocus')}
+      <button type="submit">${t(lang, 'auth.link_button')}</button></form>`);
 }
 // Only for logins with no employee profile (see usesPassword).
 function renderPasswordLogin(lang, username, error) {
@@ -5477,8 +5734,11 @@ async function renderEmployeeRegistration(user, error, justCreated, renamed) {
   const signInTags = (e) => {
     const tag = (text, bg, color) => `<span style="display:inline-block;background:${bg};color:${color};border-radius:6px;padding:1px 7px;font-size:0.76em;font-weight:600;margin:3px 4px 0 0;">${text}</span>`;
     const state = LOGIN_CODES.emailState(e);
-    return state === 'confirmed' ? tag('Email confirmed', '#E8F5E9', '#1B5E20')
-      : tag(state === 'none' ? 'No email' : state === 'changing' ? 'New email not confirmed' : 'Email not confirmed', '#FFF3E0', '#8A4B00');
+    if (state === 'confirmed') return tag('Email verified', '#E8F5E9', '#1B5E20');
+    if (state === 'none') return tag('No email', '#FFF3E0', '#8A4B00');
+    // The address is shown so that a typo can be spotted before a link is sent to it.
+    return `${tag(state === 'changing' ? 'New email not verified' : 'Email not verified', '#FFF3E0', '#8A4B00')}
+      <div style="font-size:0.82em;color:#5F6B78;overflow-wrap:anywhere;margin-top:3px;">${escapeHtml(e.email)}</div>`;
   };
   const reportsToOptions = existingEmployees
     .map(e => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`)
@@ -5494,15 +5754,21 @@ async function renderEmployeeRegistration(user, error, justCreated, renamed) {
       <td style="white-space:nowrap;">
         <a href="/admin/employee/edit?employee_id=${encodeURIComponent(e.id)}" style="color:#1565C0;text-decoration:none;font-weight:600;margin-right:12px;">Edit</a>
         ${actionButton('/admin/employee/login-code', { employee_id: e.id }, 'Give login code', '#B26A00')}
+        ${accountEmailOn() && ['unconfirmed', 'changing'].includes(LOGIN_CODES.emailState(e)) ? `<div style="margin-top:6px;">${actionButton('/admin/employee/send-verification', { employee_id: e.id, email: e.email }, 'Send verification email', '#1565C0')}</div>` : ''}
       </td>
     </tr>`).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">No employees yet</td></tr>`;
 
   // Shown once, in the response to the POST that made it: the code is
   // stored only as a hash and is never put in a URL, so it can't be brought up again.
-  const credentialsCard = justCreated ? `
+  const verifySentCard = justCreated && justCreated.verifySent ? `
+    <div class="card" role="status" style="border-color:#2E7D32;">
+      <div style="font-weight:700;margin-bottom:6px;">${justCreated.registered ? `${escapeHtml(justCreated.name)} is registered as ${escapeHtml(justCreated.id)}` : `Verification email sent to ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})`}</div>
+      <div style="color:#5F6B78;font-size:0.9em;line-height:1.5;overflow-wrap:anywhere;">We emailed <strong>${escapeHtml(justCreated.email)}</strong> a link to verify it, which works for 7 days. Tell them their employee ID: the link asks for it. Login codes go to that email once it&rsquo;s verified. If the email doesn&rsquo;t arrive, they can ask for it again on the login page.</div>
+    </div>` : '';
+  const credentialsCard = justCreated && justCreated.code ? `
     <div class="card" style="border-color:#2E7D32;">
       <div style="font-weight:700;margin-bottom:6px;">Login details for ${escapeHtml(justCreated.name)} (${escapeHtml(justCreated.id)})</div>
-      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. The login code is shown only once, works once, and lasts 24 hours. They enter their ID, then this code, and confirm their email so later codes go straight to them.${justCreated.signedOut ? ' They have been logged out on their other devices and will be asked to confirm their email again.' : ''}</div>
+      <div style="color:#7C8896;font-size:0.85em;margin-bottom:10px;">Share these with the employee. The login code is shown only once, works once, and lasts 24 hours. At login they enter their ID, choose &ldquo;I have a login code from my manager&rdquo;, then verify their email so later codes go straight to them.${justCreated.signedOut ? ' They have been logged out on their other devices and will be asked to verify their email again.' : ''}</div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <code id="newEmpCreds" style="flex:1;min-width:220px;display:block;background:#F5F6F8;padding:10px;border-radius:6px;white-space:pre-line;">URL: ${escapeHtml(justCreated.loginUrl || '')}
 Employee ID: ${escapeHtml(justCreated.id)}
@@ -5539,7 +5805,9 @@ Login code: ${escapeHtml(justCreated.code)}</code>
 
   const body = `
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
+    ${verifySentCard}
     ${credentialsCard}
+    ${emailApprovalsCard(await pendingEmailApprovals(user.employeeId))}
     ${renamedCard}
     <div class="card">
       <div style="font-weight:700;margin-bottom:10px;">Employee Registration</div>
@@ -5555,8 +5823,8 @@ ${employeeIdField(parseEmployeeNumber(nextId))}
           <input type="tel" name="mobile" required placeholder="9876543210" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
         </div>
         <div style="flex:1;min-width:180px;">
-          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#9AA5B1;">(optional, for login codes)</span></label>
-          <input type="email" name="email" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
+          <label style="display:block;font-size:0.8em;color:#7C8896;">Email <span style="color:#5F6B78;">(for login codes)</span></label>
+          <input type="email" name="email" required maxlength="200" placeholder="name@company.com" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;width:100%;">
         </div>
         <div>
           <label style="display:block;font-size:0.8em;color:#7C8896;">Employment Type</label>
@@ -5596,9 +5864,9 @@ ${shiftFieldHtml()}
       <table><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Account</th><th>Shift</th><th></th></tr>${employeeRows}</table>
     </div>
     <div class="card" style="color:#7C8896;font-size:0.9em;">
-      A login is created automatically (the employee ID), with a one-time login code shown to you once. There are no
-      passwords: after the employee confirms their email in the app, each login sends a code there. Use &ldquo;Give login
-      code&rdquo; for anyone with no confirmed email, or whose code doesn&rsquo;t arrive. It also logs them out everywhere else, so use it for a lost phone too. The biometric device PIN is set
+      A login is created automatically (the employee ID). There are no passwords: each login sends a code to the
+      employee&rsquo;s email, once they have verified it with the link we send them. If that email can&rsquo;t be sent, you get a one-time
+      login code to give them instead. Use &ldquo;Give login code&rdquo; for anyone who can&rsquo;t get into their email. It also logs them out everywhere else, so use it for a lost phone too. The biometric device PIN is set
       separately from <a href="/admin/device-pins" style="color:#1565C0;">Device PINs</a>. Company holidays
       are managed from the <a href="/calendar?view=company" style="color:#1565C0;">Calendar</a> tab.
     </div>`;
@@ -7198,6 +7466,23 @@ async function handleRequest(req, res) {
     return res.end();
   };
 
+  // The ID goes in a cookie rather than the URL, which ends up in request logs. login_req
+  // lasts as long as a verification link, so a request made here is still known to be ours.
+  const rememberLogin = (username, requestToken) => res.setHeader('Set-Cookie', [`login_req=${requestToken}`, `login_id=${encodeURIComponent(username)}`]
+    .map(c => `${c}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${LOGIN_CODES.VERIFY_LINK_TTL_MS / 1000}`));
+  const showLoginStatus = async (found, requestToken, options = {}) => {
+    const again = (key) => sendHtml(res, renderLogin(t(pageLang, key, { id: found.username }), { lang: pageLang, username: found.username }));
+    // A code from a manager still works, so that way in stays open.
+    if (found.step === 'limited') return sendHtml(res, renderLoginCode(pageLang, found.username, { error: t(pageLang, 'auth.error_lookups') }));
+    if (found.step === 'unknown') return again('auth.error_unknown_id');
+    if (found.step === 'verified') return sendHtml(res, renderLogin(null, { lang: pageLang, username: found.username }));
+    const langCookie = res.getHeader('Set-Cookie');
+    rememberLogin(found.username, requestToken);
+    if (langCookie) res.setHeader('Set-Cookie', [].concat(langCookie, res.getHeader('Set-Cookie')));
+    const sentAt = found.step === 'verify' ? await verifyLinkSentAt(found.account.id, found.employee.email) : null;
+    return sendHtml(res, renderLoginStatus(pageLang, found, { ...options, sentAt }));
+  };
+
   if (parsed.pathname === '/login' && req.method === 'POST') {
     const form = await readFormBody(req);
     const username = (form.username || '').trim().slice(0, 60);
@@ -7217,36 +7502,98 @@ async function handleRequest(req, res) {
       await logLoginEvent('login_failed', username, account);
       return sendHtml(res, renderPasswordLogin(pageLang, username, t(pageLang, 'auth.error_login')));
     }
-    if (usesPassword(await accountByUsername(username))) return sendHtml(res, renderPasswordLogin(pageLang, username));
-
     const requestToken = parseCookies(req).login_req || LOGIN_CODES.generateRequestToken();
-    // Sending an email takes longer than finding there is nobody to send to. The floor
-    // keeps the response time from giving away what the page itself doesn't say.
-    const [problem] = await Promise.all([
-      requestLoginCode(username, loginIp, requestToken),
-      new Promise(resolve => setTimeout(resolve, 1500)),
-    ]);
-    if (problem) return sendHtml(res, renderLoginCode(pageLang, username, t(pageLang, problem)));
-    res.writeHead(302, {
-      // The ID goes in a cookie rather than the URL, which ends up in request logs.
-      'Set-Cookie': [`login_req=${requestToken}`, `login_id=${encodeURIComponent(username)}`].map(c => `${c}; HttpOnly; Path=/; SameSite=Lax; Max-Age=86400`),
-      Location: '/login/code',
+    const found = await lookUpLogin(username, loginIp, requestToken);
+    if (usesPassword(found.account)) return sendHtml(res, renderPasswordLogin(pageLang, found.username));
+    if (found.step === 'verified') {
+      const problem = await requestLoginCode(found.account, found.employee, loginIp, requestToken);
+      rememberLogin(found.username, requestToken);
+      if (!problem) { res.writeHead(302, { Location: '/login/code' }); return res.end(); }
+      if (problem === 'auth.failed_heading') return sendHtml(res, renderLoginCode(pageLang, found.username, { failedTo: found.employee.confirmed_email }));
+      const sentTo = await hasLiveEmailCode(found.username, requestToken) ? found.employee.confirmed_email : '';
+      return sendHtml(res, renderLoginCode(pageLang, found.username, { sentTo, error: t(pageLang, problem) }));
+    }
+    return showLoginStatus(found, requestToken, { notice: form.check ? 'not_yet' : '' });
+  }
+
+  // Which step is holding this ID up, for a refresh or a change of language.
+  if (parsed.pathname === '/login/status' && req.method === 'GET') {
+    const { login_id: username, login_req: requestToken } = parseCookies(req);
+    if (!username || !requestToken) { res.writeHead(302, { Location: '/login' }); return res.end(); }
+    rememberLang(res, parsed);
+    const found = await lookUpLogin(username.slice(0, 60), loginIp, requestToken);
+    if (found.step === 'verified') { res.writeHead(302, { Location: '/login' }); return res.end(); }
+    return showLoginStatus(found, requestToken, { change: parsed.searchParams.get('change') === '1' });
+  }
+
+  // Asking for the verification email (again), to the address a manager put on file or the
+  // one this browser asked to use.
+  if (parsed.pathname === '/login/verify-email' && req.method === 'POST') {
+    const username = ((await readFormBody(req)).username || '').trim().slice(0, 60);
+    const requestToken = parseCookies(req).login_req || LOGIN_CODES.generateRequestToken();
+    const found = await lookUpLogin(username, loginIp, requestToken);
+    if (found.step !== 'verify' && found.step !== 'verify_own') return showLoginStatus(found, requestToken);
+    const own = found.step === 'verify_own';
+    const problem = await sendVerifyLink(req, {
+      account: found.account, employee: found.employee, email: own ? found.own.email : found.employee.email, own,
+      request: { ip: loginIp, token: requestToken }, lang: pageLang,
     });
-    return res.end();
+    return showLoginStatus(found, requestToken, problem ? { error: t(pageLang, problem) } : { notice: 'sent' });
+  }
+
+  // Someone with no usable address on file types one. Anyone could be typing, so it does
+  // nothing until it is verified and then approved by a manager.
+  if (parsed.pathname === '/login/add-email' && req.method === 'POST') {
+    const form = await readFormBody(req);
+    const email = (form.email || '').trim().toLowerCase();
+    const requestToken = parseCookies(req).login_req || LOGIN_CODES.generateRequestToken();
+    const found = await lookUpLogin((form.username || '').trim().slice(0, 60), loginIp, requestToken);
+    if (found.step !== 'add' && found.step !== 'verify_own') return showLoginStatus(found, requestToken);
+    const refuse = (key) => showLoginStatus(found, requestToken, { error: t(pageLang, key), typed: email, change: true });
+    if (!isValidEmail(email) || email.length > 200) return refuse('auth.error_email');
+    const problem = await sendVerifyLink(req, { account: found.account, employee: found.employee, email, own: true, request: { ip: loginIp, token: requestToken }, lang: pageLang });
+    if (problem) return refuse(problem);
+    // A link sent to a different address from this browser is for one they've replaced.
+    await db.prepare('UPDATE email_verifications SET closed_at = ? WHERE user_id = ? AND own = 1 AND request_hash = ? AND email <> ? AND closed_at IS NULL')
+      .run(Date.now(), found.account.id, LOGIN_CODES.hashRequestToken(requestToken), email);
+    const own = await ownVerification(found.account.id, requestToken);
+    return showLoginStatus({ ...found, step: 'verify_own', own }, requestToken, { notice: 'sent' });
+  }
+
+  if (parsed.pathname === '/verify-email' && (req.method === 'GET' || req.method === 'POST')) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (req.method === 'GET') {
+      const token = parsed.searchParams.get('token') || '';
+      rememberLang(res, parsed);
+      return sendHtml(res, renderVerifyLink(pageLang, token, await verifyLinkState(token)));
+    }
+    const form = await readFormBody(req);
+    const token = form.token || '';
+    const result = await useVerifyLink(token, (form.username || '').trim().slice(0, 60));
+    return sendHtml(res, renderVerifyLink(pageLang, token, { ...result, error: result.error ? t(pageLang, result.error) : null }));
   }
 
   if (parsed.pathname === '/login/code' && (req.method === 'GET' || req.method === 'POST')) {
     const form = req.method === 'POST' ? await readFormBody(req) : null;
-    const username = ((form ? form.username : parseCookies(req).login_id) || '').trim().slice(0, 60);
+    const { login_id: lastId, login_req: requestToken } = parseCookies(req);
+    const username = ((form ? form.username : lastId) || '').trim().slice(0, 60);
     if (!username) { res.writeHead(302, { Location: '/login' }); return res.end(); }
+    // Only a browser that has just been emailed a code is told where it went.
+    const sentTo = async () => {
+      if (parsed.searchParams.get('from') === 'manager' || !(await hasLiveEmailCode(username, requestToken))) return '';
+      const account = await accountByUsername(username);
+      const employee = account && account.employee_id ? await getEmployee(account.employee_id) : null;
+      return (employee && employee.confirmed_email) || '';
+    };
     if (!form) {
       rememberLang(res, parsed);
-      return sendHtml(res, renderLoginCode(pageLang, username));
+      return sendHtml(res, renderLoginCode(pageLang, username, { sentTo: await sentTo() }));
     }
-    const { account, error } = await checkLoginCode(username, form.code, parseCookies(req).login_req);
+    const { account, error } = await checkLoginCode(username, form.code, requestToken);
     if (account) return startSession(account);
     logSecurityEvent('login_code_failed', { ip: loginIp });
-    return sendHtml(res, renderLoginCode(pageLang, username, t(pageLang, error)));
+    return sendHtml(res, renderLoginCode(pageLang, username, { sentTo: await sentTo(), error: t(pageLang, error) }));
   }
 
   if (parsed.pathname === '/logout' && req.method === 'GET') {
@@ -7399,7 +7746,7 @@ async function handleRequest(req, res) {
         try { await performAutoCheckout({ employeeId: selfEmployee.id }); } catch (err) { console.error('auto punch-out on dashboard failed:', err.message); }
       }
       const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
-      const waitingCard = REQUEST_ALERTS.waitingCardHtml(await REQUEST_ALERTS.pendingRequests(db, user.employeeId, todayStr()), todayStr(), todayStr(yesterday));
+      const waitingCard = emailApprovalsCard(await pendingEmailApprovals(user.employeeId)) + REQUEST_ALERTS.waitingCardHtml(await REQUEST_ALERTS.pendingRequests(db, user.employeeId, todayStr()), todayStr(), todayStr(yesterday));
       const myAttendance = selfEmployee ? { employee: selfEmployee, dayStatus: await computeDayStatus(selfEmployee.id, todayStr()) } : null;
       const sn = CONFIG.ZK_DEVICE_SN;
       const deviceCard = sn ? {
@@ -8108,7 +8455,7 @@ async function handleRequest(req, res) {
 
   // The one time a manager's login code is on screen. Rendered straight from the POST that
   // made it, and kept out of the browser's cache.
-  async function showLoginCode(employeeId, signedOut) {
+  async function showLoginCode(employeeId, signedOut, error = null) {
     const account = await db.prepare('SELECT * FROM users WHERE employee_id = ?').get(employeeId);
     const code = await issueManagerCode(account);
     // Derived from the request itself rather than a fixed constant — this app has no
@@ -8117,7 +8464,12 @@ async function handleRequest(req, res) {
     const proto = req.headers['x-forwarded-proto'] || 'https';
     res.setHeader('Cache-Control', 'no-store');
     const details = { ...(await getEmployee(employeeId)), code, signedOut, loginUrl: `${proto}://${req.headers.host}` };
-    return sendHtml(res, await renderEmployeeRegistration(user, null, details));
+    return sendHtml(res, await renderEmployeeRegistration(user, error, details));
+  }
+  // Emails the link that verifies the address on file. Returns an i18n error key or null.
+  async function emailVerifyLink(employee) {
+    const account = await db.prepare('SELECT * FROM users WHERE employee_id = ?').get(employee.id);
+    return account ? await sendVerifyLink(req, { account, employee, email: employee.email }) : 'auth.error_send';
   }
 
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'GET') {
@@ -8149,8 +8501,9 @@ async function handleRequest(req, res) {
     if (!mobile) {
       return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid 10-digit mobile number.'));
     }
-    if (email && !isValidEmail(email)) {
-      return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid email address.'));
+    // Without one they can't log in unless a manager gives them a code each time.
+    if (!isValidEmail(email) || email.length > 200) {
+      return sendHtml(res, await renderEmployeeRegistration(user, 'Enter a valid email address. Their login codes are sent there.'));
     }
     if (role && !EMPLOYMENT_TYPES.includes(role)) {
       return sendHtml(res, await renderEmployeeRegistration(user, 'Unknown role.'));
@@ -8183,7 +8536,7 @@ async function handleRequest(req, res) {
       await db.batch([
         {
           sql: 'INSERT INTO employees (id, name, shift_start, shift_end, shift_custom, date_joined, role, designation, branch, reports_to, mobile, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          args: [id, name, shiftStart, shiftEnd, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email || null],
+          args: [id, name, shiftStart, shiftEnd, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email],
         },
         ...BALANCE_POOL_LEAVE_TYPES.map(type => ({
           sql: 'INSERT INTO leave_balances (employee_id, leave_type, balance) VALUES (?, ?, ?)',
@@ -8204,9 +8557,46 @@ async function handleRequest(req, res) {
       throw err;
     }
     await logAdminAction(user.username, 'add_employee', 'employee', id, `${name} (${accountRole})`);
-    // This form again (not the dashboard) so the admin sees the new login details
-    // immediately, in the one place they need to copy them from.
-    return showLoginCode(id, false);
+    // This form again (not the dashboard) so the admin sees what to tell the employee.
+    // They verify their email by link; a code is only needed when no email can be sent.
+    if (!accountEmailOn()) return showLoginCode(id, false);
+    const registered = await getEmployee(id);
+    if (await emailVerifyLink(registered)) {
+      return showLoginCode(id, false, `${name} is registered, but the verification email to ${email} couldn't be sent. Check the address, and give them the login code below for now.`);
+    }
+    return sendHtml(res, await renderEmployeeRegistration(user, null, { ...registered, verifySent: true, registered: true }));
+  }
+
+  if (parsed.pathname === '/admin/employee/send-verification' && req.method === 'POST') {
+    if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
+    const form = await readFormBody(req);
+    const employee = await getEmployee(form.employee_id);
+    if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
+    // `email` is the address the manager was looking at. Vouching for one that has changed
+    // since would let whoever changed it in, so they're shown the page again instead.
+    const verified = (employee.confirmed_email || '').toLowerCase() === (employee.email || '').toLowerCase();
+    if (!employee.email || employee.email !== form.email || verified) {
+      return sendHtml(res, await renderEmployeeRegistration(user, `${employee.name}'s email has changed since you opened this page. Check it below and try again.`));
+    }
+    // Vouching for your own address is for another manager, like any other approval.
+    if (Number(employee.email_unvouched) && employee.id === user.employeeId) {
+      return sendHtml(res, await renderEmployeeRegistration(user, 'You entered this email yourself, so another manager has to send the link. Or verify it now from your dashboard.'));
+    }
+    if (await emailVerifyLink(employee)) {
+      return sendHtml(res, await renderEmployeeRegistration(user, `The email to ${employee.email} couldn't be sent. Check the address, or try again later.`));
+    }
+    await db.prepare('UPDATE employees SET email_unvouched = 0 WHERE id = ? AND email = ?').run(employee.id, employee.email);
+    await logAdminAction(user.username, 'send_verification', 'employee', employee.id, employee.name);
+    return sendHtml(res, await renderEmployeeRegistration(user, null, { ...employee, verifySent: true }));
+  }
+
+  if (parsed.pathname === '/admin/employee/email-approval' && req.method === 'POST') {
+    if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
+    const form = await readFormBody(req);
+    if (form.decision !== 'approve' && form.decision !== 'decline') { res.writeHead(400); return res.end('Unknown decision'); }
+    await decideEmailApproval(req, user, Number(form.id), form.decision === 'approve');
+    res.writeHead(302, { Location: '/admin/employee-registration' });
+    return res.end();
   }
 
   if (parsed.pathname === '/admin/employee/login-code' && req.method === 'POST') {
@@ -8225,6 +8615,7 @@ async function handleRequest(req, res) {
       { sql: 'DELETE FROM sessions WHERE employee_id = ?', args: [employeeId] },
       { sql: 'UPDATE employees SET confirmed_email = NULL WHERE id = ?', args: [employeeId] },
       { sql: 'UPDATE email_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', args: [Date.now(), account.id] },
+      closeVerifications(account.id),
     ]);
     await logAdminAction(user.username, 'give_login_code', 'employee', employeeId, employee.name);
     return showLoginCode(employeeId, true);
@@ -8402,9 +8793,14 @@ async function handleRequest(req, res) {
     await db.prepare(
       'UPDATE employees SET name = ?, shift_start = ?, shift_end = ?, shift_custom = ?, date_joined = ?, role = ?, designation = ?, branch = ?, reports_to = ?, mobile = ?, email = ? WHERE id = ?'
     ).run(name, shift.start, shift.end, shift.custom ? 1 : 0, dateJoined, role || null, designation || null, branch || null, reportsTo || null, mobile, email || null, employeeId);
-    if (email !== (employee.email || '')) {
-      // A code already sent was for the address just replaced. The confirmed address keeps
-      // working until the employee confirms the new one; removing the email removes both.
+    const emailChanged = email !== (employee.email || '');
+    if (emailChanged) {
+      // Typed by a manager, so vouched for. Links to the old address, and requests the
+      // employee made to use another one, are settled by this.
+      await db.prepare('UPDATE employees SET email_unvouched = 0 WHERE id = ?').run(employeeId);
+      await db.prepare('UPDATE email_verifications SET closed_at = ? WHERE closed_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)').run(Date.now(), employeeId);
+      // A code already sent was for the address just replaced. The verified address keeps
+      // working until the employee verifies the new one; removing the email removes both.
       await db.prepare('UPDATE email_codes SET used_at = ? WHERE used_at IS NULL AND user_id IN (SELECT id FROM users WHERE employee_id = ?)').run(Date.now(), employeeId);
       if (!email) {
         await db.prepare('UPDATE employees SET confirmed_email = NULL WHERE id = ?').run(employeeId);
@@ -8433,6 +8829,16 @@ async function handleRequest(req, res) {
     // by those entries; one that changed nothing at all still says so.
     if (editChanges.length || (newId === employeeId && accountRole === currentAccountRole)) {
       await logAdminAction(user.username, 'edit_employee', 'employee', newId, name, newId, editChanges);
+    }
+    if (emailChanged && email && accountEmailOn()) {
+      const saved = await getEmployee(newId);
+      if (LOGIN_CODES.emailState(saved) !== 'confirmed') {
+        const failed = await emailVerifyLink(saved);
+        const renamed = newId !== employeeId ? { id: newId, name, from: employeeId } : null;
+        return sendHtml(res, await renderEmployeeRegistration(user,
+          failed ? `Saved, but the verification email to ${email} couldn't be sent. Check the address, or try again later.` : null,
+          failed ? null : { ...saved, verifySent: true }, renamed));
+      }
     }
     res.writeHead(302, {
       Location: newId !== employeeId
