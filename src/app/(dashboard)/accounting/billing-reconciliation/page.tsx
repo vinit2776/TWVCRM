@@ -333,19 +333,23 @@ export default function BillingReconciliationPage() {
                 <tbody>
                   {report.groups.map((group) => (
                     <Fragment key={group.locationName}>
-                      <tr className="bg-blue-50/60 border-y border-blue-100">
-                        <td colSpan={3} className="sticky left-0 z-10 bg-blue-50/60 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-[4px_0_8px_-6px_rgba(0,0,0,0.1)]">
+                      {/* Opaque on purpose: these rows have sticky cells, and a
+                          translucent background let month figures scrolling
+                          underneath show through. Same shade as the old
+                          blue-50/60 and slate-50/70 over white. */}
+                      <tr className="bg-[#f5f9ff] border-y border-blue-100">
+                        <td colSpan={3} className="sticky left-0 z-10 bg-[#f5f9ff] px-3 py-1.5 text-xs font-bold text-blue-800 shadow-[4px_0_8px_-6px_rgba(0,0,0,0.1)]">
                           {group.locationName} <span className="font-normal text-blue-600">&middot; {group.contracts.length} contract{group.contracts.length === 1 ? "" : "s"}</span>
                         </td>
                         <td colSpan={report.months.length} />
-                        <td className="sticky right-0 z-10 bg-blue-50/60" />
+                        <td className="sticky right-0 z-10 bg-[#f5f9ff]" />
                       </tr>
                       {group.contracts.map((row) => <ContractRow key={row.id} row={row} />)}
-                      <tr className="border-b-2 bg-slate-50/70">
-                        <td colSpan={2} className="sticky left-0 z-10 bg-slate-50/70 px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                      <tr className="border-b-2 bg-[#fafbfd]">
+                        <td colSpan={2} className="sticky left-0 z-10 bg-[#fafbfd] px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
                           {group.locationName} total
                         </td>
-                        <td className="sticky left-[338px] z-10 bg-slate-50/70 px-1.5 py-1 shadow-[4px_0_8px_-6px_rgba(0,0,0,0.1)]">
+                        <td className="sticky left-[338px] z-10 bg-[#fafbfd] px-1.5 py-1 shadow-[4px_0_8px_-6px_rgba(0,0,0,0.1)]">
                           <TotalCell amount={group.carriedForwardTotal.amount} owed={group.carriedForwardTotal.owed} />
                           {group.neverBilledTotal > 0 ? (
                             <div className="px-2 text-right text-[10px] font-medium text-red-700">{formatCurrency(group.neverBilledTotal)} never invoiced</div>
@@ -354,7 +358,7 @@ export default function BillingReconciliationPage() {
                         {group.monthlyTotals.map((t, i) => (
                           <td key={i} className="px-1.5 py-1"><TotalCell amount={t.amount} owed={t.owed} /></td>
                         ))}
-                        <td className="sticky right-0 z-10 bg-slate-50/70 px-1.5 py-1"><TotalCell amount={group.totalAmount} owed={group.totalOwed} /></td>
+                        <td className="sticky right-0 z-10 bg-[#fafbfd] px-1.5 py-1"><TotalCell amount={group.totalAmount} owed={group.totalOwed} /></td>
                       </tr>
                     </Fragment>
                   ))}
