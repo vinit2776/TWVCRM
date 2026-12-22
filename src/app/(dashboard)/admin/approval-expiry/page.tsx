@@ -6,7 +6,8 @@ import { ExpiryDryRunTable } from "@/components/approvals/expiry-dry-run-table";
 import { APPROVAL_EXPIRY_DAYS, EXPIRY_SOON_DAYS } from "@/lib/approval-expiry";
 import { isApprovalExpiryEnabled } from "@/lib/approval-expiry-server";
 import { loadExpiryDryRun } from "@/lib/approval-expiry-dry-run";
-import { planExpiryRun } from "@/lib/approval-expiry-run-plan";
+import { runApprovalExpiry } from "@/lib/approval-expiry-run";
+import { itemIdOf } from "@/lib/approval-expiry";
 import { ExpiryControls } from "@/components/approvals/expiry-controls";
 
 export const dynamic = "force-dynamic";
@@ -20,16 +21,23 @@ export default async function ApprovalExpiryPage() {
   if (profile?.role !== "admin") redirect("/dashboard");
 
   const admin = createAdminClient();
-  const [enabled, run] = await Promise.all([isApprovalExpiryEnabled(admin, { fresh: true }), loadExpiryDryRun(admin, profile)]);
+  // The preview is the run itself in dry-run mode: it reads each item, so the count, the total and the
+  // "left for a person" list match what Run now and the nightly run will really do.
+  const [enabled, run, dry] = await Promise.all([
+    isApprovalExpiryEnabled(admin, { fresh: true }),
+    loadExpiryDryRun(admin, profile),
+    runApprovalExpiry(admin, { dryRun: true }),
+  ]);
   const now = run.now;
-  // What the next run would close, worked out the same way the run itself does.
-  const plan = planExpiryRun(run.lapseToday, now);
   const preview = {
-    count: plan.run.length,
-    total: plan.run.reduce((sum, t) => sum + (t.amount ?? 0), 0),
-    skipped: plan.skipped.length,
-    overCap: plan.over_cap,
+    count: dry.expired.length,
+    total: dry.expired.reduce((sum, e) => sum + (e.amount ?? 0), 0),
+    skipped: dry.skipped.length,
+    overCap: dry.left_for_next_run,
   };
+  const skipWhy = new Map(dry.skipped.map((e) => [`${e.kind}:${e.id}`, e.why]));
+  const willClose = run.lapseToday.filter((i) => !skipWhy.has(`${i.kind}:${itemIdOf(i)}`));
+  const leftForPerson = run.lapseToday.filter((i) => skipWhy.has(`${i.kind}:${itemIdOf(i)}`));
 
   return (
     <div className="max-w-6xl space-y-6 p-6 md:p-8">
@@ -62,8 +70,23 @@ export default async function ApprovalExpiryPage() {
 
       <section className="space-y-3">
         <h2 className="text-lg font-semibold">{enabled ? "Lapses on the next run" : "Would lapse today if expiry were on"}</h2>
-        <ExpiryDryRunTable items={run.lapseToday} now={now} empty={`Nothing has waited more than ${APPROVAL_EXPIRY_DAYS} days without being pinned.`} />
+        <ExpiryDryRunTable items={willClose} now={now} empty={`Nothing has waited more than ${APPROVAL_EXPIRY_DAYS} days without being pinned.`} />
       </section>
+
+      {leftForPerson.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Lapsed, but left for a person</h2>
+          <p className="text-sm text-muted-foreground">The run will not close these. Decide them on the Approvals page.</p>
+          <ul className="space-y-1 rounded-xl border bg-card px-4 py-3 text-sm">
+            {leftForPerson.map((i) => (
+              <li key={i.id}>
+                <span className="font-medium">{i.title}</span>
+                <span className="text-muted-foreground"> · {skipWhy.get(`${i.kind}:${itemIdOf(i)}`)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="space-y-3">
         <h2 className="text-lg font-semibold">Lapses within {EXPIRY_SOON_DAYS} days</h2>

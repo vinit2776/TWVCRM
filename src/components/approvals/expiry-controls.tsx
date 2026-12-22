@@ -29,6 +29,8 @@ export function ExpiryControls({ enabled, preview }: { enabled: boolean; preview
   const [confirm, setConfirm] = useState<Pending>(null);
   const [busy, setBusy] = useState<Pending>(null);
   const [result, setResult] = useState<ExpiryRunResult | null>(null);
+  // Set by the admin's own action: a refresh served from a stale settings cache must not flip the switch back.
+  const [on, setOn] = useState(enabled);
 
   async function send(action: Exclude<Pending, null>) {
     setBusy(action);
@@ -47,6 +49,7 @@ export function ExpiryControls({ enabled, preview }: { enabled: boolean; preview
         setResult(json as ExpiryRunResult);
         toast.success(summarizeRun(json as ExpiryRunResult));
       } else {
+        setOn(action === "enable");
         toast.success(action === "enable" ? "Expiry switched on" : "Expiry switched off");
       }
       setConfirm(null);
@@ -64,15 +67,15 @@ export function ExpiryControls({ enabled, preview }: { enabled: boolean; preview
     <div className="space-y-3 rounded-xl border bg-card px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold">Expiry is {enabled ? "on" : "off"}</p>
+          <p className="text-sm font-semibold">Expiry is {on ? "on" : "off"}</p>
           <p className="text-xs text-muted-foreground">
-            {enabled
+            {on
               ? "Lapsed approvals are closed each night at 2:00 am."
               : `Nothing lapses until it is switched on. The next run would close ${willClose}.`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {enabled ? (
+          {on ? (
             <>
               <Button size="sm" onClick={() => setConfirm("run_now")} disabled={busy !== null}>Run now</Button>
               <Button size="sm" variant="outline" onClick={() => setConfirm("disable")} disabled={busy !== null}>Switch off</Button>

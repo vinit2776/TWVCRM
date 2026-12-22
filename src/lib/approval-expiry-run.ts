@@ -129,7 +129,15 @@ async function expireVendorBill(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcom
   const r = await readOne(ctx.admin, "vendor_bills", "id, approval_status, electricity_bill_id, bill_number, created_by", t.id);
   if (!r) return skip("No longer exists");
   if (r.approval_status !== "pending") return ALREADY;
-  if (r.electricity_bill_id) return skip("Lapses with its electricity bill, whose reject also rejects this bill");
+  if (r.electricity_bill_id) {
+    // Normally it lapses with its electricity bill, whose reject also rejects this bill. Once that bill has moved
+    // past draft it never lapses, so say so instead of promising a lapse that will not come.
+    const elec = await readOne(ctx.admin, "electricity_bills", "id, status, rejected_at", s(r.electricity_bill_id));
+    const elecWaiting = elec && elec.status === "draft" && !elec.rejected_at;
+    return skip(elecWaiting
+      ? "Lapses with its electricity bill, whose reject also rejects this bill"
+      : `Needs a person: its electricity bill is already ${elec ? s(elec.status, "decided") : "gone"}, so reject or approve it by hand`);
+  }
   if (ctx.dryRun) return WOULD;
 
   const res = await ctx.admin
