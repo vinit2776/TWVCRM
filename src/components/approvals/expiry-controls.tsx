@@ -105,7 +105,7 @@ export function ExpiryControls({ enabled, preview }: { enabled: boolean; preview
                       as a reject with the reason &ldquo;Expired: not acted on in {APPROVAL_EXPIRY_DAYS} days, please raise again&rdquo;. Rent months become cancelled.
                       Each requester is told.
                     </p>
-                    {preview.skipped > 0 && <p>{preview.skipped} lapsed item{preview.skipped === 1 ? " is" : "s are"} left for a person (listed after a run).</p>}
+                    {preview.skipped > 0 && <p>{preview.skipped} lapsed item{preview.skipped === 1 ? " is" : "s are"} left for a person (listed on this page).</p>}
                     {preview.overCap > 0 && <p>{preview.overCap} more will be closed on the following nights (at most 200 a run).</p>}
                     <p className="font-medium text-red-700">This can&rsquo;t be undone. People will have to raise these again.</p>
                   </>
