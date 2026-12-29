@@ -244,6 +244,10 @@ Billing generation logic is centralised in `src/lib/billing.ts` — used by both
 
 A book's `current_balance` is the sum of its `petty_cash_ledger` rows (migration `00740`). **Never write `petty_cash_books.current_balance` from app code.** Approving/rejecting an expense, issuing cash and paying a vendor bill in cash go through the RPCs `pc_approve_entry`, `pc_reject_entry`, `pc_issue_request`, `pc_debit_book` (service role; row-locked, with an expected-status check so two people can't act on the same stage). A trigger writes an immutable ledger row for every balance change, labelled by the RPC (or "adjustment" if something bypassed them). The statement is on My Book / All Books and shows a balance check.
 
+### Petty cash slips (behind a switch)
+
+`app_settings.petty_cash_slips_enabled` (default `false`) adds **My cash** and **Cash desk** to `/petty-cash`; the older request/expense screens are unchanged. Plan: `docs/plans/petty-cash-advance-revamp.md`. `accounts`/`admin` give a **slip** (cash, UPI or bank transfer; nobody gives to themselves); past `petty_cash_monthly_budget` it waits for an `admin` who is neither the requester nor the receiver. Money moves only through `pc_create_slip` / `pc_decide_slip` / `pc_hand_slip` (service role, one lock). Lines (`bill` / `payment_proof` / `no_bill` / `return`) live in `petty_cash_slip_lines`, not `petty_cash_entries`. Rules: `src/lib/petty-cash-slips.ts`. **Not built yet (phase 2):** Accounts checking lines, accounting heads, Tally posting, pay-backs — so a sent slip cannot be cleared. Do not switch it on in production before then.
+
 ### Procurement → Payment Flow (strict separation)
 
 1. **Procurement** (`/procurement/bills/[id]`): Create bills, attach invoices. `admin` approves/rejects — `manager` cannot (`canApproveOrReject` in `src/app/api/procurement/bills/[id]/route.ts` is `role === "admin"`). **No payment recording here.**

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
+import { canEditLines, canHandleCash, type PcSlipStatus } from "@/lib/petty-cash-slips";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
 import {
   PC_ATTACHMENT_KINDS,
@@ -18,7 +19,19 @@ const SIGNED_URL_SECONDS = 3600;
 const targetSchema = z.object({
   entry_id: z.string().uuid().optional(),
   request_id: z.string().uuid().optional(),
-}).refine((v) => !!v.entry_id !== !!v.request_id, "Give exactly one of entry_id or request_id");
+  slip_line_id: z.string().uuid().optional(),
+}).refine((v) => [v.entry_id, v.request_id, v.slip_line_id].filter(Boolean).length === 1,
+  "Give exactly one of entry_id, request_id or slip_line_id");
+
+/** The slip line a file hangs on, with who holds the slip. */
+async function slipLine(id: string) {
+  const { data } = await createAdminClient().from("petty_cash_slip_lines")
+    .select("id, status, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(id, person_id, status)")
+    .eq("id", id).maybeSingle();
+  if (!data) return null;
+  const slip = (Array.isArray(data.slip) ? data.slip[0] : data.slip) as { id: string; person_id: string | null; status: PcSlipStatus };
+  return { status: data.status as string, slip };
+}
 
 async function currentUser() {
   const supabase = await createClient();
@@ -41,10 +54,17 @@ export async function GET(request: NextRequest) {
 
   const parsed = targetSchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
-  const { entry_id, request_id } = parsed.data;
+  const { entry_id, request_id, slip_line_id } = parsed.data;
+
+  if (slip_line_id) {
+    const line = await slipLine(slip_line_id);
+    if (!line || !(canHandleCash(dbUser.role) || line.slip.person_id === dbUser.id)) {
+      return NextResponse.json({ error: "Not allowed" }, { status: 403 });
+    }
+  }
 
   const canViewAll = ["admin", "manager", "accounts"].includes(dbUser.role);
-  if (!canViewAll) {
+  if (!canViewAll && !slip_line_id) {
     const owned = entry_id
       ? await supabase.from("petty_cash_entries").select("id").eq("id", entry_id).eq("submitted_by", dbUser.id).maybeSingle()
       : await supabase.from("petty_cash_requests").select("id").eq("id", request_id!).eq("created_by", dbUser.id).maybeSingle();
@@ -55,7 +75,7 @@ export async function GET(request: NextRequest) {
     .from("petty_cash_attachments")
     .select("id, kind, file_name, mime_type, size_bytes, uploaded_by, created_at, storage_path, uploader:users!petty_cash_attachments_uploaded_by_fkey(full_name)")
     .order("created_at", { ascending: true });
-  q = entry_id ? q.eq("entry_id", entry_id) : q.eq("request_id", request_id!);
+  q = slip_line_id ? q.eq("slip_line_id", slip_line_id) : entry_id ? q.eq("entry_id", entry_id) : q.eq("request_id", request_id!);
   const { data, error } = await q;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
@@ -88,15 +108,23 @@ export async function POST(request: NextRequest) {
   const target = targetSchema.safeParse({
     entry_id: (form.get("entry_id") as string) || undefined,
     request_id: (form.get("request_id") as string) || undefined,
+    slip_line_id: (form.get("slip_line_id") as string) || undefined,
   });
   if (!target.success) return NextResponse.json({ error: target.error.issues[0].message }, { status: 400 });
-  const { entry_id, request_id } = target.data;
+  const { entry_id, request_id, slip_line_id } = target.data;
 
-  const defaultKind = entry_id ? "receipt" : "payment_proof";
+  const defaultKind = entry_id || slip_line_id ? "receipt" : "payment_proof";
   const kind = z.enum(PC_ATTACHMENT_KINDS).safeParse((form.get("kind") as string) || defaultKind);
   if (!kind.success) return NextResponse.json({ error: "Invalid kind" }, { status: 400 });
 
-  if (entry_id) {
+  let slipId: string | null = null;
+  if (slip_line_id) {
+    const line = await slipLine(slip_line_id);
+    if (!line) return NextResponse.json({ error: "Line not found" }, { status: 404 });
+    const allowed = canEditLines(dbUser.role, dbUser.id, line.slip);
+    if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
+    slipId = line.slip.id;
+  } else if (entry_id) {
     const { data: entry } = await supabase
       .from("petty_cash_entries").select("id, submitted_by, status, withdrawn_at").eq("id", entry_id).single();
     if (!entry) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
@@ -119,7 +147,7 @@ export async function POST(request: NextRequest) {
 
   const admin = createAdminClient();
   const countQ = admin.from("petty_cash_attachments").select("id", { count: "exact", head: true });
-  const { count } = await (entry_id ? countQ.eq("entry_id", entry_id) : countQ.eq("request_id", request_id!));
+  const { count } = await (slip_line_id ? countQ.eq("slip_line_id", slip_line_id) : entry_id ? countQ.eq("entry_id", entry_id) : countQ.eq("request_id", request_id!));
   if ((count ?? 0) >= PC_ATTACHMENT_MAX_FILES) {
     return NextResponse.json({ error: `You can attach up to ${PC_ATTACHMENT_MAX_FILES} files. Remove one first.` }, { status: 400 });
   }
@@ -133,7 +161,7 @@ export async function POST(request: NextRequest) {
   }
 
   const base = safeFileName(file.name).replace(/\.[^.]*$/, "");
-  const path = `petty-cash/${entry_id ? "entry" : "request"}/${entry_id ?? request_id}/${Date.now()}-${base}.${normalized.ext}`;
+  const path = `petty-cash/${slip_line_id ? "slip-line" : entry_id ? "entry" : "request"}/${slip_line_id ?? entry_id ?? request_id}/${Date.now()}-${base}.${normalized.ext}`;
 
   const { error: uploadError } = await admin.storage
     .from(BUCKET)
@@ -145,6 +173,7 @@ export async function POST(request: NextRequest) {
     .insert({
       entry_id: entry_id ?? null,
       request_id: request_id ?? null,
+      slip_line_id: slip_line_id ?? null,
       kind: kind.data,
       storage_path: path,
       file_name: `${base}.${normalized.ext}`,
@@ -160,8 +189,8 @@ export async function POST(request: NextRequest) {
   }
 
   logAudit(supabase, {
-    entityType: entry_id ? "pc_entry" : "pc_request",
-    entityId: (entry_id ?? request_id)!,
+    entityType: slipId ? "pc_slip" : entry_id ? "pc_entry" : "pc_request",
+    entityId: (slipId ?? entry_id ?? request_id)!,
     action: "update",
     performedBy: dbUser.id,
     changes: { attachment_added: { old: null, new: row.file_name } },

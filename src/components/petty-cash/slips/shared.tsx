@@ -1,0 +1,170 @@
+"use client";
+
+import { useState } from "react";
+import { Paperclip } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { AttachmentDialog } from "@/components/petty-cash/attachments";
+import { useFetch } from "@/hooks/use-fetch";
+import {
+  PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, PC_NO_BILL_FLAG_AMOUNT, PC_SLIP_METHOD_LABELS,
+  canEditLines, slipFigures, type PcLineKind, type PcSlip, type PcSlipLine,
+} from "@/lib/petty-cash-slips";
+import { formatCurrency, formatDate } from "@/lib/utils";
+
+export interface SlipViewer { id: string; role: string; full_name: string }
+export interface SlipPerson { id: string; full_name: string; phone: string | null; role: string }
+export interface SlipsResponse {
+  enabled: boolean;
+  viewer: SlipViewer;
+  today: string;
+  dueDays: number;
+  slips: PcSlip[];
+  budget?: { limit: number; used: number };
+  people?: SlipPerson[];
+}
+
+export function useSlips(scope: "mine" | "all") {
+  return useFetch<SlipsResponse | null>("/api/petty-cash/slips", {
+    params: { scope },
+    initialData: null,
+    // The route returns the payload itself, not {data: …}.
+    select: (json) => json as unknown as SlipsResponse,
+  });
+}
+
+/** JSON call that throws the server's own message, so toasts say what actually went wrong. */
+export async function send<T = unknown>(url: string, method: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || "Something went wrong. Try again.");
+  return json as T;
+}
+
+const KIND_TONE: Record<PcLineKind, string> = {
+  bill: "bg-green-100 text-green-800",
+  payment_proof: "bg-blue-100 text-blue-800",
+  no_bill: "bg-amber-100 text-amber-800",
+  return: "bg-gray-100 text-gray-700",
+};
+
+export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }) {
+  const f = slipFigures(slip, today);
+  const chip = (text: string, tone: string) => <Badge variant="secondary" className={`text-xs ${tone}`}>{text}</Badge>;
+  if (slip.status === "waiting_admin") return chip("Waiting for admin", "bg-amber-100 text-amber-800");
+  if (slip.status === "ready") return chip("Approved · hand over", "bg-blue-100 text-blue-800");
+  if (slip.status === "rejected") return chip("Rejected by admin", "bg-red-100 text-red-800");
+  if (slip.status === "cancelled") return chip("Cancelled", "bg-gray-100 text-gray-600");
+  if (slip.status === "cleared") return chip("Cleared", "bg-green-100 text-green-800");
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {f.overdue
+        ? chip(`Overdue: ${formatCurrency(f.toSend)}`, "bg-red-100 text-red-800")
+        : f.toSend > 0 && chip("Waiting on staff", "bg-amber-100 text-amber-800")}
+      {f.sent > 0 && chip(`With Accounts ${formatCurrency(f.sent)}`, "bg-blue-100 text-blue-800")}
+    </span>
+  );
+}
+
+export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string; you?: boolean }) {
+  const f = slipFigures(slip, today);
+  const pct = (v: number) => `${Math.min(100, (v / slip.amount) * 100)}%`;
+  return (
+    <div className="space-y-1">
+      <div className="h-2 rounded-full bg-muted overflow-hidden flex">
+        <div className="bg-green-600" style={{ width: pct(f.accepted) }} />
+        <div className="bg-blue-500" style={{ width: pct(Math.min(f.sent, slip.amount - f.accepted)) }} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Given {formatCurrency(slip.amount)}
+        {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
+        {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
+        {f.draft > 0 && ` · added but not sent ${formatCurrency(f.draft)}`}
+        {" · "}
+        <strong className="text-foreground">
+          {f.toSend > 0 ? `${you ? "you still need to send" : "staff still to send"} ${formatCurrency(f.toSend)}` : "nothing more to send"}
+        </strong>
+      </p>
+    </div>
+  );
+}
+
+export function slipSubtitle(slip: PcSlip): string {
+  if (!slip.given_at) return `${slip.slip_number} · raised by ${slip.created_by_name ?? "Accounts"} · not handed over yet`;
+  const how = slip.method === "cash" ? "in cash" : `by ${PC_SLIP_METHOD_LABELS[slip.method]}, ref ${slip.reference}`;
+  return `${slip.slip_number} · given ${formatDate(slip.given_at)} by ${slip.given_by_name ?? "Accounts"} ${how} · send bills by ${formatDate(slip.due_date)}`;
+}
+
+/** The lines on a slip, each with its proof and, when allowed, Remove. */
+export function SlipLines({
+  slip, viewer, onChanged,
+}: { slip: PcSlip; viewer: SlipViewer; onChanged: () => void }) {
+  const [proofOf, setProofOf] = useState<PcSlipLine | null>(null);
+  const editable = canEditLines(viewer.role, viewer.id, slip).ok;
+  const open = (l: PcSlipLine) => editable && (l.status === "draft" || l.status === "sent_back");
+
+  const remove = async (l: PcSlipLine) => {
+    if (!window.confirm(`Remove "${l.description}" (${formatCurrency(l.amount)})?`)) return;
+    try {
+      await send(`/api/petty-cash/slips/${slip.id}/lines/${l.id}`, "DELETE");
+      onChanged();
+    } catch (e) {
+      const { toast } = await import("sonner");
+      toast.error(e instanceof Error ? e.message : "Could not remove");
+    }
+  };
+
+  if (!slip.lines.length) return <p className="text-sm text-muted-foreground">Nothing added yet.</p>;
+  return (
+    <ul className="divide-y">
+      {slip.lines.map((l) => (
+        <li key={l.id} className="flex flex-wrap items-start justify-between gap-2 py-2 text-sm">
+          <div className="min-w-0">
+            <p>
+              {l.description} <Badge variant="secondary" className={`text-xs ${KIND_TONE[l.kind]}`}>{PC_LINE_KIND_LABELS[l.kind]}</Badge>
+            </p>
+            {l.no_bill_reason && <p className="text-xs text-muted-foreground">Why no bill: {l.no_bill_reason}</p>}
+            {l.reference && <p className="text-xs text-muted-foreground">Transfer ref {l.reference}</p>}
+            {l.kind === "no_bill" && l.amount > PC_NO_BILL_FLAG_AMOUNT && (
+              <p className="text-xs text-amber-700">Above {formatCurrency(PC_NO_BILL_FLAG_AMOUNT)} with no bill. Accounts will look closely.</p>
+            )}
+            {(l.kind === "bill" || l.kind === "payment_proof") && l.attachment_count === 0 && (
+              <p className="text-xs text-amber-700">No photo attached. Press &quot;Add photo&quot; to attach it.</p>
+            )}
+            {l.review_note && l.status === "sent_back" && <p className="text-xs text-red-600">Accounts says: {l.review_note}</p>}
+            {(l.kind === "bill" || l.kind === "payment_proof") && (
+              <Button size="sm" variant="ghost" className="h-7 px-1 text-xs" onClick={() => setProofOf(l)}>
+                <Paperclip className="h-3 w-3 mr-1" />
+                {l.attachment_count > 0 ? `View (${l.attachment_count})` : "Add photo"}
+              </Button>
+            )}
+          </div>
+          <div className="text-right">
+            <p className="font-semibold">{formatCurrency(l.amount)}</p>
+            <p className="text-xs text-muted-foreground">{PC_LINE_STATUS_LABELS[l.status]}</p>
+            {open(l) && (
+              <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => remove(l)}>Remove</button>
+            )}
+          </div>
+        </li>
+      ))}
+      {proofOf && (
+        <AttachmentDialog
+          open
+          onOpenChange={(o) => { if (!o) { setProofOf(null); onChanged(); } }}
+          title={proofOf.description}
+          description="The bill, or a screenshot of the payment."
+          target={{ slipLineId: proofOf.id }}
+          canAdd={open(proofOf)}
+          canRemove={() => open(proofOf)}
+          addLabel="Add a photo or PDF"
+          emptyText="Nothing is attached to this line."
+        />
+      )}
+    </ul>
+  );
+}
