@@ -2523,6 +2523,44 @@ const GRID_CELL_COLOR = {
   'On Leave': '#F3E5F5',
   'Upcoming': 'transparent',
 };
+// Legend printed under each report's CSV, since the page's own explanations don't
+// travel with the file. Each lists only what that report can actually show — a day
+// with any punch appears in Punch-In Detail as times, never as a bare HD/MC/AC/PE.
+const LEGEND_STATUS_TEXT = {
+  'Missed Checkout': 'Missed Check-out (counts as Half Day)',
+  'Active': 'Active (in progress)',
+};
+function statusLegend(...statuses) {
+  return statuses.map(status => [MUSTER_STATUS_CODE[status], LEGEND_STATUS_TEXT[status] || status]);
+}
+const REPORT_CSV_LEGENDS = {
+  muster: [
+    ...statusLegend('Present', 'Late', 'Half Day', 'Missed Checkout', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error'),
+    ['Present Count', 'How many employees showed up that day'],
+  ],
+  punchInDetail: [
+    ['09:21-18:35', 'Check-in and check-out time'],
+    ['L 09:55-18:35', 'Late'],
+    ['09:21-?', 'No check-out: still working today, or a Punch Error on a past day'],
+    ['MC 09:21-?', 'Missed Check-out (counts as Half Day)'],
+    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave'),
+  ],
+  hoursWorked: [
+    ['09:05', 'Hours worked that day (HH:MM), check-in to check-out minus breaks'],
+    ['MC 09:05', 'Missed Check-out: hours counted only up to the shift end, and the day counts as Half Day until a correction is approved'],
+    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error'),
+  ],
+  punchInSummary: [
+    ['Half Day', 'Includes uncorrected missed check-outs'],
+    ['Missed Check-outs', 'Every day the employee forgot to check out, including ones later corrected'],
+    ['Corrections Used', `Pending and approved requests against the monthly limit of ${CORRECTION_MONTHLY_LIMIT}`],
+    // Written as the cell reads: a leading "+" would pick up csvField's apostrophe.
+    [`1 / ${CORRECTION_MONTHLY_LIMIT} + full day`, 'The one full-day correction is used too'],
+  ],
+  leave: [
+    ['Unpaid Days', `Casual or Sick Leave beyond ${MONTHLY_PAID_LEAVE_CAP} paid day each per month`],
+  ],
+};
 // Present/Late/Half Day/Active all mean "showed up in some form" for headcount purposes.
 const MUSTER_PRESENT_STATUSES = new Set(['Present', 'Late', 'Half Day', 'Missed Checkout', 'Active']);
 
@@ -6334,8 +6372,11 @@ function csvField(value) {
   const s = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-function toCsv(headers, rows) {
-  return [headers, ...rows].map(row => row.map(csvField).join(',')).join('\r\n') + '\r\n';
+// The legend goes below the data, after a blank row, so the headings stay in row 1 and
+// sorting or filtering the table in Excel leaves the legend alone.
+function toCsv(headers, rows, legend = []) {
+  const legendRows = legend.length ? [[], ['Legend'], ...legend] : [];
+  return [headers, ...rows, ...legendRows].map(row => row.map(csvField).join(',')).join('\r\n') + '\r\n';
 }
 // The charset header only helps a browser rendering the response; a file saved to
 // disk and opened in Excel is read with the machine's own codepage instead, which
@@ -8516,7 +8557,8 @@ async function handleRequest(req, res) {
     const dayHeaders = Array.from({ length: grid.daysInMonth }, (_, i) => String(i + 1));
     const csv = toCsv(
       ['Employee ID', 'Name', ...dayHeaders, 'Total'],
-      grid.rows.map(r => [r.id, r.name, ...r.cells.map(c => c.text), r.total])
+      grid.rows.map(r => [r.id, r.name, ...r.cells.map(c => c.text), r.total]),
+      REPORT_CSV_LEGENDS.hoursWorked
     );
     await logAdminAction(user.username, 'download_report', 'hours_worked_report', monthStr, '');
     return sendCsv(res, `hours-worked-${monthStr}.csv`, csv);
@@ -8528,7 +8570,8 @@ async function handleRequest(req, res) {
     const rows = computePunchInReport(await computeMonthlyStatusGrid(year, month));
     const csv = toCsv(
       ['Employee ID', 'Name', 'Present', 'Late', 'Half Day', 'Absent', 'Total Hours Worked', 'Overtime Hours', 'Missed Check-outs', 'Corrections Used'],
-      rows.map(r => [r.id, r.name, r.present, r.late, r.halfDay, r.absent, r.totalHours, r.overtimeHours, r.missedCheckouts, r.correctionsUsed])
+      rows.map(r => [r.id, r.name, r.present, r.late, r.halfDay, r.absent, r.totalHours, r.overtimeHours, r.missedCheckouts, r.correctionsUsed]),
+      REPORT_CSV_LEGENDS.punchInSummary
     );
     await logAdminAction(user.username, 'download_report', 'punch_in_report', monthStr, '');
     return sendCsv(res, `punch-in-report-${monthStr}.csv`, csv);
@@ -8541,7 +8584,8 @@ async function handleRequest(req, res) {
     const dayHeaders = Array.from({ length: grid.daysInMonth }, (_, i) => String(i + 1));
     const csv = toCsv(
       ['Employee ID', 'Name', ...dayHeaders],
-      grid.rows.map(r => [r.id, r.name, ...r.cells.map(c => c.text)])
+      grid.rows.map(r => [r.id, r.name, ...r.cells.map(c => c.text)]),
+      REPORT_CSV_LEGENDS.punchInDetail
     );
     await logAdminAction(user.username, 'download_report', 'punch_in_detail_report', monthStr, '');
     return sendCsv(res, `punch-in-detail-${monthStr}.csv`, csv);
@@ -8553,7 +8597,8 @@ async function handleRequest(req, res) {
     const rows = await computeLeaveReport(year, month);
     const csv = toCsv(
       ['Employee ID', 'Name', ...LEAVE_TYPES, 'Total Days', 'Unpaid Days'],
-      rows.map(r => [r.id, r.name, ...LEAVE_TYPES.map(t => r.perType[t] || 0), r.totalDays, r.unpaidDays])
+      rows.map(r => [r.id, r.name, ...LEAVE_TYPES.map(t => r.perType[t] || 0), r.totalDays, r.unpaidDays]),
+      REPORT_CSV_LEGENDS.leave
     );
     await logAdminAction(user.username, 'download_report', 'leave_report', monthStr, '');
     return sendCsv(res, `leave-report-${monthStr}.csv`, csv);
@@ -8569,7 +8614,8 @@ async function handleRequest(req, res) {
       [
         ...muster.rows.map(r => [r.id, r.name, ...r.cells.map(c => c.code), r.presentDays]),
         ['', 'Present Count', ...muster.dailyPresentCounts, ''],
-      ]
+      ],
+      REPORT_CSV_LEGENDS.muster
     );
     await logAdminAction(user.username, 'download_report', 'muster_report', monthStr, '');
     return sendCsv(res, `muster-report-${monthStr}.csv`, csv);
@@ -8932,6 +8978,9 @@ module.exports.csvField = csvField;
 // Exported for the unit tests — pure, no server needed.
 module.exports.safeLoginUsername = safeLoginUsername;
 module.exports.sendCsv = sendCsv;
+module.exports.toCsv = toCsv;
+module.exports.REPORT_CSV_LEGENDS = REPORT_CSV_LEGENDS;
+module.exports.MUSTER_STATUS_CODE = MUSTER_STATUS_CODE;
 // Exported for the unit tests — the settings' own parse/validate are pure.
 module.exports.SETTING_DEFS_BY_KEY = SETTING_DEFS_BY_KEY;
 module.exports.apiReadScope = apiReadScope;
