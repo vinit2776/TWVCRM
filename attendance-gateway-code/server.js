@@ -47,12 +47,18 @@ const {
   formatEmployeeId, parseEmployeeNumber, nextEmployeeNumber, renameEmployeeStatements,
 } = require('./employee-ids');
 const LOGIN_CODES = require('./login-codes');
+const {
+  LEAVING_REASONS, isDate, addDays, dayText, hasLeft, employedOn, employedBetween,
+  markAsLeftStatement, returnStatement, settleStatements, leaversToSettle, pendingRequestsOf, daysPunchedAfter,
+  recordCounts, deleteBlocker, deleteStatements,
+} = require('./employment');
 
 // Two roles have full run of the app — 'admin' and 'manager' are equivalent almost
 // everywhere, including settings and password resets. The main distinction is
 // "management" vs. "employee", which is what isManagementRole below is for.
 //
-// The Activity Log is the one exception (isAdminRole). It records what every person
+// Deleting an employee for good is admin-only, because it can't be undone. The other
+// exception (isAdminRole) is the Activity Log. It records what every person
 // in the app does, managers included, so a manager who could read it could check
 // who had been looking at their own record. The main CRM draws the same line — its
 // audit trail is admin-only (src/app/api/audit-logs/route.ts) — and this matches it.
@@ -547,7 +553,8 @@ function deviceBranch() {
 // branches counts towards each; someone at all of them counts towards none.
 async function employeeCountsByBranch() {
   const counts = {};
-  for (const e of await db.prepare('SELECT branch FROM employees').all()) {
+  // People who have left don't hold a branch open: nobody can move them to another one.
+  for (const e of await currentEmployees()) {
     for (const name of employeeBranches(e.branch).names) counts[name] = (counts[name] || 0) + 1;
   }
   return counts;
@@ -1104,7 +1111,8 @@ async function sendAfterResponse(sending) {
   await sending;
 }
 // Emails a login code if this ID has a confirmed address. Returns an i18n error key when
-// too many were asked for, else null, and never says whether one was sent.
+// too many were asked for or the person has left, else null, and otherwise never says
+// whether one was sent.
 const loginIdKey = (username) => LOGIN_CODES.hashRequestToken(username.trim().toUpperCase());
 async function requestLoginCode(username, ip, requestToken) {
   const now = Date.now();
@@ -1118,14 +1126,15 @@ async function requestLoginCode(username, ip, requestToken) {
   }
   const account = await accountByUsername(username);
   const employee = account && account.employee_id ? await getEmployee(account.employee_id) : null;
-  const to = (employee && employee.confirmed_email) || '';
+  const closed = hasLeft(employee, todayStr());
+  const to = (!closed && employee && employee.confirmed_email) || '';
   const code = LOGIN_CODES.generateCode();
   await db.prepare("INSERT INTO login_codes (kind, user_id, id_key, code_hash, request_hash, ip, created_at, expires_at) VALUES ('email', ?, ?, ?, ?, ?, ?, ?)")
     .run(to ? account.id : 0, idKey, hashPassword(code), LOGIN_CODES.hashRequestToken(requestToken), ip, now, now + LOGIN_CODES.CODE_TTL_MS);
   // Not waited for on Vercel: a slow email service would make the response for an ID with
   // an email slower than the 1.5s floor, and give away which IDs have one.
   if (to) await sendAfterResponse(sendAccountEmail(to, LOGIN_CODES.loginCodeEmail(langOf(account), { username: account.username, code }), employee.id));
-  return null;
+  return closed ? 'auth.error_closed' : null;
 }
 // Returns { account } or { error: i18n key }. Accepts any live code emailed to this browser
 // (an earlier one may arrive last) and any live one from a manager.
@@ -1144,6 +1153,7 @@ async function checkLoginCode(username, typed, requestToken) {
     const claim = await db.prepare('UPDATE login_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').run(now, match.id);
     if (claim.changes) {
       await voidLoginCodes(account.id);
+      if (hasLeft(await getEmployee(account.employee_id), todayStr())) return { error: 'auth.error_closed' };
       return { account };
     }
   }
@@ -1351,6 +1361,10 @@ async function init() {
   // The address its owner has confirmed with a code, and the only one a password reset
   // link is sent to. Differs from `email` while a new address is waiting to be confirmed.
   try { await db.exec('ALTER TABLE employees ADD COLUMN confirmed_email TEXT'); } catch { /* already exists */ }
+  // Leaving and coming back; see employment.js.
+  for (const col of ['last_day TEXT', 'login_stopped INTEGER NOT NULL DEFAULT 0', 'left_reason TEXT', 'handover_to TEXT', 'left_settled INTEGER NOT NULL DEFAULT 0', 'away_periods TEXT']) {
+    try { await db.exec(`ALTER TABLE employees ADD COLUMN ${col}`); } catch { /* already exists */ }
+  }
   // Employee-chosen UI language (English/Tamil) — admin accounts never set this away
   // from the default, since the toggle only renders for role 'employee'.
   try { await db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en'"); } catch { /* already exists */ }
@@ -2216,6 +2230,7 @@ const OVERTIME_ROUND_MINUTES = 15; // ignore anything under a quarter-hour past 
 // (authorized/unauthorized hours worked beyond the shift), not an attendance status,
 // so it never overrides or interacts with Late/Half Day/Present.
 async function computeOvertimeMinutes(employee, dateStr, fetchPunches = getPunchesForDay) {
+  if (!employedOn(employee, dateStr)) return 0;
   const dayPunches = await fetchPunches(employee.id, dateStr);
   const punches = effectivePunches(dayPunches);
   // Unresolved day (no punches, or an odd count — still "in progress" or a punch error):
@@ -2439,7 +2454,7 @@ async function computeMonthlyStatusGrid(year, month) {
     `${year}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`,
     `${year}-${monthStr}`,
   );
-  const perEmployee = await Promise.all(snapshot.employees.map(async employee => {
+  const perEmployee = await Promise.all(employedInMonth(snapshot.employees, year, month).map(async employee => {
     const statuses = await Promise.all(dateStrs.map(dateStr => snapshot.computeDayStatus(employee.id, dateStr)));
     const overtimeMinutesByDay = await Promise.all(dateStrs.map(dateStr => snapshot.computeOvertimeMinutes(employee, dateStr)));
     const corrections = snapshot.correctionsFor(employee.id, `${year}-${monthStr}`);
@@ -2462,7 +2477,7 @@ function computePunchInReport(grid) {
     const usage = summarizeCorrectionUsage(corrections);
     const overtimeMinutes = overtimeMinutesByDay.reduce((sum, m) => sum + m, 0);
     return {
-      id: employee.id, name: employee.name, present, late, halfDay, absent, missedCheckouts,
+      id: employee.id, name: employee.name, lastDay: employee.last_day, present, late, halfDay, absent, missedCheckouts,
       correctionsUsed: `${usage.used} / ${CORRECTION_MONTHLY_LIMIT}${usage.fullDayUsed ? ' + full day' : ''}`,
       correctionsOverLimit: usage.used > CORRECTION_MONTHLY_LIMIT,
       totalHours: Math.round(totalHours * 100) / 100,
@@ -2475,24 +2490,26 @@ async function computeLeaveReport(year, month) {
   const monthStr = String(month).padStart(2, '0');
   const monthStart = `${year}-${monthStr}-01`;
   const monthEnd = `${year}-${monthStr}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
-  const employees = await allEmployees();
+  const employees = employedInMonth(await allEmployees(), year, month);
   const rows = await Promise.all(employees.map(async employee => {
+    // Leave approved for after their last day was never taken.
+    const lastCounted = employee.last_day && employee.last_day < monthEnd ? employee.last_day : monthEnd;
     const requests = await db.prepare(
       "SELECT leave_type, start_date, end_date FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ?"
-    ).all(employee.id, monthEnd, monthStart);
+    ).all(employee.id, lastCounted, monthStart);
     const perType = {};
     for (const type of LEAVE_TYPES) perType[type] = 0;
     for (const r of requests) {
       // Clip the request to the report month — a leave spanning month-end shouldn't
       // count days that fall outside the month being reported.
       const clippedStart = r.start_date < monthStart ? monthStart : r.start_date;
-      const clippedEnd = r.end_date > monthEnd ? monthEnd : r.end_date;
+      const clippedEnd = r.end_date > lastCounted ? lastCounted : r.end_date;
       perType[r.leave_type] = (perType[r.leave_type] || 0) + await countLeaveDays(clippedStart, clippedEnd);
     }
     const totalDays = Object.values(perType).reduce((sum, v) => sum + v, 0);
     // Casual/Sick beyond the monthly paid cap is unpaid — see MONTHLY_PAID_LEAVE_TYPES.
     const unpaidDays = MONTHLY_PAID_LEAVE_TYPES.reduce((sum, t) => sum + Math.max(0, (perType[t] || 0) - MONTHLY_PAID_LEAVE_CAP), 0);
-    return { id: employee.id, name: employee.name, perType, totalDays, unpaidDays };
+    return { id: employee.id, name: employee.name, lastDay: employee.last_day, perType, totalDays, unpaidDays };
   }));
   return rows;
 }
@@ -2508,7 +2525,7 @@ function formatHHMM(timestamp) {
 const MUSTER_STATUS_CODE = {
   'Present': 'P', 'Late': 'L', 'Half Day': 'HD', 'Absent': 'A',
   'Week Off': 'WO', 'Holiday': 'H', 'Punch Error': 'PE', 'Active': 'AC', 'On Leave': 'OL',
-  'Missed Checkout': 'MC',
+  'Missed Checkout': 'MC', 'Not Employed': '–',
 };
 const GRID_CELL_COLOR = {
   'Present': '#E8F5E9',
@@ -2522,6 +2539,7 @@ const GRID_CELL_COLOR = {
   'Active': '#E3F2FD',
   'On Leave': '#F3E5F5',
   'Upcoming': 'transparent',
+  'Not Employed': 'transparent',
 };
 // Present/Late/Half Day/Active all mean "showed up in some form" for headcount purposes.
 const MUSTER_PRESENT_STATUSES = new Set(['Present', 'Late', 'Half Day', 'Missed Checkout', 'Active']);
@@ -2547,7 +2565,7 @@ function computePunchInGrid(grid) {
     // Days after today (rest of the month) have no status yet — pad so every row
     // still has one cell per calendar day, matching the header.
     while (cells.length < grid.daysInMonth) cells.push({ text: '', status: 'Upcoming' });
-    return { id: employee.id, name: employee.name, cells };
+    return { id: employee.id, name: employee.name, lastDay: employee.last_day, cells };
   });
   return { daysInMonth: grid.daysInMonth, rows };
 }
@@ -2568,7 +2586,7 @@ function computeWorkingHoursGrid(grid) {
       return { text: MUSTER_STATUS_CODE[status.status] ?? status.status, status: status.status };
     });
     while (cells.length < grid.daysInMonth) cells.push({ text: '', status: 'Upcoming' });
-    return { id: employee.id, name: employee.name, cells, total: formatHoursAsClock(totalMinutes / 60) };
+    return { id: employee.id, name: employee.name, lastDay: employee.last_day, cells, total: formatHoursAsClock(totalMinutes / 60) };
   });
   return { daysInMonth: grid.daysInMonth, rows };
 }
@@ -2585,7 +2603,7 @@ function computeMusterReport(grid) {
     });
     const presentDays = cells.filter(c => MUSTER_PRESENT_STATUSES.has(c.status)).length;
     while (cells.length < grid.daysInMonth) cells.push({ code: '', status: 'Upcoming' });
-    return { id: employee.id, name: employee.name, cells, presentDays };
+    return { id: employee.id, name: employee.name, lastDay: employee.last_day, cells, presentDays };
   });
   return { daysInMonth: grid.daysInMonth, rows, dailyPresentCounts };
 }
@@ -2660,6 +2678,7 @@ async function performAutoCheckout({ employeeId = null, now = new Date() } = {})
   for (const emp of employees) {
     const mine = byEmployee.get(emp.id) || [];
     for (const dateStr of dateStrs) {
+      if (!employedOn(emp, dateStr)) continue;
       const dayPunches = mine.filter(p => p.timestamp.startsWith(dateStr));
       const dueTs = autoCheckoutDue(emp, dateStr, dayPunches, shiftRules(), nowTs);
       if (dueTs && await recordPunch(emp.id, dueTs, 'out', 'auto', 'auto-checkout')) {
@@ -2676,6 +2695,7 @@ async function performAutoCheckout({ employeeId = null, now = new Date() } = {})
   return closed;
 }
 async function runScheduledAutoCheckout() {
+  try { await settleLeavers(); } catch (err) { console.error('settling leavers failed:', err.message); }
   const closed = await performAutoCheckout();
   return { outcome: 'ran', closed };
 }
@@ -2692,7 +2712,7 @@ async function sendRequestAlert(table, id) {
     if (!CONFIG.RESEND_API_KEY) return;
     request = await REQUEST_ALERTS.requestForAlert(db, table, id, todayStr());
     if (!request) return;
-    const to = REQUEST_ALERTS.alertRecipients(await REQUEST_ALERTS.approverAccounts(db), parseRecipients(CONFIG.REQUEST_ALERT_EXTRA_EMAILS) || [], request.employeeId);
+    const to = REQUEST_ALERTS.alertRecipients(await REQUEST_ALERTS.approverAccounts(db, todayStr()), parseRecipients(CONFIG.REQUEST_ALERT_EXTRA_EMAILS) || [], request.employeeId);
     if (to.length === 0) return;
     await sendEmail({ apiKey: CONFIG.RESEND_API_KEY, from: CONFIG.REPORT_EMAIL_FROM, to, ...REQUEST_ALERTS.alertEmail(request, APP_URL) });
   } catch (err) {
@@ -2705,7 +2725,7 @@ async function sendRequestAlert(table, id) {
 }
 // Who the alerts reach, so an account with no email doesn't go unnoticed.
 async function renderRequestAlertsCard() {
-  const accounts = await REQUEST_ALERTS.approverAccounts(db);
+  const accounts = await REQUEST_ALERTS.approverAccounts(db, todayStr());
   const missing = accounts.filter(a => !a.email);
   const rows = accounts.filter(a => a.email).map(a => `<li>${escapeHtml(a.name)}, ${escapeHtml(a.email)}</li>`).join('');
   return `
@@ -2837,6 +2857,7 @@ const STATUS_STYLE = {
   'Active':      { fg: '#1565C0', bg: '#E3F2FD' },
   'Upcoming':    { fg: '#9E9E9E', bg: '#FAFAFA' },
   'On Leave':    { fg: '#6A1B9A', bg: '#F3E5F5' },
+  'Not Employed': { fg: '#616161', bg: '#F0F0F0' },
 };
 // `label`, when given, is already caller-composed display text (e.g. a holiday name or
 // "Pending (14:00)") and is used verbatim — only the bare status word (the fallback when
@@ -2952,6 +2973,26 @@ async function allEmployees() {
   return await db.prepare('SELECT * FROM employees ORDER BY id').all();
 }
 
+// Everyone still working here. allEmployees() also has the people who have left, for
+// records, reports and names in history.
+async function currentEmployees() {
+  const today = todayStr();
+  return (await allEmployees()).filter(e => !hasLeft(e, today));
+}
+// Everyone who worked here at some point in the month, so someone who left partway
+// through stays in that month's figures.
+function employedInMonth(employees, year, month) {
+  const prefix = `${year}-${String(month).padStart(2, '0')}`;
+  return employees.filter(e => employedBetween(e, `${prefix}-01`, `${prefix}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`));
+}
+// Finishes off anyone whose last working day is over (see settleStatements). Runs with
+// the 5-minute auto punch-out schedule, and when the employee list is opened.
+async function settleLeavers() {
+  for (const employee of await leaversToSettle(db, todayStr())) {
+    await db.batch(settleStatements(employee, formatTimestamp(new Date()), Date.now()));
+  }
+}
+
 const ACCOUNT_ROLES = ['employee', 'manager'];
 
 // Employee-linked accounts only ('admin' has employee_id = null and is never reached
@@ -2968,8 +3009,10 @@ async function accountRoleForEmployee(employeeId) {
 }
 
 async function employeeSwitcher(currentId, basePath) {
-  const options = (await allEmployees()).map(e =>
-    `<option value="${escapeHtml(e.id)}" ${e.id === currentId ? 'selected' : ''}>${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`
+  const today = todayStr();
+  // Someone who has left is listed only while their own page is open.
+  const options = (await allEmployees()).filter(e => e.id === currentId || !hasLeft(e, today)).map(e =>
+    `<option value="${escapeHtml(e.id)}" ${e.id === currentId ? 'selected' : ''}>${escapeHtml(e.name)} (${escapeHtml(e.id)})${hasLeft(e, today) ? ', left' : ''}</option>`
   ).join('');
   return `<select onchange="location.href='${basePath}?employee_id=' + this.value" style="font-size:0.95em;padding:6px 10px;border-radius:6px;border:1px solid #D0D5DA;">${options}</select>`;
 }
@@ -3805,7 +3848,7 @@ async function renderCalendar(employee, year, month, user) {
     const isToday = dateStr === todayStr();
     // Same punches computeDayStatus counts: first is the check-in, last the check-out
     // (only once they pair up).
-    const dayPunches = monthPunches.filter(p => p.timestamp.startsWith(dateStr));
+    const dayPunches = status.status === 'Not Employed' ? [] : monthPunches.filter(p => p.timestamp.startsWith(dateStr));
     const punches = effectivePunches(dayPunches);
     const breaks = monthBreaks.filter(b => b.start_ts.startsWith(dateStr));
     const checkIn = punches[0];
@@ -3859,7 +3902,7 @@ async function renderCalendar(employee, year, month, user) {
   const nextYear = month === 12 ? year + 1 : year;
   const monthName = t(lang, `calendar.month.${month}`);
 
-  const legend = Object.keys(STATUS_STYLE).map(status => `
+  const legend = Object.keys(STATUS_STYLE).filter(s => s !== 'Not Employed' || dayStatuses.some(d => d.status === s)).map(status => `
     <span style="display:inline-flex;align-items:center;gap:5px;font-size:0.8em;margin-right:14px;margin-bottom:6px;">
       <span style="width:10px;height:10px;border-radius:50%;background:${STATUS_STYLE[status].dot || STATUS_STYLE[status].fg};display:inline-block;"></span>${t(lang, `status.${status}`)}
     </span>`).join('') + `
@@ -5176,7 +5219,8 @@ async function renderAdminCorrections(requests, user, error) {
 async function renderAdminOvertime(requests, hoursReportRows, user, error) {
   const pending = requests.filter(r => r.status === 'pending');
   const history = requests.filter(r => r.status !== 'pending');
-  const employeeOptions = (await allEmployees()).map(e =>
+  const now = new Date();
+  const employeeOptions = employedInMonth(await allEmployees(), now.getFullYear(), now.getMonth() + 1).map(e =>
     `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`
   ).join('');
 
@@ -5262,12 +5306,15 @@ async function renderAdminOvertime(requests, hoursReportRows, user, error) {
 // Days with at least one deviation punch, newest first, with any manager decision.
 // pending: only undecided days (any date); otherwise only decided days in [from, to].
 async function getDeviationDays({ pending, from = null, to = null }) {
-  return await db.prepare(
+  const rows = await db.prepare(
     `SELECT DISTINCT p.employee_id, substr(p.timestamp, 1, 10) AS date, r.decision, r.reviewed_by, r.reviewed_at
      FROM punches p LEFT JOIN deviation_reviews r ON r.employee_id = p.employee_id AND r.date = substr(p.timestamp, 1, 10)
      WHERE p.deviation = 1 AND ${pending ? 'r.decision IS NULL' : 'r.decision IS NOT NULL AND substr(p.timestamp, 1, 10) BETWEEN ? AND ?'}
      ORDER BY date DESC, p.employee_id`
   ).all(...(pending ? [] : [from, to]));
+  // A punch after someone's last day doesn't count, so there is nothing to decide about it.
+  const employees = new Map((await allEmployees()).map(e => [e.id, e]));
+  return rows.filter(r => employedOn(employees.get(r.employee_id), r.date));
 }
 
 async function renderAdminDeviations(user, { from, to }) {
@@ -5444,12 +5491,6 @@ async function renderAdminRemotePunches(punches, user) {
   return pageShell('Remote Punches', '', 'remote-punches', body, user);
 }
 
-// Only a suggestion for the registration form — the admin overrides it with the
-// person's Emp ID # from HR records (see employee-ids.js).
-async function nextEmployeeId() {
-  return formatEmployeeId(nextEmployeeNumber(await allEmployees()));
-}
-
 // Who already holds this id, as an employee or as a login username — either would
 // collide. Returns a human description for the error message, or null if it's free.
 async function employeeIdHolder(id) {
@@ -5471,8 +5512,178 @@ function employeeIdField(number) {
         </div>`;
 }
 
-async function renderEmployeeRegistration(user, error, justCreated, renamed) {
-  const existingEmployees = await allEmployees();
+// --- Removing an employee: marking them as left, bringing them back, or deleting one
+// added by mistake. The rules are in employment.js. ---
+const removeUrl = (e) => `/admin/employee/remove?employee_id=${encodeURIComponent(e.id)}`;
+const nameAndId = (e) => `${escapeHtml(e.name)} (${escapeHtml(e.id)})`;
+const EMPLOYEE_FORM_CSS = `
+    <style>
+      .emp-form p { line-height: 1.5; }
+      .emp-form .choice { display: flex; gap: 12px; border: 1px solid #D0D5DA; border-radius: 10px; padding: 14px; margin-bottom: 10px; cursor: pointer; }
+      .emp-form .choice:has(input:checked) { border-color: #1565C0; background: #F3F9FE; }
+      .emp-form .choice.off { background: #F5F6F8; cursor: not-allowed; }
+      .emp-form .choice strong { display: block; margin-bottom: 3px; }
+      .emp-form .choice span span, .emp-form .muted { color: #5F6B78; font-size: 0.9em; line-height: 1.5; }
+      .emp-form input[type=radio], .emp-form input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 2px 0 0; }
+      .emp-form .field { margin: 16px 0; border: 0; padding: 0; }
+      .emp-form .field > label, .emp-form .field > legend { display: block; padding: 0; margin-bottom: 5px; font-size: 0.9em; font-weight: 600; }
+      .emp-form .field > input, .emp-form .field > select { width: 100%; max-width: 320px; padding: 9px; border: 1px solid #AEB7C1; border-radius: 6px; background: #fff; color: #1B2430; }
+      .emp-form .field > label.option { display: flex; gap: 8px; margin: 0; padding: 6px 0; font-weight: 400; }
+      .emp-form .note { background: #FFF8E1; border-radius: 8px; padding: 11px 13px; margin: 14px 0; font-size: 0.92em; line-height: 1.6; }
+      .emp-form .note a, .emp-form .what a { color: #1565C0; font-weight: 600; }
+      .emp-form .what { background: #F5F6F8; border-radius: 8px; padding: 12px 14px 12px 32px; margin: 14px 0; font-size: 0.92em; line-height: 1.65; }
+      .emp-form .buttons { display: flex; gap: 10px 18px; flex-wrap: wrap; align-items: center; margin-top: 18px; }
+      .emp-form .buttons button { padding: 11px 18px; border: 0; border-radius: 8px; background: #1565C0; color: #fff; font-weight: 600; cursor: pointer; }
+      .emp-form .buttons button.red { background: #C62828; }
+      .emp-form .buttons button:disabled { background: #D5DAE0; color: #5F6B78; cursor: not-allowed; }
+      .emp-form .buttons a { padding: 11px 0; color: #4C5A68; font-weight: 600; text-decoration: none; }
+      .emp-form [hidden] { display: none !important; }
+      @media (max-width: 640px) { .emp-form .buttons button { width: 100%; } }
+    </style>`;
+
+// `form` is what was posted, when the page comes back with an error.
+async function renderRemoveEmployee(employee, user, { error = '', form = {}, laterDays = 0 } = {}) {
+  const today = todayStr();
+  const counts = await recordCounts(db, employee.id);
+  const blocker = deleteBlocker(counts);
+  const canDelete = !blocker && isAdminRole(user);
+  const deleting = canDelete && form.mode === 'delete';
+  const lastDay = isDate(form.last_day) ? form.last_day : today;
+  const others = (await currentEmployees()).filter(e => e.id !== employee.id && !e.last_day);
+  const team = (await currentEmployees()).filter(e => e.reports_to === employee.id);
+  const teamNames = team.map(e => escapeHtml(e.name));
+  const teamText = teamNames.length > 1 ? `${teamNames.slice(0, -1).join(', ')} and ${teamNames[teamNames.length - 1]}` : teamNames[0];
+  const pending = (await pendingRequestsOf(db, employee.id)).map(r => {
+    const type = REQUEST_ALERTS.TYPES[r.kind];
+    // Corrections and field trips are for days already worked, so they are never cancelled.
+    const cancellable = ['leave_requests', 'permission_requests', 'overtime_requests'].includes(r.kind);
+    const kind = { leave_requests: 'Leave', permission_requests: 'Permission', overtime_requests: 'Overtime', correction_requests: 'Punch correction', field_trips: 'Field trip' }[r.kind];
+    return `<div data-date="${escapeHtml(r.date)}"${cancellable ? ' data-cancellable' : ''}>${kind}, ${dayText(r.date)}: <span class="decide">please still decide it. <a href="${escapeHtml(`${type.page}?request=${r.id}#request-${r.id}`)}">Review</a></span><span class="cancelled" hidden>cancelled automatically, as it is after their last day.</span></div>`;
+  });
+  const option = (value, label, selected) => `<option value="${escapeHtml(value)}" ${selected ? 'selected' : ''}>${label}</option>`;
+
+  const body = `${EMPLOYEE_FORM_CSS}
+    ${error ? `<div class="card" role="alert" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
+    <div class="card emp-form">
+      <div style="font-weight:700;margin-bottom:12px;">Remove ${nameAndId(employee)}</div>
+      <form method="POST" action="/admin/employee/remove" id="removeForm">
+        <input type="hidden" name="employee_id" value="${escapeHtml(employee.id)}">
+        <label class="choice"><input type="radio" name="mode" value="leave" ${deleting ? '' : 'checked'}><span><strong>They left the company</strong><span>Deactivates them. Their login stops and their past records are kept. You can undo this.</span></span></label>
+        <label class="choice${canDelete ? '' : ' off'}"><input type="radio" name="mode" value="delete" ${deleting ? 'checked' : ''} ${canDelete ? '' : 'disabled'}><span><strong>They were added by mistake</strong><span>${canDelete ? "Deletes them permanently. They have no punches, requests or documents. This can't be undone." : blocker ? `Not possible: ${escapeHtml(blocker)}.` : 'Only the main admin can delete. Ask them to do it.'}</span></span></label>
+
+        <div id="leavePart" ${deleting ? 'hidden' : ''}>
+          <div class="field"><label for="lastDay">Last working day</label><input type="date" id="lastDay" name="last_day" required value="${escapeHtml(lastDay)}" ${employee.date_joined ? `min="${escapeHtml(employee.date_joined)}"` : ''}></div>
+          <fieldset class="field" id="stopPart"><legend>When should their login stop?</legend>
+            <label class="option"><input type="radio" name="stop_now" value="" ${form.stop_now ? '' : 'checked'}> End of today, so they can still punch out</label>
+            <label class="option"><input type="radio" name="stop_now" value="1" ${form.stop_now ? 'checked' : ''}> Right now</label>
+          </fieldset>
+          <div class="field"><label for="reason">Reason (optional)</label><select id="reason" name="reason">${option('', 'Not given', !form.reason)}${LEAVING_REASONS.map(r => option(r, r, r === form.reason)).join('')}</select></div>
+          ${team.length ? `<div class="field"><label for="handover">${teamText} report${team.length === 1 ? 's' : ''} to them. Who takes over?</label><select id="handover" name="handover_to" required>${option('', 'Choose someone', !form.handover_to)}${others.map(e => option(e.id, nameAndId(e), e.id === form.handover_to)).join('')}${option('none', 'Nobody for now', form.handover_to === 'none')}</select></div>` : ''}
+          ${pending.length ? `<div class="note"><strong>Requests are still waiting</strong>${pending.join('')}</div>` : ''}
+          ${laterDays ? `<div class="note"><strong>They punched on ${laterDays} day${laterDays === 1 ? '' : 's'} after ${dayText(lastDay)}.</strong> ${laterDays === 1 ? 'That day' : 'Those days'} won't count if this is their last day. Change the date above, or tick this to go ahead.
+            <label class="option" style="display:flex;gap:8px;padding-top:6px;"><input type="checkbox" name="confirm_later" value="${escapeHtml(lastDay)}"> Yes, ${dayText(lastDay)} was their last day</label></div>` : ''}
+          <ul class="what">
+            <li>Their login stops <span id="stopsWhen">after their last working day</span>, on every phone.</li>
+            <li>From the next day they're off the dashboard, daily reports and absence counts.</li>
+            <li>Their past punches, leave, salary records and documents are kept.</li>
+            <li>Office device punches after the last day won't count. Delete their fingerprint from the device too.</li>
+          </ul>
+          <div class="buttons"><button type="submit">Mark as left</button><a href="/admin/employee-registration">Cancel</a></div>
+        </div>
+      </form>
+      ${canDelete ? `
+      <form method="POST" action="/admin/employee/delete" id="deletePart" ${deleting ? '' : 'hidden'}>
+        <input type="hidden" name="employee_id" value="${escapeHtml(employee.id)}">
+        <ul class="what">
+          <li>Their profile and login are deleted for good.</li>
+          <li>${escapeHtml(employee.id)} can be given to someone else.</li>
+          <li>The Activity Log keeps a line saying who deleted them.</li>
+        </ul>
+        <div class="field"><label for="typedId">Type ${escapeHtml(employee.id)} to confirm</label><input type="text" id="typedId" name="typed_id" required autocomplete="off" autocapitalize="characters"></div>
+        <div class="buttons"><button type="submit" class="red" id="deleteButton">Delete permanently</button><a href="/admin/employee-registration">Cancel</a></div>
+      </form>` : ''}
+    </div>
+    <script>
+      (function () {
+        const TODAY = ${JSON.stringify(today)}, ID = ${JSON.stringify(employee.id).replace(/</g, '\\u003c')};
+        const byId = id => document.getElementById(id), form = byId('removeForm'), del = byId('deletePart');
+        function update() {
+          const deleting = form.elements.mode.value === 'delete', last = byId('lastDay').value;
+          byId('leavePart').hidden = deleting;
+          if (del) del.hidden = !deleting;
+          byId('stopPart').hidden = last !== TODAY;
+          const now = last && (last < TODAY || (last === TODAY && form.elements.stop_now.value));
+          const shown = last && new Date(last + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+          byId('stopsWhen').textContent = !last ? 'after their last working day' : now ? 'right away' : last === TODAY ? 'at the end of today' : 'at the end of ' + shown;
+          document.querySelectorAll('[data-cancellable]').forEach(el => {
+            const cancelled = !!last && el.dataset.date > last;
+            el.querySelector('.decide').hidden = cancelled;
+            el.querySelector('.cancelled').hidden = !cancelled;
+          });
+        }
+        form.addEventListener('change', update);
+        update();
+        if (del) {
+          const check = () => { byId('deleteButton').disabled = byId('typedId').value.trim().toUpperCase() !== ID.toUpperCase(); };
+          byId('typedId').addEventListener('input', check);
+          check();
+        }
+      })();
+    </script>`;
+  return pageShell('Remove Employee', '', 'employee-registration', body, user);
+}
+
+async function renderBringBack(employee, user, error = '') {
+  const earliest = addDays(employee.last_day, 1);
+  const today = todayStr();
+  const body = `${EMPLOYEE_FORM_CSS}
+    ${error ? `<div class="card" role="alert" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
+    <div class="card emp-form">
+      <div style="font-weight:700;margin-bottom:12px;">Bring back ${nameAndId(employee)}</div>
+      <p style="margin:0;">Their last working day was ${dayText(employee.last_day)}. They keep the same employee ID and all their past records.</p>
+      <form method="POST" action="/admin/employee/bring-back">
+        <input type="hidden" name="employee_id" value="${escapeHtml(employee.id)}">
+        <div class="field"><label for="from">First day back</label><input type="date" id="from" name="from" required min="${earliest}" value="${today > earliest ? today : earliest}"></div>
+        <ul class="what">
+          <li>They can log in again with their ID and an emailed code.</li>
+          <li>The days they were away are not counted as absent.</li>
+          <li>Check their branch, shift and who they report to afterwards.</li>
+        </ul>
+        <div class="buttons"><button type="submit">Bring back</button><a href="/admin/employee-registration?show=left">Cancel</a></div>
+      </form>
+    </div>`;
+  return pageShell('Bring Back Employee', '', 'employee-registration', body, user);
+}
+
+// What just happened, read back from the employee's row rather than trusted from the URL.
+async function removalNotice(params) {
+  const card = (title, text) => `
+    <div class="card" role="status" style="border-color:#2E7D32;">
+      <div style="font-weight:700;margin-bottom:6px;">${title}</div>
+      <div style="color:#4C5A68;font-size:0.92em;line-height:1.5;">${text}</div>
+    </div>`;
+  const deletedId = params.get('deleted');
+  if (deletedId && parseEmployeeNumber(deletedId) && !(await getEmployee(deletedId))) {
+    return card(`${escapeHtml(deletedId)} was deleted`, `${escapeHtml(deletedId)} is free to use again.`);
+  }
+  const employee = await getEmployee(params.get('left') || params.get('back') || params.get('staying'));
+  if (!employee) return '';
+  if (params.get('left') && employee.last_day) {
+    if (!hasLeft(employee, todayStr())) return card(`${nameAndId(employee)} is leaving on ${dayText(employee.last_day)}`, 'They can use the app until the end of that day, then move to the Left list on their own.');
+    return card(`${nameAndId(employee)} is marked as left`, `They have been logged out and can't log in again. You can bring them back from the Left list.${employee.device_pin ? ' Next, delete their fingerprint on the office device, then clear their PIN on <a href="/admin/device-pins" style="color:#1565C0;font-weight:600;">Device PINs</a>.' : ''}`);
+  }
+  if (params.get('back') && !employee.last_day) return card(`${nameAndId(employee)} is back`, `They can log in now. <a href="/admin/employee/edit?employee_id=${encodeURIComponent(employee.id)}" style="color:#1565C0;font-weight:600;">Check their branch, shift and who they report to</a>.`);
+  if (params.get('staying') && !employee.last_day) return card(`${nameAndId(employee)} is staying`, 'Their last working day was removed. Nothing else changed.');
+  return '';
+}
+
+// opts.show 'left' lists the people who have left; opts.notice is removalNotice()'s card.
+async function renderEmployeeRegistration(user, error, justCreated, renamed, opts = {}) {
+  const today = todayStr();
+  const everyone = await allEmployees();
+  const leavers = everyone.filter(e => hasLeft(e, today));
+  const existingEmployees = everyone.filter(e => !hasLeft(e, today));
+  const showLeft = opts.show === 'left';
   const accountRoles = await accountRolesByEmployeeId();
   const signInTags = (e) => {
     const tag = (text, bg, color) => `<span style="display:inline-block;background:${bg};color:${color};border-radius:6px;padding:1px 7px;font-size:0.76em;font-weight:600;margin:3px 4px 0 0;">${text}</span>`;
@@ -5483,19 +5694,37 @@ async function renderEmployeeRegistration(user, error, justCreated, renamed) {
   const reportsToOptions = existingEmployees
     .map(e => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`)
     .join('');
-  const nextId = await nextEmployeeId();
+  const nextId = formatEmployeeId(nextEmployeeNumber(everyone));
+  const leavingTag = e => e.last_day ? `<span style="display:inline-block;background:#FFF3E0;color:#8A4B00;border-radius:6px;padding:1px 7px;font-size:0.76em;font-weight:600;margin:3px 4px 0 0;">${e.last_day === today ? 'Last day today' : `Leaving ${dayText(e.last_day)}`}</span>` : '';
+  const rowLink = (href, label, color) => `<a href="${href}" style="color:${color};text-decoration:none;font-weight:600;">${label}</a>`;
   const employeeRows = existingEmployees.map(e => `
     <tr>
-      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span><div>${signInTags(e)}</div></td>
-      <td>${escapeHtml(e.designation || '—')}</td>
-      <td>${escapeHtml(employeeBranchLabel(e.branch) || '—')}</td>
-      <td>${accountRoles[e.id] === 'manager' ? '<strong style="color:#1565C0;">Manager</strong>' : 'Employee'}</td>
-      <td>${escapeHtml(e.shift_start)}&ndash;${escapeHtml(e.shift_end)}<div style="font-size:0.78em;color:#7C8896;">${Number(e.shift_custom) ? 'custom' : employeeBranches(e.branch).all || employeeBranches(e.branch).names.length > 1 ? 'follows branch punched in at' : 'from branch'}</div></td>
-      <td style="white-space:nowrap;">
-        <a href="/admin/employee/edit?employee_id=${encodeURIComponent(e.id)}" style="color:#1565C0;text-decoration:none;font-weight:600;margin-right:12px;">Edit</a>
+      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span><div>${leavingTag(e)}${signInTags(e)}</div></td>
+      <td data-label="Designation">${escapeHtml(e.designation || '—')}</td>
+      <td data-label="Branch">${escapeHtml(employeeBranchLabel(e.branch) || '—')}</td>
+      <td data-label="Account">${accountRoles[e.id] === 'manager' ? '<strong style="color:#1565C0;">Manager</strong>' : 'Employee'}</td>
+      <td data-label="Shift">${escapeHtml(e.shift_start)}&ndash;${escapeHtml(e.shift_end)}<div style="font-size:0.78em;color:#7C8896;">${Number(e.shift_custom) ? 'custom' : employeeBranches(e.branch).all || employeeBranches(e.branch).names.length > 1 ? 'follows branch punched in at' : 'from branch'}</div></td>
+      <td class="actions">
+        ${rowLink(`/admin/employee/edit?employee_id=${encodeURIComponent(e.id)}`, 'Edit', '#1565C0')}
         ${actionButton('/admin/employee/login-code', { employee_id: e.id }, 'Give login code', '#B26A00')}
+        ${e.last_day ? actionButton('/admin/employee/cancel-leaving', { employee_id: e.id }, 'Cancel leaving', '#1565C0')
+          : e.id === user.employeeId ? '' : rowLink(removeUrl(e), 'Remove', '#C62828')}
       </td>
     </tr>`).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">No employees yet</td></tr>`;
+  const leaverRows = leavers.slice().sort((a, b) => b.last_day.localeCompare(a.last_day)).map(e => `
+    <tr>
+      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span></td>
+      <td data-label="Designation">${escapeHtml(e.designation || '—')}</td>
+      <td data-label="Branch">${escapeHtml(employeeBranchLabel(e.branch) || '—')}</td>
+      <td data-label="Last day">${dayText(e.last_day)}</td>
+      <td data-label="Reason">${escapeHtml(e.left_reason || '—')}</td>
+      <td class="actions">
+        ${rowLink(`/admin/employee/bring-back?employee_id=${encodeURIComponent(e.id)}`, 'Bring back', '#1565C0')}
+        ${rowLink(`/calendar?employee_id=${encodeURIComponent(e.id)}`, 'Calendar', '#1565C0')}
+        ${rowLink(`/admin/employee/documents?employee_id=${encodeURIComponent(e.id)}`, 'Documents', '#1565C0')}
+      </td>
+    </tr>`).join('') || '<tr><td colspan="6" style="color:#9AA5B1;">Nobody has left</td></tr>';
+  const listTab = (href, label, on) => `<a href="${href}" ${on ? 'aria-current="page"' : ''} style="padding:7px 13px;border-radius:8px;border:1px solid ${on ? '#1565C0' : '#D0D5DA'};background:${on ? '#E3F2FD' : '#fff'};color:${on ? '#1565C0' : '#4C5A68'};font-weight:600;font-size:0.9em;text-decoration:none;">${label}</a>`;
 
   // Shown once, in the response to the POST that made it: the code is
   // stored only as a hash and is never put in a URL, so it can't be brought up again.
@@ -5539,6 +5768,7 @@ Login code: ${escapeHtml(justCreated.code)}</code>
 
   const body = `
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
+    ${opts.notice || ''}
     ${credentialsCard}
     ${renamedCard}
     <div class="card">
@@ -5591,9 +5821,28 @@ ${shiftFieldHtml()}
         <button type="submit" style="padding:8px 16px;border-radius:6px;border:none;background:#1565C0;color:#fff;font-weight:600;">Register Employee</button>
       </form>
     </div>
-    <div class="card">
+    <style>
+      .people-table td { vertical-align: top; }
+      .people-table .actions { white-space: nowrap; }
+      .people-table .actions > * { display: block !important; width: max-content; margin: 0 !important; padding: 3px 0; }
+      @media (max-width: 640px) {
+        .people-table, .people-table tbody, .people-table tr, .people-table td { display: block; }
+        .people-table tr:first-child { display: none; }
+        .people-table tr { padding: 12px 0; border-bottom: 1px solid #D0D5DA; }
+        .people-table tr:last-child { border-bottom: 0; }
+        .people-table td { border: 0; padding: 3px 0; }
+        .people-table td[data-label]::before { content: attr(data-label) ": "; color: #5F6B78; }
+        .people-table td[data-label] div { display: inline; margin-left: 4px; }
+        .people-table .actions { display: flex; flex-wrap: wrap; gap: 0 20px; }
+        .people-table .actions > * { padding: 10px 0; }
+      }
+    </style>
+    <div class="card" id="employees">
       <div style="font-weight:700;margin-bottom:10px;">Existing Employees</div>
-      <table><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Account</th><th>Shift</th><th></th></tr>${employeeRows}</table>
+      <div style="display:flex;gap:6px;margin-bottom:12px;">${listTab('/admin/employee-registration#employees', `Working (${existingEmployees.length})`, !showLeft)}${listTab('/admin/employee-registration?show=left#employees', `Left (${leavers.length})`, showLeft)}</div>
+      ${showLeft
+        ? `<table class="people-table"><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Last day</th><th>Reason</th><th></th></tr>${leaverRows}</table>`
+        : `<table class="people-table"><tr><th>Employee</th><th>Designation</th><th>Branch</th><th>Account</th><th>Shift</th><th></th></tr>${employeeRows}</table>`}
     </div>
     <div class="card" style="color:#7C8896;font-size:0.9em;">
       A login is created automatically (the employee ID), with a one-time login code shown to you once. There are no
@@ -5606,7 +5855,7 @@ ${shiftFieldHtml()}
 }
 
 async function renderEditEmployee(employee, user, error) {
-  const reportsToOptions = (await allEmployees())
+  const reportsToOptions = (await currentEmployees())
     .filter(e => e.id !== employee.id)
     .map(e => `<option value="${escapeHtml(e.id)}" ${e.id === employee.reports_to ? 'selected' : ''}>${escapeHtml(e.name)} (${escapeHtml(e.id)})</option>`)
     .join('');
@@ -5815,17 +6064,24 @@ async function renderAdminEmployeeDocuments(employee, docs, user) {
   const body = `
     <div class="card">
       <div style="font-weight:700;">Documents &mdash; ${escapeHtml(employee.name)} (${escapeHtml(employee.id)})</div>
-      <a href="/admin/employee/edit?employee_id=${escapeHtml(employee.id)}" style="color:#7C8896;font-size:0.85em;text-decoration:none;">&larr; Back to Edit Employee</a>
+      ${hasLeft(employee, todayStr())
+        ? '<a href="/admin/employee-registration?show=left" style="color:#7C8896;font-size:0.85em;text-decoration:none;">&larr; Back to the Left list</a>'
+        : `<a href="/admin/employee/edit?employee_id=${escapeHtml(employee.id)}" style="color:#7C8896;font-size:0.85em;text-decoration:none;">&larr; Back to Edit Employee</a>`}
     </div>
     ${cards}
     ${DOCUMENT_UPLOAD_SCRIPT}`;
   return pageShell('Employee Documents', '', 'employee-registration', body, user);
 }
 
+// "Left 29 Dec 2026" under a name in a month's report, from the month they left.
+function lastDayTag(lastDay, monthStr) {
+  if (!lastDay || lastDay.slice(0, 7) > monthStr) return '';
+  return `<div style="color:#5F6B78;font-size:0.9em;">${lastDay < todayStr() ? 'Left' : 'Last day'} ${dayText(lastDay)}</div>`;
+}
 async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, leaveRows, muster, user) {
   const punchInTableRows = punchInRows.map(r => `
     <tr>
-      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span></td>
+      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span>${lastDayTag(r.lastDay, monthStr)}</td>
       <td>${r.present}</td>
       <td>${r.late}</td>
       <td>${r.halfDay}</td>
@@ -5839,14 +6095,14 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
   const punchInDayHeaders = Array.from({ length: punchInGrid.daysInMonth }, (_, i) => `<th style="width:78px;">${i + 1}</th>`).join('');
   const punchInGridRows = punchInGrid.rows.map(r => `
     <tr>
-      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span></td>
+      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span>${lastDayTag(r.lastDay, monthStr)}</td>
       ${r.cells.map(c => `<td style="background:${GRID_CELL_COLOR[c.status] || 'transparent'};">${escapeHtml(c.text)}</td>`).join('')}
     </tr>`).join('') || `<tr><td colspan="${punchInGrid.daysInMonth + 1}" style="color:#9AA5B1;">No employees</td></tr>`;
 
   const workingHoursDayHeaders = Array.from({ length: workingHours.daysInMonth }, (_, i) => `<th style="width:66px;">${i + 1}</th>`).join('');
   const workingHoursRows = workingHours.rows.map(r => `
     <tr>
-      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span></td>
+      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span>${lastDayTag(r.lastDay, monthStr)}</td>
       ${r.cells.map(c => `<td style="background:${GRID_CELL_COLOR[c.status] || 'transparent'};">${escapeHtml(c.text)}</td>`).join('')}
       <td><strong>${r.total}</strong></td>
     </tr>`).join('') || `<tr><td colspan="${workingHours.daysInMonth + 2}" style="color:#9AA5B1;">No employees</td></tr>`;
@@ -5854,7 +6110,7 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
   const leaveTypeHeaders = LEAVE_TYPES.map(t => `<th>${escapeHtml(t)}</th>`).join('');
   const leaveTableRows = leaveRows.map(r => `
     <tr>
-      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span></td>
+      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span>${lastDayTag(r.lastDay, monthStr)}</td>
       ${LEAVE_TYPES.map(t => `<td>${r.perType[t] || 0}</td>`).join('')}
       <td><strong>${r.totalDays}</strong></td>
       <td>${r.unpaidDays > 0 ? `<span style="color:#C62828;font-weight:600;">${r.unpaidDays}</span>` : '0'}</td>
@@ -5863,7 +6119,7 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
   const musterDayHeaders = Array.from({ length: muster.daysInMonth }, (_, i) => `<th style="width:34px;">${i + 1}</th>`).join('');
   const musterTableRows = muster.rows.map(r => `
     <tr>
-      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span></td>
+      <td><strong>${escapeHtml(r.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(r.id)})</span>${lastDayTag(r.lastDay, monthStr)}</td>
       ${r.cells.map(c => `<td style="background:${GRID_CELL_COLOR[c.status] || 'transparent'};">${escapeHtml(c.code)}</td>`).join('')}
       <td><strong>${r.presentDays}</strong></td>
     </tr>`).join('') || `<tr><td colspan="${muster.daysInMonth + 2}" style="color:#9AA5B1;">No employees</td></tr>`;
@@ -5886,7 +6142,7 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
         <a href="/admin/reports/muster.csv?month=${escapeHtml(monthStr)}" style="font-size:0.85em;color:#1565C0;text-decoration:none;font-weight:600;">Download CSV &darr;</a>
       </div>
       <p style="color:#7C8896;font-size:0.85em;margin-top:0;">
-        P=Present, <span style="background:${GRID_CELL_COLOR['Late']};padding:1px 6px;border-radius:4px;">L=Late</span>, HD=Half Day, MC=Missed Check-out (counts as Half Day), A=Absent, WO=Week Off, H=Holiday, OL=On Leave, AC=Active (in progress), PE=Punch Error.
+        P=Present, <span style="background:${GRID_CELL_COLOR['Late']};padding:1px 6px;border-radius:4px;">L=Late</span>, HD=Half Day, MC=Missed Check-out (counts as Half Day), A=Absent, WO=Week Off, H=Holiday, OL=On Leave, AC=Active (in progress), PE=Punch Error, –=Not employed that day.
         "Present Count" is the row at the bottom — how many employees showed up that day.
       </p>
       <table class="grid-table"><tr><th>Employee</th>${musterDayHeaders}<th style="width:90px;">Present Days</th></tr>${musterTableRows}${musterCountRow}</table>
@@ -5912,7 +6168,7 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
         (<span style="background:${GRID_CELL_COLOR['Late']};padding:1px 6px;border-radius:4px;">late</span>,
         <span style="background:${GRID_CELL_COLOR['Half Day']};padding:1px 6px;border-radius:4px;">half day</span>).
         <strong>MC</strong> = missed check-out: hours are counted only up to the shift end, and the day counts as a Half Day until a correction is approved.
-        Days without a completed check-in/check-out show a status code: WO=Week Off, H=Holiday, OL=On Leave, A=Absent, PE=Punch Error, AC=Active (in progress).
+        Days without a completed check-in/check-out show a status code: WO=Week Off, H=Holiday, OL=On Leave, A=Absent, PE=Punch Error, AC=Active (in progress), –=Not employed that day.
       </p>
       <table class="grid-table"><tr><th>Employee</th>${workingHoursDayHeaders}<th style="width:74px;">Total</th></tr>${workingHoursRows}</table>
     </div>
@@ -5941,9 +6197,11 @@ async function renderReports(monthStr, punchInRows, punchInGrid, workingHours, l
 }
 
 async function renderDevicePins(user, error) {
-  const rows = (await allEmployees()).map(e => `
+  const today = todayStr();
+  // Someone who has left is listed only until their PIN is cleared.
+  const rows = (await allEmployees()).filter(e => e.device_pin || !hasLeft(e, today)).map(e => `
     <tr>
-      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span></td>
+      <td><strong>${escapeHtml(e.name)}</strong> <span style="color:#9AA5B1;font-weight:400;">(${escapeHtml(e.id)})</span>${hasLeft(e, today) ? `<div style="color:#8A4B00;font-size:0.88em;">Left ${dayText(e.last_day)}. Delete their fingerprint on the device, then clear this PIN.</div>` : ''}</td>
       <td>
         <form method="POST" action="/admin/set-device-pin" style="display:flex;gap:8px;align-items:center;">
           <input type="hidden" name="employee_id" value="${escapeHtml(e.id)}">
@@ -6640,6 +6898,11 @@ async function getSessionUser(req) {
   const row = await db.prepare('SELECT * FROM sessions WHERE token = ?').get(token);
   if (!row) return null;
   const userRow = await db.prepare('SELECT language, onboarding_seen_version, language_set, (SELECT confirmed_email FROM employees WHERE id = users.employee_id) AS confirmed_email FROM users WHERE id = ?').get(row.user_id);
+  // Checked on every request, so a login stops the moment the last working day is over.
+  if (row.employee_id && hasLeft(await getEmployee(row.employee_id), todayStr())) {
+    await deleteSession(token);
+    return null;
+  }
   const session = {
     userId: row.user_id, username: row.username, role: row.role, employeeId: row.employee_id,
     createdAt: row.created_at, lastActivityAt: row.last_activity_at,
@@ -7047,7 +7310,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 401, { error: 'Unauthorized' });
     }
     const rows = scope.all
-      ? await db.prepare(`SELECT ${API_EMPLOYEE_FIELDS} FROM employees`).all()
+      ? await db.prepare(`SELECT ${API_EMPLOYEE_FIELDS} FROM employees WHERE last_day IS NULL OR (last_day >= ? AND login_stopped = 0)`).all(todayStr())
       : await db.prepare(`SELECT ${API_EMPLOYEE_FIELDS} FROM employees WHERE id = ?`).all(scope.employeeId);
     return sendJson(res, 200, rows);
   }
@@ -7226,6 +7489,7 @@ async function handleRequest(req, res) {
       requestLoginCode(username, loginIp, requestToken),
       new Promise(resolve => setTimeout(resolve, 1500)),
     ]);
+    if (problem === 'auth.error_closed') return sendHtml(res, renderLogin(t(pageLang, problem), { lang: pageLang, username }));
     if (problem) return sendHtml(res, renderLoginCode(pageLang, username, t(pageLang, problem)));
     res.writeHead(302, {
       // The ID goes in a cookie rather than the URL, which ends up in request logs.
@@ -7366,7 +7630,7 @@ async function handleRequest(req, res) {
   // Admins can pass employee_id to view/act on anyone (defaults to the first employee).
   async function resolveEmployeeId() {
     if (user.role === 'employee') return user.employeeId;
-    const employees = await allEmployees();
+    const employees = await currentEmployees();
     return parsed.searchParams.get('employee_id') || (employees[0] && employees[0].id);
   }
 
@@ -7391,7 +7655,7 @@ async function handleRequest(req, res) {
       // same batching as computeMonthlyStatusGrid, just a one-day range. See
       // createAttendanceSnapshot's comment for why this matters on a network-backed db.
       const snapshot = await createAttendanceSnapshot(dateStr, dateStr, dateStr);
-      const rows = await Promise.all(snapshot.employees.map(async employee => ({ employee, status: await snapshot.computeDayStatus(employee.id, dateStr) })));
+      const rows = await Promise.all(snapshot.employees.filter(e => employedOn(e, dateStr)).map(async employee => ({ employee, status: await snapshot.computeDayStatus(employee.id, dateStr) })));
       // Managers are registered as employees, so they punch like one; the main admin
       // login isn't linked to an employee and gets no card.
       const selfEmployee = user.employeeId ? await getEmployee(user.employeeId) : null;
@@ -7453,7 +7717,7 @@ async function handleRequest(req, res) {
 
   if (parsed.pathname === '/leave' && req.method === 'GET') {
     if (isManagementRole(user)) {
-      const rows = await Promise.all((await allEmployees()).map(async employee => ({ employee, balances: await getLeaveBalanceDisplay(employee.id) })));
+      const rows = await Promise.all((await currentEmployees()).map(async employee => ({ employee, balances: await getLeaveBalanceDisplay(employee.id) })));
       return sendHtml(res, await renderAdminLeave(await getAllLeaveRequests(), rows, user));
     }
     const employeeId = await resolveEmployeeId();
@@ -7615,7 +7879,7 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/permission' && req.method === 'GET') {
     const now = new Date();
     if (isManagementRole(user)) {
-      const hoursReportRows = await Promise.all((await allEmployees()).map(async employee => ({
+      const hoursReportRows = await Promise.all(employedInMonth(await allEmployees(), now.getFullYear(), now.getMonth() + 1).map(async employee => ({
         employee,
         ...(await computeMonthlyPermissionSummary(employee.id, now.getFullYear(), now.getMonth() + 1)),
       })));
@@ -7802,7 +8066,7 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/overtime' && req.method === 'GET') {
     if (isManagementRole(user)) {
       const now = new Date();
-      const hoursReportRows = await Promise.all((await allEmployees()).map(async employee => ({
+      const hoursReportRows = await Promise.all(employedInMonth(await allEmployees(), now.getFullYear(), now.getMonth() + 1).map(async employee => ({
         employee,
         ...(await computeMonthlyOvertimeSummary(employee, now.getFullYear(), now.getMonth() + 1)),
       })));
@@ -7842,7 +8106,7 @@ async function handleRequest(req, res) {
     const showError = async (employeeMessage, adminMessage = employeeMessage) => {
       if (isAdmin) {
         const now = new Date();
-        const hoursReportRows = await Promise.all((await allEmployees()).map(async e => ({
+        const hoursReportRows = await Promise.all(employedInMonth(await allEmployees(), now.getFullYear(), now.getMonth() + 1).map(async e => ({
           employee: e,
           ...(await computeMonthlyOvertimeSummary(e, now.getFullYear(), now.getMonth() + 1)),
         })));
@@ -7859,6 +8123,7 @@ async function handleRequest(req, res) {
     const cleaned = cleanNote(form.reason);
     if (cleaned.error) return showError(t(isAdmin ? 'en' : lang, cleaned.error === 'notes.err_too_long' ? 'notes.err_too_long' : 'notes.err_reason_required', { max: NOTE_MAX_LENGTH }));
     const reason = cleaned.value;
+    if (!employedOn(employee, date)) return showError(`${employee.name} wasn't employed on ${date}.`);
     const duplicate = await db.prepare(
       "SELECT id FROM overtime_requests WHERE employee_id = ? AND date = ? AND status = 'pending'"
     ).get(employeeId, date);
@@ -8126,7 +8391,9 @@ async function handleRequest(req, res) {
     const renamed = renamedEmployee
       ? { id: renamedEmployee.id, name: renamedEmployee.name, from: parsed.searchParams.get('from') || '' }
       : null;
-    return sendHtml(res, await renderEmployeeRegistration(user, null, null, renamed));
+    try { await settleLeavers(); } catch (err) { console.error('settling leavers failed:', err.message); }
+    return sendHtml(res, await renderEmployeeRegistration(user, null, null, renamed,
+      { show: parsed.searchParams.get('show'), notice: await removalNotice(parsed.searchParams) }));
   }
 
   if (parsed.pathname === '/admin/employee-registration' && req.method === 'POST') {
@@ -8165,7 +8432,7 @@ async function handleRequest(req, res) {
     }
     const shiftStart = shift.start;
     const shiftEnd = shift.end;
-    if (reportsTo && !(await getEmployee(reportsTo))) {
+    if (reportsTo && !(await currentEmployees()).some(e => e.id === reportsTo)) {
       return sendHtml(res, await renderEmployeeRegistration(user, 'Unknown "reports to" employee.'));
     }
     const employeeNumber = parseEmployeeNumber(form.employee_number);
@@ -8209,6 +8476,76 @@ async function handleRequest(req, res) {
     return showLoginCode(id, false);
   }
 
+  // --- Removing an employee (see employment.js) ---
+  if (['/admin/employee/remove', '/admin/employee/cancel-leaving', '/admin/employee/bring-back', '/admin/employee/delete'].includes(parsed.pathname)) {
+    const action = parsed.pathname.slice('/admin/employee/'.length);
+    const isPost = req.method === 'POST';
+    if (!isPost && !(req.method === 'GET' && (action === 'remove' || action === 'bring-back'))) { res.writeHead(405); return res.end('Method not allowed'); }
+    if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
+    const form = isPost ? await readFormBody(req) : {};
+    const employee = await getEmployee(isPost ? form.employee_id : parsed.searchParams.get('employee_id'));
+    if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
+    const { id, name } = employee;
+    const today = todayStr();
+    const backToList = (query) => { res.writeHead(302, { Location: `/admin/employee-registration?${new URLSearchParams(query)}` }); return res.end(); };
+
+    if (action === 'cancel-leaving') {
+      // Only before they have gone; after that it is "Bring back".
+      if (employee.last_day && !hasLeft(employee, today)) {
+        await db.batch([returnStatement(employee)]);
+        await logAdminAction(user.username, 'cancel_leaving', 'employee', id, `${name}: last working day was to be ${employee.last_day}`);
+      }
+      return backToList({ staying: id });
+    }
+
+    if (action === 'bring-back') {
+      if (!hasLeft(employee, today)) return backToList({});
+      if (!isPost) return sendHtml(res, await renderBringBack(employee, user));
+      if (!isDate(form.from) || form.from <= employee.last_day) {
+        return sendHtml(res, await renderBringBack(employee, user, `Choose a day after ${dayText(employee.last_day)}, their last working day.`));
+      }
+      await db.batch([returnStatement(employee, form.from)]);
+      await logAdminAction(user.username, 'bring_back', 'employee', id, `${name}: back from ${form.from}, last working day was ${employee.last_day}`);
+      return backToList({ back: id });
+    }
+
+    // Both ways of removing someone. Nobody removes themselves: they'd be logged out of
+    // the only page that can undo it.
+    if (user.employeeId === id) { res.writeHead(403); return res.end("You can't remove yourself. Ask another manager or the main admin."); }
+
+    if (action === 'delete') {
+      if (!isAdminRole(user)) { res.writeHead(403); return res.end('Only the main admin can delete an employee.'); }
+      const refuse = async (error) => sendHtml(res, await renderRemoveEmployee(employee, user, { error, form: { mode: 'delete' } }));
+      if ((form.typed_id || '').trim().toUpperCase() !== id.toUpperCase()) return refuse(`Type ${id} exactly to confirm.`);
+      const blocker = deleteBlocker(await recordCounts(db, id));
+      if (blocker) return refuse(`${name} can't be deleted: ${blocker}.`);
+      await db.batch(deleteStatements(id));
+      if (await getEmployee(id)) return refuse(`${name} can't be deleted: something was recorded for them just now.`);
+      await logAdminAction(user.username, 'delete_employee', 'employee', id, `${name} (${id})`, `${id} (deleted)`);
+      return backToList({ deleted: id });
+    }
+
+    if (employee.last_day) return backToList(hasLeft(employee, today) ? { show: 'left' } : {});
+    if (!isPost) return sendHtml(res, await renderRemoveEmployee(employee, user));
+    const refuse = async (error, extra = {}) => sendHtml(res, await renderRemoveEmployee(employee, user, { error, form, ...extra }));
+    const lastDay = form.last_day;
+    if (!isDate(lastDay)) return refuse('Choose their last working day.');
+    if (employee.date_joined && lastDay < employee.date_joined) return refuse(`Choose a last working day on or after ${dayText(employee.date_joined)}, when they joined.`);
+    const reason = LEAVING_REASONS.includes(form.reason) ? form.reason : '';
+    const hasTeam = (await currentEmployees()).some(e => e.reports_to === id);
+    const newManager = form.handover_to && form.handover_to !== 'none' ? await getEmployee(form.handover_to) : null;
+    if (hasTeam && !form.handover_to) return refuse('Choose who takes over their team.');
+    if (hasTeam && form.handover_to !== 'none' && (!newManager || newManager.id === id || newManager.last_day)) return refuse('Choose someone who still works here to take over their team.');
+    const laterDays = await daysPunchedAfter(db, id, lastDay);
+    if (laterDays && form.confirm_later !== lastDay) return refuse('Please check the last working day.', { laterDays });
+
+    await db.batch([markAsLeftStatement(id, { lastDay, stopNow: lastDay === today && form.stop_now === '1', reason, handoverTo: newManager ? newManager.id : '' })]);
+    await settleLeavers();
+    await logAdminAction(user.username, 'mark_left', 'employee', id,
+      [`${name}: last working day ${lastDay}`, reason, newManager && `team moves to ${newManager.name}`].filter(Boolean).join(' · '));
+    return backToList({ left: id, ...(hasLeft(await getEmployee(id), today) ? { show: 'left' } : {}) });
+  }
+
   if (parsed.pathname === '/admin/employee/login-code' && req.method === 'POST') {
     if (!isManagementRole(user)) { res.writeHead(403); return res.end('Admin or manager access only.'); }
     const form = await readFormBody(req);
@@ -8217,6 +8554,9 @@ async function handleRequest(req, res) {
     if (!employee) { res.writeHead(404); return res.end('Unknown employee'); }
     const account = await db.prepare('SELECT id FROM users WHERE employee_id = ?').get(employeeId);
     if (!account) { res.writeHead(404); return res.end('This employee has no login'); }
+    if (hasLeft(employee, todayStr())) {
+      return sendHtml(res, await renderEmployeeRegistration(user, `${employee.name} has left, so they can't log in. Bring them back first.`, null, null, { show: 'left' }));
+    }
     // Also revokes any session the employee currently holds: if this is because the phone
     // was lost, leaving it signed in would defeat the point.
     // The confirmed email goes too: if someone else switched it to their own address, they
@@ -8363,7 +8703,7 @@ async function handleRequest(req, res) {
     if (reportsTo === employeeId) {
       return sendHtml(res, await renderEditEmployee(employee, user, 'An employee cannot report to themselves.'));
     }
-    if (reportsTo && !(await getEmployee(reportsTo))) {
+    if (reportsTo && !(await currentEmployees()).some(e => e.id === reportsTo)) {
       return sendHtml(res, await renderEditEmployee(employee, user, 'Unknown "reports to" employee.'));
     }
     // A blank/absent field (an old cached form) keeps the current id; anything typed
