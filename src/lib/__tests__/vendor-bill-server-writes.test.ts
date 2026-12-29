@@ -10,7 +10,6 @@ const SRC = path.resolve(__dirname, "../..");
 /** Helpers that write through a client passed in; their callers are checked below. */
 const TAKES_CLIENT = [
   "lib/vendor-bills.ts",
-  "lib/procurement/amc-bill-auto-approve.ts",
   "lib/procurement/recurring-bill-rules-server.ts",
   "lib/procurement/bill-deductions-server.ts",
   "lib/procurement/billing-accounts-server.ts",
@@ -20,7 +19,7 @@ const TAKES_CLIENT = [
 ];
 
 const WRITE = /\b([\w$]+(?:\(\))?)\s*\.from\(\s*["'](?:vendor_bills|vendor_bill_payments|vendor_bill_tds)["']\s*\)\s*\.(?:insert|update|upsert|delete)\b/g;
-const HELPER_CALL = /(?<!function )\b(?:createVendorBill|tryAutoApproveBill|tryAutoApproveAmcBill|addBillDeduction|linkBillToAccount|withdrawOpenBillsOfTerminatedAmc|autoApproveCapturedBill|rejectElectricityBill|runApprovalExpiry)\(\s*([\w$]+(?:\(\))?)/g;
+const HELPER_CALL = /(?<!function )\b(?:createVendorBill|tryAutoApproveBill|addBillDeduction|linkBillToAccount|withdrawOpenBillsOfTerminatedAmc|autoApproveCapturedBill|rejectElectricityBill|runApprovalExpiry)\(\s*([\w$]+(?:\(\))?)/g;
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

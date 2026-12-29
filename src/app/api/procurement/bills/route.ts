@@ -16,7 +16,7 @@ import { tryAutoApproveBill } from "@/lib/procurement/recurring-bill-rules-serve
 import { HELD_NOTE_PREFIX, MIN_ACCOUNT_KEY_LENGTH, normaliseAccountNumber } from "@/lib/procurement/billing-accounts";
 import { poSkipsDelivery } from "@/lib/procurement/recurring-bill-po";
 import { linkBillToAccount, loadBillingAccounts, loadRequestAccount } from "@/lib/procurement/billing-accounts-server";
-import { tryAutoApproveAmcBill } from "@/lib/procurement/amc-bill-auto-approve";
+import { checkAmcInvoiceNumber, isAmcOrRepairBill } from "@/lib/procurement/amc-bill-rules";
 import { decideElectricityContext, type ElectricityBillExtra, type RememberName } from "@/lib/electricity-bill-match";
 import { findDuplicateVendorBill, loadElectricityFacts, rememberConnectionName } from "@/lib/electricity-bill-context-server";
 import { newDeductionSchema } from "@/lib/procurement/bill-deductions";
@@ -48,10 +48,6 @@ const createBillSchema = z.object({
   task_spend_pr_id: z.string().uuid().nullish(),
   // A breakdown the AMC does not cover: this is the vendor's separate repair bill for it.
   amc_event_id: z.string().uuid().nullish(),
-  // Lets the uploader opt a specific AMC cycle back into manual review (e.g.
-  // an amount or date that looks off) even though later cycles on an
-  // approved AMC contract would otherwise auto-approve.
-  amc_manual_review_requested: z.boolean().default(false),
   // Electricity-provider vendors only (ignored for every other vendor). The location is chosen by the
   // person recording the bill; the consumer number and printed name only help identify the connection.
   location_id: idShaped.nullish(),
@@ -281,6 +277,7 @@ export async function POST(request: NextRequest) {
 
   // ── PO validation ──────────────────────────────────────────────────────────
   let poTotalAmount: number | null = null;
+  let poType: string | null = null;
   let toleranceFacts: ToleranceFacts | null = null;
   // Price tolerance (goods POs only): how far past the PO value / received value
   // the invoice may go before it needs a special approval. 0 = firm price.
@@ -310,6 +307,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Company does not match the linked purchase order" }, { status: 422 });
     }
     billCompanyId = po.company_id;
+    poType = po.po_type;
 
     poTotalAmount = Number(po.total_ordered_amount);
     if (po.po_type !== "service") tolerancePercent = clampTolerancePercent(po.tolerance_percent);
@@ -506,6 +504,15 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const amcOrRepair = isAmcOrRepairBill({ poType, amcEventId: parsed.data.amc_event_id });
+  if (amcOrRepair) {
+    const check = await checkAmcInvoiceNumber(createAdminClient(), {
+      vendorId: parsed.data.vendor_id,
+      invoiceNumber: parsed.data.invoice_number,
+    });
+    if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  }
+
   // ── Electricity-provider vendors: tie a standalone bill to a location ─────
   // For any other vendor (or a PO-linked bill) this changes nothing and stores nothing extra.
   let electricityExtra: ElectricityBillExtra | null = null;
@@ -657,27 +664,14 @@ export async function POST(request: NextRequest) {
   // If a recurring bill rule covers this bill, see if it clears the
   // guardrails to skip manual approval entirely.
   // An out-of-tolerance bill always waits for a human; no rule may wave it through.
-  const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0;
+  // So does every AMC and repair bill.
+  const needsHumanReview = !!toleranceFacts?.out_of_tolerance || deductionsClaimed > 0 || amcOrRepair;
   let autoApproval: { autoApproved: boolean; note?: string } = { autoApproved: false };
   if (!needsHumanReview && !accountFailed) {
     autoApproval = await tryAutoApproveBill(billWriter, bill.id, parsed.data.vendor_id, {
       accountId: billingAccountId,
       invoiceAccountNumbers: parsed.data.invoice_account_numbers,
     });
-  }
-  let autoApprovalSource: "recurring_rule" | "amc_cycle" | null = autoApproval.autoApproved ? "recurring_rule" : null;
-
-  // Otherwise, for a service PO that's an AMC contract, a later cycle's
-  // invoice can skip approval once the contract's first invoice has already
-  // been through one manual approval — see tryAutoApproveAmcBill for why.
-  if (!autoApproval.autoApproved && parsed.data.po_id && !needsHumanReview) {
-    // Keep the account rule's reason when the AMC check does not approve either.
-    const ruleNote = autoApproval.note;
-    autoApproval = await tryAutoApproveAmcBill(
-      billWriter, bill.id, parsed.data.po_id, parsed.data.amc_manual_review_requested
-    );
-    if (autoApproval.autoApproved) autoApprovalSource = "amc_cycle";
-    else if (!autoApproval.note && ruleNote) autoApproval = { ...autoApproval, note: ruleNote };
   }
 
   // Keep the reason a bill was held, and tell the uploader when the approved one will be paid.
@@ -703,9 +697,7 @@ export async function POST(request: NextRequest) {
   if (autoApproval.autoApproved) {
     sendPushToProcurementRoles({
       title: "Invoice Auto-Approved",
-      body: autoApprovalSource === "amc_cycle"
-        ? `${bill.bill_number} — ₹${parsed.data.total_amount.toLocaleString("en-IN")} auto-approved (AMC contract already approved)`
-        : `${bill.bill_number} — ₹${parsed.data.total_amount.toLocaleString("en-IN")} auto-approved under a recurring bill rule`,
+      body: `${bill.bill_number} — ₹${parsed.data.total_amount.toLocaleString("en-IN")} auto-approved under a recurring bill rule`,
       url: `/procurement/bills/${bill.id}`,
       tag: `bill-approval-${bill.id}`,
     }).catch((err) => console.error("[push] auto-approve notification failed:", err));

@@ -307,9 +307,6 @@ export default function PurchaseOrderDetailPage() {
   const invFileRef = useRef<HTMLInputElement>(null);
   // Service PO invoice: which service report this invoice covers
   const [invServiceReportId, setInvServiceReportId] = useState("");
-  // AMC contracts auto-approve every invoice after the first — this opts a
-  // specific one back into manual review (e.g. amount or date looks off).
-  const [invAmcManualReview, setInvAmcManualReview] = useState(false);
 
   // Edit Delivery (correct a wrong DC upload — file/number/date/notes only, no qty changes)
   const [editDeliveryId, setEditDeliveryId] = useState<string | null>(null);
@@ -643,6 +640,7 @@ export default function PurchaseOrderDetailPage() {
   // ── Add Invoice (inline) ───────────────────────────────────────────────────
   const submitInvoice = async (confirmed = false) => {
     if (invUploading) return;
+    if (po?.po_type === "service" && !invNumber.trim()) { toast.error("Enter the vendor's invoice number. It is required on every AMC invoice"); return; }
     if (!invDate) { toast.error("Invoice date is required"); return; }
     const amount = parseFloat(invAmount);
     if (!invAmount || isNaN(amount) || amount <= 0) {
@@ -686,7 +684,7 @@ export default function PurchaseOrderDetailPage() {
       return;
     }
 
-    if (!confirmed && billAccount.verdict.kind === "auto") { setPreApprovedOpen(true); return; }
+    if (!confirmed && po?.po_type !== "service" && billAccount.verdict.kind === "auto") { setPreApprovedOpen(true); return; }
 
     setInvUploading(true);
     try {
@@ -711,7 +709,6 @@ export default function PurchaseOrderDetailPage() {
           notes: invNotes.trim() || null,
           invoice_file_url: fileUrl,
           service_report_id: invServiceReportId || null,
-          amc_manual_review_requested: invAmcManualReview,
           ...billAccount.payload,
         }),
       });
@@ -737,7 +734,6 @@ export default function PurchaseOrderDetailPage() {
       setInvAmount("");
       setInvNotes("");
       setInvServiceReportId("");
-      setInvAmcManualReview(false);
       if (invFileRef.current) invFileRef.current.value = "";
       await fetchPo();
     } finally {
@@ -2423,7 +2419,6 @@ export default function PurchaseOrderDetailPage() {
           setInvAmount("");
           setInvNotes("");
           setInvServiceReportId("");
-          setInvAmcManualReview(false);
           if (invFileRef.current) invFileRef.current.value = "";
         }}
       >
@@ -2437,25 +2432,6 @@ export default function PurchaseOrderDetailPage() {
                 {po.po_type === "service"
                   ? <>Cycle cost: <strong>{formatCurrency(po.unit_cost_per_cycle ?? 0)}</strong> — invoice must not exceed this amount.</>
                   : <>PO value: <strong>{formatCurrency(po.total_ordered_amount)}</strong> — invoice must not exceed this amount.</>}
-              </div>
-            )}
-
-            {isAmcPo && (po?.vendor_bills ?? []).some((b) => b.approval_status === "approved") && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2.5 space-y-2">
-                <p className="text-sm text-emerald-800">
-                  This AMC contract already has an approved invoice — this one will
-                  auto-approve on save and go straight to Acc Payables, no separate
-                  sign-off needed.
-                </p>
-                <label className="flex items-start gap-2 text-xs text-emerald-900 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={invAmcManualReview}
-                    onChange={(e) => setInvAmcManualReview(e.target.checked)}
-                  />
-                  <span>Something&apos;s off this cycle (amount, date, etc.) — send for manual review instead</span>
-                </label>
               </div>
             )}
 
@@ -2486,7 +2462,7 @@ export default function PurchaseOrderDetailPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label>Invoice Number</Label>
+                <Label>Invoice Number{po?.po_type === "service" && <span className="text-red-500"> *</span>}</Label>
                 <Input
                   placeholder="Vendor's invoice #"
                   value={invNumber}
@@ -2543,9 +2519,10 @@ export default function PurchaseOrderDetailPage() {
 
             <BillAccountFields accounts={billAccount.accounts} value={billAccount.value} onChange={billAccount.setValue} locked={billAccount.locked} />
             {invRead.reading && <p className="text-xs text-muted-foreground">Reading the invoice…</p>}
-            {/* The AMC notice above already says what happens for a trusted contract. */}
-            {!invRead.reading && !(isAmcPo && (po?.vendor_bills ?? []).some((b) => b.approval_status === "approved")) && (
-              <ApprovalVerdict verdict={billAccount.verdict} />
+            {!invRead.reading && (
+              <ApprovalVerdict verdict={po?.po_type === "service" && billAccount.verdict.kind === "auto"
+                ? { kind: "manual", message: "Every AMC invoice needs approval." }
+                : billAccount.verdict} />
             )}
 
             <div className="space-y-1.5">

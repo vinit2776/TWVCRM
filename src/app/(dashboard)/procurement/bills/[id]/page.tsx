@@ -597,6 +597,8 @@ export default function VendorBillDetailPage() {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   const isGoods = !chain?.po || chain.po.po_type !== "service";
+  // A person approves every one of these, so they are never offered pre-approval.
+  const isAmcOrRepair = bill.purchase_orders?.po_type === "service" || !!(bill as { amc_event_id?: string | null }).amc_event_id;
 
   const confirmationSent = chain?.auditTrail?.some((e) => {
     const changes = e.changes ?? {};
@@ -643,7 +645,7 @@ export default function VendorBillDetailPage() {
           holdReason={bill.payment_hold_status === "on_hold" ? PAYMENT_HOLD_REASON_LABELS[bill.payment_hold_reason ?? ""] ?? bill.payment_hold_reason : null}
         />
       )}
-      {currentUserRole === "admin" && bill.approval_status === "approved" && (
+      {currentUserRole === "admin" && bill.approval_status === "approved" && !isAmcOrRepair && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm">
           <p>
             {bill.account_rule
@@ -1797,7 +1799,7 @@ export default function VendorBillDetailPage() {
                 </button>
               </div>
             </div>
-            {approveType === "full" && bill.billing_account && (
+            {approveType === "full" && bill.billing_account && !isAmcOrRepair && (
               <PreapproveAccountFields
                 bill={bill}
                 value={preapproval}

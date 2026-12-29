@@ -11,6 +11,7 @@ import { confirmFirstBillIfNeeded } from "@/lib/procurement/recurring-bill-rules
 import { loadAccountContext, preapproveAccount } from "@/lib/procurement/billing-accounts-server";
 import { z } from "zod";
 import { checkTieInvoiceToCycle } from "@/lib/procurement/tie-invoice";
+import { checkAmcBillReopen, checkAmcInvoiceNumber, isAmcOrRepairBill } from "@/lib/procurement/amc-bill-rules";
 import { canRollback, rollbackReasonSchema } from "@/lib/procurement/admin-rollback";
 import { billPayableCeiling, deductionSnapshot, deductionsBlockApproval } from "@/lib/procurement/bill-deductions";
 import { poStatusAfterWithdraw } from "@/lib/procurement/po-status-after-withdraw";
@@ -47,6 +48,16 @@ const tdsSchema = z.object({
   tds_amount: z.number().positive(),
   pan_available: z.boolean().default(true),
 });
+
+async function isAmcBill(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  bill: { po_id: string | null; amc_event_id?: string | null },
+) {
+  if (bill.amc_event_id) return true;
+  if (!bill.po_id) return false;
+  const { data: po } = await supabase.from("purchase_orders").select("po_type").eq("id", bill.po_id).single();
+  return isAmcOrRepairBill({ poType: po?.po_type });
+}
 
 const patchBillSchema = z.discriminatedUnion("action", [
   z.object({
@@ -699,6 +710,9 @@ export async function PATCH(
 
       const preapproval = parsed.data.preapprove_account;
       if (preapproval) {
+        if (await isAmcBill(supabase, bill)) {
+          return NextResponse.json({ error: "AMC and repair bills always need approval, so they can't set up pre-approval" }, { status: 422 });
+        }
         if (!bill.billing_account_id) {
           return NextResponse.json({ error: "This bill has no vendor account to pre-approve" }, { status: 422 });
         }
@@ -1295,6 +1309,16 @@ export async function PATCH(
       }
       const newTotal = Math.round(parsed.data.total_amount * 100) / 100;
 
+      if (await isAmcBill(supabase, bill)) {
+        const admin = createAdminClient();
+        const numberCheck = await checkAmcInvoiceNumber(admin, { vendorId: bill.vendor_id, invoiceNumber: bill.invoice_number, excludeBillId: id });
+        if (!numberCheck.ok) {
+          return NextResponse.json({ error: `${numberCheck.error}. Use "Correct amount / Edit invoice" to change the number and resubmit.` }, { status: numberCheck.status });
+        }
+        const reopen = await checkAmcBillReopen(admin, bill);
+        if (!reopen.ok) return NextResponse.json({ error: reopen.error }, { status: reopen.status });
+      }
+
       const ceilingCheck = await checkBillAmountAgainstPo(supabase, bill, newTotal);
       if (!ceilingCheck.ok) {
         return NextResponse.json({ error: ceilingCheck.error }, { status: 422 });
@@ -1401,6 +1425,18 @@ export async function PATCH(
       // A corrected upload on a previously rejected bill re-enters the approval
       // queue — otherwise it would sit "rejected" forever with nobody to review it.
       const wasRejected = bill.approval_status === "rejected";
+      if (await isAmcBill(supabase, bill)) {
+        const admin = createAdminClient();
+        // Older bills without a number stay editable; a change, or a resubmission, has to pass.
+        if (wasRejected || trimmedInvoiceNumber !== (bill.invoice_number?.trim() || null)) {
+          const numberCheck = await checkAmcInvoiceNumber(admin, { vendorId: bill.vendor_id, invoiceNumber: trimmedInvoiceNumber, excludeBillId: id });
+          if (!numberCheck.ok) return NextResponse.json({ error: numberCheck.error }, { status: numberCheck.status });
+        }
+        if (wasRejected) {
+          const reopen = await checkAmcBillReopen(admin, bill);
+          if (!reopen.ok) return NextResponse.json({ error: reopen.error }, { status: reopen.status });
+        }
+      }
       // An approved bill whose amount goes UP needs the approver to look again;
       // lowered or unchanged keeps the approval (the approver agreed to pay at least this much).
       const resetsApproval = wasRejected || approvalAfterAmountChange(bill.approval_status, amountChange) === "reset";
