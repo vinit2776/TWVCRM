@@ -478,22 +478,21 @@ function NewVendorBillForm() {
     preselectAccountId: presetAccountId,
   });
 
+  // AMC invoices and repair bills: a person approves every one, and the invoice number is required.
+  const isAmcOrRepair = poData?.po_type === "service" || !!repairInfo;
+
   const verdict: Verdict = (() => {
     const base = billAccount.verdict;
     if (base.kind === "auto" && deductionDrafts.length > 0) return { kind: "manual", message: "A deduction is claimed on this bill." };
     if (base.kind === "auto" && needsToleranceReason) return { kind: "manual", message: "The amount is outside the purchase order's tolerance." };
-    const amcTrusted =
-      poData?.po_type === "service" && !!poData.amc_start_date &&
-      ((poData as unknown as { vendor_bills?: { approval_status: string }[] }).vendor_bills ?? []).some((b) => b.approval_status === "approved");
-    if (base.kind !== "auto" && amcTrusted && deductionDrafts.length === 0) {
-      return { kind: "auto", message: "A later invoice on an approved AMC contract." };
-    }
+    if (base.kind === "auto" && isAmcOrRepair) return { kind: "manual", message: "Every AMC and repair bill needs approval." };
     return base;
   })();
 
   const validate = (): string | null => {
     if (!vendorId) return "Please select a vendor";
     if (!poId && !companyId) return "Select which company this bill is for";
+    if (isAmcOrRepair && !invoiceNumber.trim()) return "Enter the vendor's invoice number. It is required on every AMC and repair bill";
     if (!invoiceDate) return "Invoice date is required";
     const amount = parseFloat(totalAmount);
     if (!totalAmount || isNaN(amount) || amount <= 0) return "Invoice amount must be greater than 0";
@@ -910,6 +909,7 @@ function NewVendorBillForm() {
             <div className="space-y-1.5">
               <Label htmlFor="invoice_number">
                 Invoice Number
+                {isAmcOrRepair && <span className="text-red-500"> *</span>}
                 {checkingDuplicates && (
                   <span className="ml-2 text-[10px] text-muted-foreground inline-flex items-center gap-1">
                     <Loader2 className="h-3 w-3 animate-spin" />

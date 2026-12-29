@@ -118,7 +118,8 @@ export interface DuplicateBill {
 export async function findDuplicateVendorBill(
   admin: SupabaseClient,
   vendorId: string,
-  invoiceNumber: string | null | undefined
+  invoiceNumber: string | null | undefined,
+  excludeBillId?: string
 ): Promise<DuplicateBill | null> {
   const key = invoiceKey(invoiceNumber);
   if (!key) return null;
@@ -130,7 +131,7 @@ export async function findDuplicateVendorBill(
     .not("invoice_number", "is", null)
     .limit(2000);
   if (error) throw new Error(error.message);
-  const hit = (data ?? []).find((b) => invoiceKey(b.invoice_number as string) === key);
+  const hit = (data ?? []).find((b) => b.id !== excludeBillId && invoiceKey(b.invoice_number as string) === key);
   return hit ? ({ ...hit, total_amount: Number(hit.total_amount) } as DuplicateBill) : null;
 }
 
