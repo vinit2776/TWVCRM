@@ -8,6 +8,7 @@ import {
   daysOverdue, isStale, depositIsChaseable, depositWasRequested, todayIst, type ReceivableRow,
 } from "@/lib/receivables";
 import { invoiceParty } from "@/lib/invoice-party";
+import type { CustomerContacts, StoredContact } from "@/lib/receivable-contacts";
 
 /**
  * Average payment days per customer — amount-weighted (payment_date −
@@ -298,7 +299,53 @@ export async function GET(_req: NextRequest) {
 
   const avgDays = await computeAvgPaymentDays(supabase);
 
-  return NextResponse.json({ rows, summary, other_rows: otherRows, other_summary: otherSummary, avgDays });
+  const leadIds = new Set<string>();
+  for (const r of rows) {
+    for (const source of [r.contract, r.proposal, r.invoice, r.booking]) {
+      const lead = (source as unknown as { lead?: { id: string } | null } | null)?.lead;
+      if (lead?.id) leadIds.add(lead.id);
+    }
+  }
+  const contactsByLead = await fetchContactsByLead(supabase, [...leadIds]);
+
+  return NextResponse.json({ rows, summary, other_rows: otherRows, other_summary: otherSummary, avgDays, contacts_by_lead: contactsByLead });
+}
+
+/**
+ * Saved contacts for the customers on the page: their lead contacts and the
+ * contacts on every one of their contracts, so the finance person shows even
+ * when the open invoice sits on a different contract.
+ */
+async function fetchContactsByLead(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  leadIds: string[],
+): Promise<Record<string, CustomerContacts>> {
+  const out: Record<string, CustomerContacts> = {};
+  if (leadIds.length === 0) return out;
+  const of = (id: string) => (out[id] ??= { leadContacts: [], contractContacts: [] });
+  const fields = "id, full_name, designation, email, phone, mobile, contact_role, is_active";
+
+  // In batches: hundreds of ids would overflow the request URL and the row cap.
+  for (let i = 0; i < leadIds.length; i += 100) {
+    const batch = leadIds.slice(i, i + 100);
+    const [leadRes, contractRes] = await Promise.all([
+      supabase.from("lead_contacts").select(`${fields}, lead_id`).in("lead_id", batch).order("created_at"),
+      supabase.from("contract_contacts")
+        .select(`${fields}, contract_id, contract:contracts!inner(lead_id)`)
+        .in("contract.lead_id", batch)
+        .order("created_at"),
+    ]);
+    // The page still works without them (the lead's own details remain), but a
+    // silent failure would look like "no finance contact on file".
+    const failed = leadRes.error ?? contractRes.error;
+    if (failed) console.error("[receivables] contacts not loaded:", failed.message);
+
+    for (const c of (leadRes.data ?? []) as unknown as StoredContact[]) of(c.lead_id!).leadContacts.push(c);
+    for (const c of (contractRes.data ?? []) as unknown as Array<StoredContact & { contract: { lead_id: string } }>) {
+      of(c.contract.lead_id).contractContacts.push(c);
+    }
+  }
+  return out;
 }
 
 /**

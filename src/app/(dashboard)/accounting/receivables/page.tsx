@@ -31,7 +31,9 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
-import { Loader2, IndianRupee, ExternalLink, Send, FileDown, Search, Bell, History, Download, LayoutList, BarChart2, RotateCcw, AlertTriangle, BadgeIndianRupee, CheckCircle2, XCircle, Wallet, Ban } from "lucide-react";
+import { CustomerPanel, type PanelCustomer } from "@/components/accounting/customer-panel";
+import { bestContact, buildContacts, type CustomerContacts, type PartyContact } from "@/lib/receivable-contacts";
+import { Loader2, Phone, Users, IndianRupee, ExternalLink, Send, FileDown, Search, Bell, History, Download, LayoutList, BarChart2, RotateCcw, AlertTriangle, BadgeIndianRupee, CheckCircle2, XCircle, Wallet, Ban } from "lucide-react";
 import { toast } from "sonner";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import {
@@ -296,13 +298,77 @@ interface Summary {
 type FilterKey = "all" | "due_soon" | "overdue" | "overdue_30" | "partial" | "reported" | "paid" | "written_off" | "cancelled";
 type ViewMode = "detail" | "ageing";
 
-/** One row in the Ageing view — aggregates all statements for a contract. */
+/** Which customer a row belongs to, so one person gets one call across all
+ *  their contracts. An aggregator-billed VO case belongs to the aggregator. */
+function customerKeyOf(row: ReceivableRow): string {
+  if (row.case?.bill_to === "aggregator" && row.case.aggregator) return row.case.aggregator.id;
+  const party = partyOf(row);
+  return party.lead?.id ?? party.id;
+}
+
+/** The lead behind a row, when the customer is one and so can be edited. */
+function leadIdOf(row: ReceivableRow): string | null {
+  if (row.booking_aggregator) return null;
+  return (row.contract?.lead ?? row.proposal?.lead ?? row.invoice?.lead ?? row.booking?.lead)?.id ?? null;
+}
+
+function contactsOf(row: ReceivableRow, saved: Record<string, CustomerContacts>): PartyContact[] {
+  const leadId = leadIdOf(row);
+  return buildContacts(partyOf(row).lead, !!leadId, leadId ? saved[leadId] : undefined);
+}
+
+/** The document the customer holds, or null while a GST invoice is pending. */
+function pdfHrefOf(row: ReceivableRow): string | null {
+  if (row.gst_invoice_number) return `/api/billing-statements/${row.id}/gst-invoice-pdf`;
+  if (row.contract?.billing_mode === "gst_direct" && !hasLivePi(row)) return null;
+  return `/api/billing-statements/${row.id}/proforma-pdf`;
+}
+
+function panelCustomer(all: ReceivableRow[], key: string, saved: Record<string, CustomerContacts>): PanelCustomer | null {
+  const own = all.filter((r) => customerKeyOf(r) === key);
+  if (own.length === 0) return null;
+  const first = own[0];
+  const party = partyOf(first);
+  const leadId = leadIdOf(first);
+  const aggregatorId = first.case?.bill_to === "aggregator" ? first.case.aggregator?.id : first.aggregator?.id;
+  const statementBase = leadId ? `leads/${leadId}`
+    : first.booking_aggregator ? `booking-aggregators/${first.booking_aggregator.id}`
+    : aggregatorId ? `aggregators/${aggregatorId}`
+    : first.case ? `cases/${first.case.id}`
+    : null;
+  return {
+    key,
+    name: customerName(party.lead),
+    href: leadId ? `/leads/${leadId}` : aggregatorId ? `/aggregators/${aggregatorId}` : party.href,
+    leadId,
+    primaryEmail: party.lead?.email ?? "",
+    billingEmails: party.lead?.billing_emails ?? [],
+    contacts: contactsOf(first, saved),
+    statementEndpoint: statementBase ? `/api/${statementBase}/statement-of-account` : null,
+    invoices: own.map((r) => {
+      const p = partyOf(r);
+      return {
+        id: r.id,
+        number: r.gst_invoice_number || r.statement_number,
+        reference: p.number,
+        href: p.href,
+        dueDate: r.due_date,
+        daysOverdue: r.days_overdue,
+        balance: r.balance_due,
+        pdfHref: pdfHrefOf(r),
+      };
+    }),
+  };
+}
+
+/** One row in the Ageing view — all of one customer's open statements. */
 interface AgingRow {
-  contractId: string;
-  contractNumber: string;
+  key: string;
+  references: string[];
   customerName: string;
-  lead?: Lead;
-  href: string;
+  call?: PartyContact;
+  avgKey: string;
+  invoiceCount: number;
   notDue: number;     // days_overdue < 0
   d1_15: number;      // 0 – 15
   d16_30: number;     // 16 – 30
@@ -400,6 +466,8 @@ export default function AccountsReceivablePage() {
   const [otherRows, setOtherRows] = useState<OtherReceivableRow[]>([]);
   const [otherSummary, setOtherSummary] = useState<OtherSummary | null>(null);
   const [avgDays, setAvgDays] = useState<Record<string, number>>({});
+  const [savedContacts, setSavedContacts] = useState<Record<string, CustomerContacts>>({});
+  const [panelKey, setPanelKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterKey>("all");
   const [search, setSearch] = useState("");
@@ -493,6 +561,7 @@ export default function AccountsReceivablePage() {
       setSummary(json.summary || null);
       setOtherRows(json.other_rows || []);
       setOtherSummary(json.other_summary || null);
+      setSavedContacts(json.contacts_by_lead || {});
       setAvgDays(json.avgDays || {});
 
       // Non-fatal: an AR page without the advisory banner is still a working
@@ -701,23 +770,26 @@ export default function AccountsReceivablePage() {
   // accounts record the payment, instead of sending them to the Queries page.
   const [reviewing, setReviewing] = useState<PendingPaymentReport | null>(null);
 
-  // ── Ageing view: group filtered statements by contract (or proposal) ─────
+  // ── Ageing view: group filtered statements by customer ──────────────────
   const agingRows = useMemo((): AgingRow[] => {
-    const byContract = new Map<string, AgingRow>();
+    const byCustomer = new Map<string, AgingRow>();
     for (const r of filtered) {
       const party = partyOf(r);
-      const key = party.id;
-      if (!byContract.has(key)) {
-        byContract.set(key, {
-          contractId: party.id,
-          contractNumber: party.number,
+      const key = customerKeyOf(r);
+      if (!byCustomer.has(key)) {
+        byCustomer.set(key, {
+          key,
+          references: [],
           customerName: customerName(party.lead),
-          lead: party.lead,
-          href: party.href,
+          call: bestContact(contactsOf(r, savedContacts)),
+          avgKey: party.lead?.id ?? party.id,
+          invoiceCount: 0,
           notDue: 0, d1_15: 0, d16_30: 0, d31_45: 0, d45plus: 0, total: 0,
         });
       }
-      const row = byContract.get(key)!;
+      const row = byCustomer.get(key)!;
+      if (!row.references.includes(party.number)) row.references.push(party.number);
+      row.invoiceCount += 1;
       const d = r.days_overdue ?? -1;
       if (d < 0)        row.notDue  += r.balance_due;
       else if (d <= 15) row.d1_15   += r.balance_due;
@@ -727,12 +799,18 @@ export default function AccountsReceivablePage() {
       row.total += r.balance_due;
     }
     // Sort: worst bucket first (>45d), then 31-45, etc.
-    return Array.from(byContract.values()).sort((a, b) => {
+    return Array.from(byCustomer.values()).sort((a, b) => {
       if (b.d45plus !== a.d45plus) return b.d45plus - a.d45plus;
       if (b.d31_45 !== a.d31_45)  return b.d31_45 - a.d31_45;
       return b.total - a.total;
     });
-  }, [filtered]);
+  }, [filtered, savedContacts]);
+
+  // Built from every open row, not the filtered ones: a call covers all of it.
+  const panel = useMemo(
+    () => (panelKey ? panelCustomer(rows, panelKey, savedContacts) : null),
+    [rows, panelKey, savedContacts],
+  );
 
   const agingMaxes = useMemo(() => ({
     d1_15: Math.max(0, ...agingRows.map((r) => r.d1_15)),
@@ -989,7 +1067,7 @@ export default function AccountsReceivablePage() {
               </button>
               <button
                 onClick={() => setViewMode("ageing")}
-                title="Ageing bucket view — grouped by contract"
+                title="Ageing bucket view — grouped by customer"
                 className={`px-2.5 py-1.5 text-xs flex items-center gap-1 border-l transition ${viewMode === "ageing" ? "bg-teal-700 text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
               >
                 <BarChart2 className="h-3.5 w-3.5" /> Ageing
@@ -1027,6 +1105,7 @@ export default function AccountsReceivablePage() {
                 <thead className="bg-gray-50 text-xs uppercase text-gray-600 border-b">
                   <tr>
                     <th className="px-4 py-3 text-left">Customer</th>
+                    <th className="px-4 py-3 text-left">Who to call</th>
                     <th className="px-4 py-3 text-right text-emerald-700">Not due</th>
                     <th className="px-4 py-3 text-right text-yellow-700">1–15 days</th>
                     <th className="px-4 py-3 text-right text-orange-700">16–30 days</th>
@@ -1037,25 +1116,32 @@ export default function AccountsReceivablePage() {
                 </thead>
                 <tbody className="divide-y">
                   {agingRows.map((r) => {
-                    // Keyed by customer (lead id), not contract — a customer
-                    // with several contracts must show one consistent number,
-                    // not a different one per contract row. VO cases/
-                    // aggregators have no cross-entity customer id, so they
-                    // fall back to their own id (same as partyOf()'s fallback).
-                    const avg = avgDays[r.lead?.id ?? r.contractId];
+                    const avg = avgDays[r.avgKey];
                     return (
-                      <tr key={r.contractId} className="hover:bg-gray-50">
+                      <tr key={r.key} className="hover:bg-gray-50 cursor-pointer" onClick={() => setPanelKey(r.key)}>
                         <td className="px-4 py-3">
-                          <div className="font-medium">
-                            <Link href={r.href} className="text-teal-700 hover:underline">
-                              {r.contractNumber}
-                            </Link>
+                          <button type="button" className="text-left font-medium text-teal-700 hover:underline">
+                            {r.customerName}
+                          </button>
+                          <div className="text-xs text-muted-foreground">
+                            {r.references.join(", ")} · {r.invoiceCount} open
                           </div>
-                          <div className="text-xs text-muted-foreground">{r.customerName}</div>
                           {avg !== undefined && (
                             <div className={`text-[10px] mt-0.5 font-medium ${avg > 0 ? "text-red-600" : "text-emerald-600"}`}>
                               avg {avg > 0 ? `${avg}d late` : `${Math.abs(avg)}d early`}
                             </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {r.call ? (
+                            <>
+                              <div className="text-sm">{r.call.name} <span className="text-xs text-muted-foreground capitalize">{r.call.role}</span></div>
+                              <a href={`tel:${r.call.phone}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-sm font-semibold text-teal-700">
+                                <Phone className="h-3.5 w-3.5" /> {r.call.phone}
+                              </a>
+                            </>
+                          ) : (
+                            <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">No phone number</Badge>
                           )}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap text-emerald-700">{r.notDue > 0 ? formatCurrency(r.notDue) : <span className="text-gray-300">—</span>}</td>
@@ -1078,7 +1164,7 @@ export default function AccountsReceivablePage() {
                 </tbody>
                 <tfoot className="bg-gray-50 border-t font-semibold text-xs">
                   <tr>
-                    <td className="px-4 py-2 text-muted-foreground">Totals ({agingRows.length} contracts)</td>
+                    <td colSpan={2} className="px-4 py-2 text-muted-foreground">Totals ({agingRows.length} customers)</td>
                     {(["notDue","d1_15","d16_30","d31_45","d45plus","total"] as const).map((k) => (
                       <td key={k} className="px-4 py-2 text-right">
                         {formatCurrency(agingRows.reduce((s, r) => s + r[k], 0))}
@@ -1214,12 +1300,23 @@ export default function AccountsReceivablePage() {
                                 <span>· <span className="capitalize">{r.statement_type}</span></span>
                                 <span>· period {formatDate(r.period_start)}–{formatDate(r.period_end)}</span>
                                 <span>· due {r.due_date ? formatDate(r.due_date) : "—"}</span>
-                                {party.lead?.email && (
-                                  <a href={`mailto:${party.lead.email}`} title={party.lead.email} className="hover:text-teal-700">Email</a>
-                                )}
-                                {(party.lead?.mobile || party.lead?.phone) && (
-                                  <a href={`tel:${party.lead.mobile || party.lead.phone}`} title={party.lead.mobile || party.lead.phone} className="hover:text-teal-700">Call</a>
-                                )}
+                                {(() => {
+                                  const call = bestContact(contactsOf(r, savedContacts));
+                                  return call ? (
+                                    <a href={`tel:${call.phone}`} className="font-semibold text-teal-700">
+                                      · {call.name} {call.phone}
+                                    </a>
+                                  ) : (
+                                    <span className="text-red-600">· no phone number</span>
+                                  );
+                                })()}
+                                <button
+                                  type="button"
+                                  onClick={() => setPanelKey(customerKeyOf(r))}
+                                  className="inline-flex items-center gap-1 rounded-md border border-teal-200 px-2 py-0.5 font-medium text-teal-700 hover:bg-teal-50"
+                                >
+                                  <Users className="h-3 w-3" /> Contacts
+                                </button>
                               </div>
 
                               {(r.invoice?.primary_head || r.invoice?.attributed_contract) && (
@@ -1563,6 +1660,8 @@ export default function AccountsReceivablePage() {
           onSuccess={() => { setCancelRow(null); load(); }}
         />
       )}
+
+      <CustomerPanel customer={panel} onClose={() => setPanelKey(null)} onChanged={load} />
 
       <Dialog open={!!resendRow} onOpenChange={(o) => !o && setResendRow(null)}>
         <DialogContent>
