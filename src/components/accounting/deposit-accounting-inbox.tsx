@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { depositReceiptHref } from "@/lib/deposit-receipt-files";
+import { paymentProofHref } from "@/lib/payment-proof-files";
 import { ShowingOnly } from "./showing-only";
 import { DEPOSIT_TOPUP_CATEGORY_LABELS, type DepositInboxRow } from "@/types";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
@@ -345,7 +346,7 @@ function VerificationPanel({ row }: { row: DepositInboxRow }) {
         <div className="mt-3">
           {row.payment_proof_url ? (
             <Button size="sm" variant="outline" className="h-8 gap-1.5" asChild>
-              <a href={row.payment_proof_url} target="_blank" rel="noopener noreferrer">
+              <a href={paymentProofHref(row.kind, row.id)} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-3.5 w-3.5" /> View payment proof
               </a>
             </Button>

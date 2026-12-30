@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ExternalLink, ShieldCheck, ShieldAlert, ShieldOff, Users, AlertTriangle } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { CONTRACT_QUOTA_LOCKED_STATUSES } from "@/lib/constants";
+import { paymentProofHref } from "@/lib/payment-proof-files";
 
 const MEDIUM_LABELS: Record<string, string> = {
   neft: "NEFT",
@@ -272,7 +273,7 @@ export function ContractDepositSection({ proposal, contract, depositCarriedFrom,
             {proposal?.deposit_payment_screenshot_url && (
               <div className="col-span-full">
                 <Button variant="outline" size="sm" asChild>
-                  <a href={proposal.deposit_payment_screenshot_url} target="_blank" rel="noopener noreferrer">
+                  <a href={paymentProofHref("deposit", proposal.id)} target="_blank" rel="noopener noreferrer">
                     <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
                     View Payment Proof
                   </a>
