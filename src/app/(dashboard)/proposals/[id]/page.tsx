@@ -96,6 +96,7 @@ import { RECORD_COMMITMENT_TERMS_ROLES } from "@/lib/contract-commitment";
 import { RecordCommitmentTermsDialog } from "@/components/proposals/record-commitment-terms-dialog";
 import { WithdrawProposalDialog } from "@/components/proposals/withdraw-proposal-dialog";
 import { canWithdrawProposal, isClosedForGood, withdrawBlockedReason } from "@/lib/proposal-withdraw";
+import { paymentProofHref } from "@/lib/payment-proof-files";
 
 function parseCcList(raw: string): string[] {
   return Array.from(new Set(raw.split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean)));
@@ -1669,7 +1670,7 @@ export default function ProposalDetailPage({
                     )}
                     {proposal.deposit_payment_screenshot_url && (
                       <a
-                        href={proposal.deposit_payment_screenshot_url}
+                        href={paymentProofHref("deposit", proposal.id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-1.5 text-xs text-green-700 underline mt-1"
@@ -1894,7 +1895,7 @@ export default function ProposalDetailPage({
                               <>
                                 {" · "}
                                 <a
-                                  href={proposal.payment_screenshot_url}
+                                  href={paymentProofHref("proposal", proposal.id)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="underline"
