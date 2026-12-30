@@ -59,6 +59,10 @@ const TARGET_LABELS = {
 const ADMIN_ACTION_LABELS = {
   add_employee: 'Registered employee',
   edit_employee: 'Edited employee',
+  mark_left: 'Marked employee as left',
+  cancel_leaving: 'Cancelled leaving',
+  bring_back: 'Brought employee back',
+  delete_employee: 'Deleted employee',
   change_employee_id: 'Changed Emp ID #',
   change_account_role: 'Changed account role',
   reset_password: 'Reset password',
@@ -199,6 +203,10 @@ const SENTENCES = {
 const ADMIN_SENTENCES = {
   add_employee: '{A} registered {S}',
   edit_employee: "{A} edited {S's} details",
+  mark_left: '{A} marked {S} as left',
+  cancel_leaving: "{A} cancelled {S's} leaving",
+  bring_back: '{A} brought {S} back',
+  delete_employee: '{A} deleted {S}, added by mistake',
   change_employee_id: "{A} changed {S's} Emp ID #",
   change_account_role: "{A} changed {S's} account role",
   reset_password: "{A} reset {S's} password",
