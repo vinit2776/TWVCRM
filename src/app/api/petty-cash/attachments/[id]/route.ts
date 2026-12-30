@@ -19,12 +19,17 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
 
   const { data: att } = await supabase
     .from("petty_cash_attachments")
-    .select("id, entry_id, request_id, storage_path, file_name, uploaded_by")
+    .select("id, entry_id, request_id, slip_line_id, storage_path, file_name, uploaded_by")
     .eq("id", id).single();
   if (!att) return NextResponse.json({ error: "File not found" }, { status: 404 });
 
   let locked = false;
-  if (att.entry_id) {
+  let slipId: string | null = null;
+  if (att.slip_line_id) {
+    const { data: l } = await createAdminClient().from("petty_cash_slip_lines").select("slip_id, status").eq("id", att.slip_line_id).single();
+    locked = l?.status === "sent" || l?.status === "accepted";
+    slipId = l?.slip_id ?? null;
+  } else if (att.entry_id) {
     const { data: e } = await supabase.from("petty_cash_entries").select("status").eq("id", att.entry_id).single();
     locked = e?.status === "approved";
   } else if (att.request_id) {
@@ -44,8 +49,8 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
   await admin.storage.from("crm-documents").remove([att.storage_path]);
 
   logAudit(supabase, {
-    entityType: att.entry_id ? "pc_entry" : "pc_request",
-    entityId: (att.entry_id ?? att.request_id)!,
+    entityType: slipId ? "pc_slip" : att.entry_id ? "pc_entry" : "pc_request",
+    entityId: (slipId ?? att.entry_id ?? att.request_id)!,
     action: "update",
     performedBy: dbUser.id,
     changes: { attachment_removed: { old: att.file_name, new: null } },
