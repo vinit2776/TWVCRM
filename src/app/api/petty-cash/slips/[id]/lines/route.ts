@@ -1,0 +1,55 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { logAudit } from "@/lib/audit";
+import { PC_LINE_KINDS, canEditLines, returnLimit } from "@/lib/petty-cash-slips";
+import { loadSlip, slipContext } from "@/lib/petty-cash-slips-server";
+import { formatCurrency } from "@/lib/utils";
+
+const schema = z.object({
+  kind: z.enum(PC_LINE_KINDS),
+  amount: z.number().positive("Enter the amount").max(10_000_000),
+  description: z.string().trim().max(300).optional(),
+  no_bill_reason: z.string().trim().max(300).optional(),
+  return_via: z.enum(["cash", "transfer"]).optional(),
+  reference: z.string().trim().max(120).optional(),
+});
+
+/** POST /api/petty-cash/slips/[id]/lines — add one spend (or money returned) as a draft. */
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const ctx = await slipContext();
+  if (ctx instanceof NextResponse) return ctx;
+  const parsed = schema.safeParse(await request.json());
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
+  const f = parsed.data;
+
+  const slip = await loadSlip(ctx, id);
+  if (!slip) return NextResponse.json({ error: "Slip not found" }, { status: 404 });
+  const allowed = canEditLines(ctx.user.role, ctx.user.id, slip);
+  if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
+
+  const isReturn = f.kind === "return";
+  if (isReturn && slip.kind === "claim") return NextResponse.json({ error: "Nothing was given on a claim, so there is nothing to return." }, { status: 400 });
+  if (!isReturn && !f.description) return NextResponse.json({ error: "Say what it was for." }, { status: 400 });
+  if (f.kind === "no_bill" && !f.no_bill_reason) return NextResponse.json({ error: "Say why there is no bill." }, { status: 400 });
+  if (isReturn) {
+    if (!f.return_via) return NextResponse.json({ error: "Say how you are returning it." }, { status: 400 });
+    if (f.return_via === "transfer" && !f.reference) return NextResponse.json({ error: "Enter the transfer reference." }, { status: 400 });
+    const limit = returnLimit(slip.amount, slip.lines);
+    if (f.amount > limit) return NextResponse.json({ error: `Only ${formatCurrency(limit)} is left to return on this slip.` }, { status: 400 });
+  }
+
+  const { data, error } = await ctx.admin.from("petty_cash_slip_lines").insert({
+    slip_id: id, kind: f.kind, amount: f.amount,
+    description: f.description || (f.return_via === "transfer" ? "Unused money transferred back" : "Unused cash handed back"),
+    no_bill_reason: f.kind === "no_bill" ? f.no_bill_reason : null,
+    return_via: isReturn ? f.return_via : null,
+    reference: isReturn ? f.reference || null : null,
+    created_by: ctx.user.id,
+  }).select("id").single();
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  logAudit(ctx.supabase, { entityType: "pc_slip", entityId: id, action: "update", performedBy: ctx.user.id,
+    changes: { line_added: { old: null, new: `${f.kind} ${f.amount}` } } });
+  return NextResponse.json({ data }, { status: 201 });
+}

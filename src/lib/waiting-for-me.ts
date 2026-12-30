@@ -476,6 +476,68 @@ export async function loadWaitingForMe(
       ),
     );
 
+  // 10b. Petty cash slips past the monthly limit — admin, including ones they raised; never their own money.
+  if (isAdmin)
+    jobs.push(
+      kind(
+        "petty_slip",
+        () =>
+          admin
+            .from("petty_cash_slips")
+            .select("id, slip_number, person_id, person_name, amount, purpose, over_budget_by, created_at, creator:users!petty_cash_slips_created_by_fkey(full_name)")
+            .eq("status", "waiting_admin")
+            .order("created_at", { ascending: true })
+            .limit(100),
+        (rows) =>
+          rows
+            .filter((r) => r.person_id !== user.id)
+            .map((r) => mk("petty_slip", "Petty cash over limit", r.id, `${str(r.person_name, "Someone")} — past the monthly limit`, inr(r.amount), "/petty-cash?tab=cash-desk", r.created_at, false, {
+              approve: patch(`/api/petty-cash/slips/${r.id}`, { action: "approve" }),
+              reject: { request: patch(`/api/petty-cash/slips/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
+            }, undefined, {
+              never_expires: true,
+              purpose: join(r.purpose),
+              requested_by: nameOf(r.creator),
+              amount: num(r.amount),
+              warning: `${inr(r.over_budget_by)} past this month's petty cash limit`,
+            })),
+      ),
+    );
+
+  // 10c. Petty cash pay-backs past the monthly limit (money someone spent from their own pocket).
+  if (isAdmin)
+    jobs.push(
+      kind(
+        "petty_payback",
+        () =>
+          admin
+            .from("petty_cash_slips")
+            .select("id, slip_number, person_id, person_name, amount, purpose, created_at, updated_at, lines:petty_cash_slip_lines(amount, status)")
+            .eq("payback_approval", "waiting")
+            .eq("status", "to_repay")
+            .order("created_at", { ascending: true })
+            .limit(100),
+        (rows) =>
+          rows
+            .filter((r) => r.person_id !== user.id)
+            .map((r) => {
+              const owed = ((r.lines as { amount: number; status: string }[] | null) ?? [])
+                .filter((l) => l.status === "accepted")
+                .reduce((t, l) => t + Number(l.amount), 0) - Number(r.amount);
+              return mk("petty_payback", "Petty cash pay-back", r.id, `${str(r.person_name, "Someone")} — pay back past the limit`, inr(owed), "/petty-cash?tab=cash-desk", r.updated_at, false, {
+                approve: patch(`/api/petty-cash/slips/${r.id}`, { action: "approve_payback" }),
+                reject: { request: patch(`/api/petty-cash/slips/${r.id}`, { action: "reject_payback" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
+              }, undefined, {
+                never_expires: true,
+                purpose: join(r.purpose),
+                requested_by: str(r.person_name) || null,
+                amount: owed,
+                warning: "Already spent from their own money; paying it passes this month's petty cash limit",
+              });
+            }),
+      ),
+    );
+
   // 11. Petty cash expenses: managers take the first step, admin both. Never your own.
   jobs.push(
     kind(

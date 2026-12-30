@@ -7,6 +7,9 @@ export type PcAttachmentKind = (typeof PC_ATTACHMENT_KINDS)[number];
 export const PC_ATTACHMENT_MAX_FILES = 5;
 export const PC_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const PC_RECEIPT_NUDGE_DEFAULT = 1000;
+// A bill only has to be readable, so photos are kept much smaller than the app-wide 2048px default.
+export const PC_IMAGE_MAX_DIMENSION = 1600;
+export const PC_IMAGE_QUALITY = 72;
 
 const MANAGE_ANY_ROLES = ["admin", "accounts"];
 
