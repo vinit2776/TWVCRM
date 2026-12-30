@@ -4,7 +4,11 @@ import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Wallet, ArrowUpCircle, ArrowDownCircle, ClipboardCheck, Users, BarChart3 } from "lucide-react";
+import { Wallet, ArrowUpCircle, ArrowDownCircle, ClipboardCheck, Users, BarChart3, HandCoins, ReceiptText } from "lucide-react";
+import { MyCash } from "@/components/petty-cash/slips/my-cash";
+import { CashDesk } from "@/components/petty-cash/slips/cash-desk";
+import { useFetch } from "@/hooks/use-fetch";
+import { canHandleCash } from "@/lib/petty-cash-slips";
 import { MyBookTab } from "@/components/petty-cash/my-book-tab";
 import { RequestsTab } from "@/components/petty-cash/requests-tab";
 import { EntriesTab } from "@/components/petty-cash/entries-tab";
@@ -13,7 +17,7 @@ import { AllBooksTab } from "@/components/petty-cash/all-books-tab";
 import { AnalyticsTab } from "@/components/petty-cash/analytics-tab";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 
-const TAB_VALUES = ["my-book", "requests", "entries", "approvals", "all-books", "analytics"];
+const TAB_VALUES = ["my-cash", "cash-desk", "my-book", "requests", "entries", "approvals", "all-books", "analytics"];
 
 // Wrapped in Suspense because reading the URL (?tab=…) opens the tab a notification points to.
 export default function PettyCashPage() {
@@ -27,7 +31,14 @@ export default function PettyCashPage() {
 function PettyCashContent() {
   const { user } = useCurrentUser();
   const requestedTab = useSearchParams().get("tab");
-  const initialTab = requestedTab && TAB_VALUES.includes(requestedTab) ? requestedTab : "my-book";
+  // Cash slips are behind a switch; until it is on, this page is exactly what it was.
+  const slips = useFetch<{ enabled: boolean } | null>("/api/petty-cash/slips/settings", {
+    initialData: null,
+    select: (json) => json as unknown as { enabled: boolean },
+  });
+  const slipsOn = !!slips.data?.enabled;
+  const fallback = slipsOn ? "my-cash" : "my-book";
+  const initialTab = requestedTab && TAB_VALUES.includes(requestedTab) ? requestedTab : fallback;
   const userRole = user?.role ?? null;
 
   const canApprove = userRole && ["admin", "manager", "accounts"].includes(userRole);
@@ -41,8 +52,19 @@ function PettyCashContent() {
         <p className="text-muted-foreground">Manage your petty cash book, requests, and expenses</p>
       </div>
 
+      {slips.loading ? <div className="h-32 animate-pulse rounded-lg bg-muted" /> : (
       <Tabs defaultValue={initialTab}>
         <TabsList className="flex-wrap">
+          {slipsOn && (
+            <TabsTrigger value="my-cash" className="flex items-center gap-1.5">
+              <ReceiptText className="h-3.5 w-3.5" />My cash
+            </TabsTrigger>
+          )}
+          {slipsOn && userRole && canHandleCash(userRole) && (
+            <TabsTrigger value="cash-desk" className="flex items-center gap-1.5">
+              <HandCoins className="h-3.5 w-3.5" />Cash desk
+            </TabsTrigger>
+          )}
           <TabsTrigger value="my-book" className="flex items-center gap-1.5">
             <Wallet className="h-3.5 w-3.5" />My Book
           </TabsTrigger>
@@ -67,6 +89,16 @@ function PettyCashContent() {
           </TabsTrigger>
         </TabsList>
 
+        {slipsOn && (
+          <TabsContent value="my-cash" className="mt-6">
+            <MyCash />
+          </TabsContent>
+        )}
+        {slipsOn && userRole && canHandleCash(userRole) && (
+          <TabsContent value="cash-desk" className="mt-6">
+            <CashDesk />
+          </TabsContent>
+        )}
         <TabsContent value="my-book" className="mt-6">
           <MyBookTab />
         </TabsContent>
@@ -90,6 +122,7 @@ function PettyCashContent() {
           <AnalyticsTab />
         </TabsContent>
       </Tabs>
+      )}
     </div>
   );
 }

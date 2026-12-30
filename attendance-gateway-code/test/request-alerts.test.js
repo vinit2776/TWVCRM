@@ -10,14 +10,14 @@ const TODAY = '2026-12-15';
 function setup() {
   const db = new DatabaseSync(':memory:');
   db.exec(`
-    CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT, email TEXT, confirmed_email TEXT);
+    CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT, email TEXT, confirmed_email TEXT, last_day TEXT, login_stopped INTEGER DEFAULT 0);
     CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, employee_id TEXT);
     CREATE TABLE leave_requests (id INTEGER PRIMARY KEY, employee_id TEXT, leave_type TEXT, start_date TEXT, end_date TEXT, reason TEXT, status TEXT DEFAULT 'pending', requested_at TEXT, previous_request_id INTEGER);
     CREATE TABLE permission_requests (id INTEGER PRIMARY KEY, employee_id TEXT, date TEXT, leave_time TEXT, reason TEXT, status TEXT DEFAULT 'pending', requested_at TEXT, previous_request_id INTEGER);
     CREATE TABLE correction_requests (id INTEGER PRIMARY KEY, employee_id TEXT, date TEXT, kind TEXT, check_in_time TEXT, check_out_time TEXT, reason TEXT, status TEXT DEFAULT 'pending', requested_at TEXT, previous_request_id INTEGER);
     CREATE TABLE overtime_requests (id INTEGER PRIMARY KEY, employee_id TEXT, date TEXT, planned_hours REAL, reason TEXT, status TEXT DEFAULT 'pending', requested_at TEXT, previous_request_id INTEGER);
     CREATE TABLE field_trips (id INTEGER PRIMARY KEY, employee_id TEXT, date TEXT, distance_km REAL, amount REAL, reason TEXT, status TEXT DEFAULT 'pending', recorded_at TEXT, previous_request_id INTEGER);
-    INSERT INTO employees VALUES ('E1', 'Asha', 'asha@example.com', NULL), ('M1', 'Manoj', 'new@example.com', 'manoj@example.com'),
+    INSERT INTO employees (id, name, email, confirmed_email) VALUES ('E1', 'Asha', 'asha@example.com', NULL), ('M1', 'Manoj', 'new@example.com', 'manoj@example.com'),
       ('M2', 'Meera', 'meera@example.com', NULL), ('M3', 'Mohan', NULL, NULL);
     INSERT INTO users VALUES (1, 'admin', 'admin', NULL), (2, 'E1', 'employee', 'E1'), (3, 'M1', 'manager', 'M1'), (4, 'M2', 'admin', 'M2'), (5, 'M3', 'manager', 'M3');
     INSERT INTO leave_requests VALUES (1, 'E1', 'Casual Leave', '2026-12-18', '2026-12-19', 'Family function', 'pending', '2026-12-15 11:00:00', NULL),
@@ -52,7 +52,7 @@ test('a manager\'s own request is not waiting for them, in the list or the count
 });
 
 test('every admin and manager is emailed, at the confirmed address when there is one', async () => {
-  const accounts = await ALERTS.approverAccounts(setup());
+  const accounts = await ALERTS.approverAccounts(setup(), TODAY);
   assert.deepEqual(accounts.map(a => [a.name, a.email]),
     [['admin', ''], ['Manoj', 'manoj@example.com'], ['Meera', 'meera@example.com'], ['Mohan', '']]);
   assert.deepEqual(ALERTS.alertRecipients(accounts, ['owner@example.com', 'MEERA@example.com'], 'E1'),
@@ -60,10 +60,16 @@ test('every admin and manager is emailed, at the confirmed address when there is
   assert.deepEqual(ALERTS.alertRecipients(accounts, [], 'M1'), ['meera@example.com'], 'not the manager who applied');
 });
 
+test('a manager who has left is not emailed, one on their last day still is', async () => {
+  const db = setup();
+  db.exec("UPDATE employees SET last_day = '2026-12-14' WHERE id = 'M1'; UPDATE employees SET last_day = '2026-12-15' WHERE id = 'M2'");
+  assert.deepEqual((await ALERTS.approverAccounts(db, TODAY)).map(a => a.name), ['admin', 'Meera', 'Mohan']);
+});
+
 test('a malformed address is left out instead of failing the email for everyone', async () => {
   const db = setup();
   db.exec("UPDATE employees SET email = 'meera@example' WHERE id = 'M2'");
-  assert.equal((await ALERTS.approverAccounts(db)).find(a => a.name === 'Meera').email, '');
+  assert.equal((await ALERTS.approverAccounts(db, TODAY)).find(a => a.name === 'Meera').email, '');
 });
 
 test('the email says who applied for what and links to it', async () => {

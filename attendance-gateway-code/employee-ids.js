@@ -46,6 +46,7 @@ function renameEmployeeStatements(oldId, newId) {
   return [
     s('UPDATE employees SET id = ? WHERE id = ?'),
     s('UPDATE employees SET reports_to = ? WHERE reports_to = ?'),
+    s('UPDATE employees SET handover_to = ? WHERE handover_to = ?'),
     s('UPDATE users SET employee_id = ? WHERE employee_id = ?'),
     s('UPDATE users SET username = ? WHERE username = ?'),
     // Keeps the person signed in rather than bouncing them to a login page that now
