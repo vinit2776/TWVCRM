@@ -7,7 +7,12 @@ import { PageBreadcrumb } from "@/components/page-breadcrumb";
 
 export const dynamic = "force-dynamic";
 
-export default async function TallyInboxPage() {
+export default async function TallyInboxPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string; status?: string; q?: string }>;
+}) {
+  const { tab, status, q } = await searchParams;
   const supabase = await createClient();
 
   const { data: { user } } = await supabase.auth.getUser();
@@ -44,7 +49,15 @@ export default async function TallyInboxPage() {
         records receipts, and resolves discrepancies here.
       </p>
 
-      <InboxTabs flagEnabled={flagEnabled} currentUserRole={profile?.role || ""} />
+      {/* Keyed so a second search result picked while already here takes effect. */}
+      <InboxTabs
+        key={`${tab}|${status}|${q}`}
+        flagEnabled={flagEnabled}
+        currentUserRole={profile?.role || ""}
+        initialTab={tab === "deposits" ? "deposits" : "billing"}
+        depositStatus={status === "closed" ? "closed" : "open"}
+        depositSearch={q?.slice(0, 80) ?? ""}
+      />
     </div>
   );
 }

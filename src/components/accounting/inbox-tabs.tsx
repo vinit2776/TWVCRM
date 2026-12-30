@@ -9,6 +9,9 @@ import { DepositAccountingInbox } from "@/components/accounting/deposit-accounti
 interface Props {
   flagEnabled: boolean;
   currentUserRole: string;
+  initialTab?: TopTab;
+  depositStatus?: "open" | "closed";
+  depositSearch?: string;
 }
 
 type TopTab = "billing" | "deposits";
@@ -20,8 +23,8 @@ type TopTab = "billing" | "deposits";
  * intentionally NOT gated by that flag — reconciling deposits against
  * Tally has nothing to do with the GST handoff flow.
  */
-export function InboxTabs({ flagEnabled, currentUserRole }: Props) {
-  const [tab, setTab] = useState<TopTab>("billing");
+export function InboxTabs({ flagEnabled, currentUserRole, initialTab = "billing", depositStatus, depositSearch }: Props) {
+  const [tab, setTab] = useState<TopTab>(initialTab);
   const [depositOpenCount, setDepositOpenCount] = useState<number | null>(null);
 
   return (
@@ -71,7 +74,12 @@ export function InboxTabs({ flagEnabled, currentUserRole }: Props) {
           <TallyInboxClient />
         )
       ) : (
-        <DepositAccountingInbox currentUserRole={currentUserRole} onOpenCountChange={setDepositOpenCount} />
+        <DepositAccountingInbox
+          currentUserRole={currentUserRole}
+          onOpenCountChange={setDepositOpenCount}
+          initialTab={depositStatus}
+          initialSearch={depositSearch}
+        />
       )}
     </div>
   );

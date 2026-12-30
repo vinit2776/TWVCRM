@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import {
   Upload, Loader2, ExternalLink, RotateCcw, CheckCircle2, ShieldAlert,
-  Search, ChevronDown, ChevronRight, Link2, Banknote, FileWarning,
+  Search, ChevronDown, ChevronRight, ArrowUpDown, Link2, Banknote, FileWarning,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +23,9 @@ interface Props {
   currentUserRole: string;
   /** Fired whenever the open count changes, so the parent tab badge stays in sync. */
   onOpenCountChange?: (count: number) => void;
+  /** Set when arriving from a search result. */
+  initialTab?: "open" | "closed";
+  initialSearch?: string;
 }
 
 /** Legacy proposals sometimes have deposit_payment_status='paid' with no amount ever recorded — never show ₹0. */
@@ -30,14 +33,15 @@ function amountLabel(amount: number | null) {
   return amount == null ? "amount not on file" : formatCurrency(amount);
 }
 
-export function DepositAccountingInbox({ currentUserRole, onOpenCountChange }: Props) {
-  const [subTab, setSubTab] = useState<"open" | "closed">("open");
+export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, initialTab = "open", initialSearch = "" }: Props) {
+  const [subTab, setSubTab] = useState<"open" | "closed">(initialTab);
+  const [oldestFirst, setOldestFirst] = useState(false);
   const [rows, setRows] = useState<DepositInboxRow[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploadTarget, setUploadTarget] = useState<DepositInboxRow | null>(null);
   const [reopenTarget, setReopenTarget] = useState<DepositInboxRow | null>(null);
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [expanded, setExpanded] = useState<string | null>(null);
   // Separate from `expanded` so opening a query thread doesn't collapse the
   // verification details someone is reading while they type the question.
@@ -84,12 +88,21 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange }: P
         >
           Accounted
         </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="gap-1.5"
+          onClick={() => setOldestFirst((v) => !v)}
+        >
+          <ArrowUpDown className="h-3.5 w-3.5" />
+          {oldestFirst ? "Oldest first" : "Newest first"}
+        </Button>
         <div className="relative ml-auto min-w-[240px] flex-1 max-w-sm">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search customer, contract #, proposal #, reference…"
+            placeholder="Search company, person, contract #, proposal #, reference…"
             className="pl-8 h-9"
           />
         </div>
@@ -106,7 +119,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange }: P
         </div>
       ) : (
         <div className="space-y-2">
-          {rows.map((row) => {
+          {(oldestFirst ? [...rows].reverse() : rows).map((row) => {
             const key = `${row.kind}-${row.id}`;
             const isOpen = expanded === key;
             return (
@@ -148,7 +161,8 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange }: P
                         )}
                       </span>
                       <span className="block text-xs text-muted-foreground mt-0.5">
-                        {row.contract_number || row.proposal_number || "—"}
+                        {[row.contract_number, row.proposal_number].filter(Boolean).join(" · ") || "—"}
+                        {row.contact_name && row.contact_name !== row.party_name ? ` · ${row.contact_name}` : ""}
                         {row.payment_reference ? ` · Ref: ${row.payment_reference}` : ""}
                         {" · "}{row.paid_at ? formatDate(row.paid_at) : (
                           <span className="text-amber-600">date not on file</span>
