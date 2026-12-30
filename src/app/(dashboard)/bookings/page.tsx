@@ -38,6 +38,8 @@ import { CustomerSegments } from "@/components/bookings/customer-segments";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { PendingExtras } from "@/app/api/bookings/pending-extras/route";
+import { closeOutDecision } from "@/lib/process-registry";
+import { PendingCloseCard, type PendingCloseRow } from "@/components/bookings/pending-close-card";
 
 // Recharts is ~200 KB gzipped. Lazy-load the two chart-heavy components so the
 // Analytics tab only pulls them in when the user actually opens it.
@@ -441,6 +443,8 @@ export default function BookingsPage() {
   // Aggregator bookings checked out with extras still owed, from any date.
   const [pendingExtras, setPendingExtras] = useState<PendingExtras[]>([]);
   const pendingDue = new Map(pendingExtras.map((p) => [p.id, p.due]));
+  // Past bookings still open, from any date.
+  const [pendingClose, setPendingClose] = useState<PendingCloseRow[]>([]);
 
   const today = new Date().toISOString().split("T")[0];
 
@@ -468,6 +472,10 @@ export default function BookingsPage() {
     fetch(`/api/bookings/pending-extras${locationFilter ? `?location_id=${locationFilter}` : ""}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => setPendingExtras(j?.data || []))
+      .catch(() => {});
+    fetch(`/api/bookings/needs-closing${locationFilter ? `?location_id=${locationFilter}` : ""}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setPendingClose(j?.data || []))
       .catch(() => {});
     try {
       const res = await fetch(`/api/bookings?${params}`);
@@ -521,6 +529,15 @@ export default function BookingsPage() {
     if (action === "check_out") body.status = "checked_out";
     if (action === "cancel") body.status = "cancelled";
     if (action === "no_show") body.status = "no_show";
+
+    // A booking from an earlier day: show how Close out differs before checking out.
+    if (action === "check_out") {
+      const target = [...allBookings, ...allBookingsList].find((b) => b.id === bookingId);
+      if (target && closeOutDecision(target, new Date()).allowed) {
+        router.push(`/bookings/${bookingId}?compare=1`);
+        return;
+      }
+    }
 
     const res = await fetch(`/api/bookings/${bookingId}`, {
       method: "PATCH",
@@ -580,6 +597,7 @@ export default function BookingsPage() {
           <h1 className="text-2xl font-bold">Bookings</h1>
           <p className="text-sm text-muted-foreground">
             {todayUpcoming.length} active today &middot; {futureBookings.length} upcoming
+            {pendingClose.length > 0 && <span className="text-amber-700"> &middot; {pendingClose.length} pending close-out</span>}
           </p>
         </div>
         <div className="flex gap-2">
@@ -678,6 +696,8 @@ export default function BookingsPage() {
 
           {loading ? <TableSkeleton rows={4} /> : (
             <div className="space-y-6">
+              <PendingCloseCard rows={pendingClose} />
+
               {pendingExtras.length > 0 && (
                 <Card className="border-red-300">
                   <CardHeader className="pb-3">

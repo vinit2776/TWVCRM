@@ -144,6 +144,14 @@ export function CloseOutDialog({
         </DialogHeader>
 
         <div className="space-y-4">
+          <div className="rounded-md border text-xs p-2.5">
+            <p className="font-medium">How this differs from {status === "checked_in" ? "Check Out" : "Check In and Check Out"}</p>
+            <p className="text-muted-foreground">
+              Those record the time you press them. Close out is for a visit that was missed on the day: it bills
+              as booked, adds no extra time, leaves the missing times blank and records why.
+            </p>
+          </div>
+
           <div className="space-y-2">
             <Label>What happened?</Label>
             <div className="space-y-1.5 text-sm">
@@ -161,7 +169,7 @@ export function CloseOutDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Why wasn&apos;t it checked in on the day?</Label>
+            <Label>Why wasn&apos;t it checked {status === "checked_in" ? "out" : "in"} on the day?</Label>
             <Select value={reason} onValueChange={(v) => { setReason(v); setError(null); }}>
               <SelectTrigger><SelectValue placeholder="Pick a reason" /></SelectTrigger>
               <SelectContent>
@@ -238,8 +246,8 @@ export function CloseOutDialog({
               )}
               <div className="rounded-md bg-muted/60 text-xs p-2.5 space-y-1">
                 <p>
-                  Billed as booked: {formatCurrency(grandTotal)}. No overtime is added, and check-in and
-                  checkout times stay empty.
+                  Billed as booked: {formatCurrency(grandTotal)}. No overtime is added, and{" "}
+                  {status === "checked_in" ? "the checkout time stays" : "check-in and checkout times stay"} empty.
                 </p>
                 <p>Add any extra charges from Add charge on this page first. They can&apos;t be added once it&apos;s closed.</p>
               </div>

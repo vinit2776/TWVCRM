@@ -45,14 +45,19 @@ export function combinedPerCycleCost(lines: AmcRequestLine[]): number {
   return round2(lines.reduce((sum, l) => sum + Number(l.estimated_price ?? 0), 0));
 }
 
-/** Counted visits (preventive / annual service) logged per asset. */
+/**
+ * Counted visits (preventive / annual service) per asset: those done before the contract was
+ * entered (every asset had them) plus those logged here. A voided visit never happened.
+ * void_amc_event (00845) counts the same way.
+ */
 export function countedVisitsByAsset(
-  events: Array<{ asset_id?: string | null; event_type: string }>,
-  assetIds: string[]
+  events: Array<{ asset_id?: string | null; event_type: string; voided_at?: string | null }>,
+  assetIds: string[],
+  openingVisits: number
 ): Record<string, number> {
-  const counts: Record<string, number> = Object.fromEntries(assetIds.map((a) => [a, 0]));
+  const counts: Record<string, number> = Object.fromEntries(assetIds.map((a) => [a, openingVisits]));
   for (const e of events) {
-    if (!e.asset_id || !(e.asset_id in counts) || !countsTowardVisits(e.event_type)) continue;
+    if (e.voided_at || !e.asset_id || !(e.asset_id in counts) || !countsTowardVisits(e.event_type)) continue;
     counts[e.asset_id] += 1;
   }
   return counts;

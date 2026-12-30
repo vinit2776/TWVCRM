@@ -886,7 +886,7 @@ export default function PurchaseOrderDetailPage() {
     }
     return Array.from(seen.values());
   })();
-  const perAssetUsed = countedVisitsByAsset(amcEvents, poAssets.map((a) => a.id));
+  const perAssetUsed = countedVisitsByAsset(amcEvents, poAssets.map((a) => a.id), po.opening_visits ?? 0);
 
   // Service billing: next step + one row per cycle.
   const cyclesCard = po.po_type === "service" && (

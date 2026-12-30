@@ -81,7 +81,7 @@ export async function POST(
   // Fetch PO to validate and get visit counts
   const { data: po } = await supabase
     .from("purchase_orders")
-    .select("id, po_type, status, amc_visits_covered, amc_visits_used, amc_start_date, amc_status, amc_terminated_at")
+    .select("id, po_type, status, amc_visits_covered, amc_visits_used, opening_visits, amc_start_date, amc_status, amc_terminated_at")
     .eq("id", poId)
     .single();
 

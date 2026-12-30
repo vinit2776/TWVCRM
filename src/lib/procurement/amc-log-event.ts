@@ -18,6 +18,7 @@ export interface ServiceEventInput {
 export interface ServiceEventPo {
   amc_visits_covered: number | null;
   amc_visits_used: number | null;
+  opening_visits: number | null;
   amc_start_date: string | null;
 }
 
@@ -135,9 +136,9 @@ export async function logServiceEvent(
   if (isMultiAsset && countsAsVisit) {
     const { data: allEvents } = await supabase
       .from("amc_service_events")
-      .select("asset_id, event_type")
+      .select("asset_id, event_type, voided_at")
       .eq("po_id", poId);
-    const perAsset = countedVisitsByAsset(allEvents ?? [], poAssetIds);
+    const perAsset = countedVisitsByAsset(allEvents ?? [], poAssetIds, Number(po.opening_visits ?? 0));
     newVisitsUsed = combinedVisitsUsed(perAsset);
     // The event is already inserted, so "before this visit" is one less for its asset.
     atLimit = visitsCovered !== null && (perAsset[input.asset_id as string] ?? 0) - 1 >= visitsCovered;
