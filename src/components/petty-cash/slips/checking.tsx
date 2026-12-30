@@ -222,7 +222,7 @@ export function PayBacks({ data, onChanged }: Props) {
                     {m !== "cash" && <Input className="h-8 w-44" placeholder="Transaction reference" value={ref[s.id] ?? ""} onChange={(e) => setRef({ ...ref, [s.id]: e.target.value })} />}
                     <Button size="sm" disabled={busy || (m !== "cash" && !ref[s.id]?.trim())}
                       onClick={() => act(s, { action: "payback", method: m, reference: ref[s.id]?.trim() || undefined }, "Recorded as paid. The slip is cleared.")}>
-                      I have paid {formatCurrency(amount)}
+                      Pay &amp; confirm {formatCurrency(amount)}
                     </Button>
                   </>
                 )}

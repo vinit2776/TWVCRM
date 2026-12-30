@@ -78,7 +78,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     await createNotificationsForUsers(await usersWithRole(admin, ["accounts"]), {
       type: "petty_cash_slip", title: `${slip.slip_number} pay-back ${approve ? "approved" : "not approved"}`,
       body: approve ? `Pay ${formatCurrency(amountOwed(slip))} to ${slip.person_name}.` : body.action === "reject_payback" ? body.note : "",
-      url: "/petty-cash?tab=cash-desk", entityType: "pc_slip", entityId: id,
+      url: approve ? "/accounting?tab=vendor-payments" : "/petty-cash?tab=cash-desk", entityType: "pc_slip", entityId: id,
     });
     return done(approve ? "payback approved" : "payback not approved");
   }
@@ -100,7 +100,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (!data?.length) return NextResponse.json({ error: "This is not waiting to be paid back." }, { status: 409 });
     await createNotificationsForUsers((await usersWithRole(admin, ["admin"])).filter((a) => a !== user.id), {
       type: "petty_cash_slip_approval", title: `Pay-back past the monthly limit: ${formatCurrency(amountOwed(slip))}`,
-      body: `${slip.person_name} paid this from their own money (${slip.purpose}).`, url: "/petty-cash?tab=cash-desk",
+      body: `${slip.person_name} paid this from their own money (${slip.purpose}).`, url: "/approvals",
       entityType: "pc_slip", entityId: id,
     });
     return done("sent to admin");
