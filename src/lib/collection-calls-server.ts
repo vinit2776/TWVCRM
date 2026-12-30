@@ -46,7 +46,7 @@ export function customerRefOf(s: StatementOwners): CustomerRef | null {
   return null;
 }
 
-/** True while migration 00840 has not been applied to this database. */
+/** True while migration 00842 has not been applied to this database. */
 export function isCallLogMissing(error: { code?: string } | null | undefined): boolean {
   return !!error?.code && ["PGRST205", "PGRST204", "42P01"].includes(error.code);
 }
