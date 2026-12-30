@@ -58,6 +58,7 @@ import { paymentModeLabel as reportedModeLabel } from "@/components/billing/paym
 import { PaymentDateFields } from "@/components/billing/payment-date-fields";
 import { todayIst } from "@/lib/payment-dates";
 import { canReviewPaymentReport } from "@/lib/queries/payment-reports";
+import { inboxPartyName, type InboxTarget } from "@/lib/inbox-search";
 import { StatementPaymentPanel, paymentModeLabel } from "@/components/billing/payment-collected-panel";
 import { DepositGuardWarning, DepositOverrideField, looksLikeDepositAdjustment } from "@/components/billing/deposit-guard-notice";
 import { DEPOSIT_OVERRIDE_MIN_REASON_LENGTH } from "@/lib/deposit-payment-guard";
@@ -97,21 +98,6 @@ const FILTER_TABS: { key: FilterTab; label: string }[] = [
   { key: "discrepancy", label: "Discrepancies" },
   { key: "closed", label: "Closed" },
 ];
-
-function partyDisplay(row: InboxRow): string {
-  const lead = row.contract?.lead ?? row.proposal?.lead ?? row.invoice?.lead;
-  if (lead) {
-    if (isRealCompanyName(lead.company)) return lead.company;
-    const name = [lead.first_name, lead.last_name].filter(Boolean).join(" ");
-    return name || lead.email || "(unnamed)";
-  }
-  // VO statements carry no lead. The buyer is whoever the case's bill_to
-  // names (the aggregator, for partner-billed cases) — not automatically the
-  // end client, whose name never reaches the invoice in that case.
-  const voParty = voBillParty(row);
-  if (voParty) return voParty.name || "(unnamed)";
-  return "(unknown party)";
-}
 
 function bucketBadgeClass(bucket: HandoffBucket, hasDiscrepancy: boolean): string {
   if (hasDiscrepancy) return "bg-red-50 text-red-900 border-red-200";
@@ -251,13 +237,18 @@ function timeAgo(iso: string | null): string {
   return `${days}d ago`;
 }
 
-export function TallyInboxClient() {
+interface TallyInboxClientProps {
+  /** Set when arriving from the inbox-wide search. */
+  start?: Extract<InboxTarget, { tab: "billing" }>;
+}
+
+export function TallyInboxClient({ start }: TallyInboxClientProps) {
   const { user } = useCurrentUser();
   const currentUserRole = user?.role ?? "";
   const [data, setData] = useState<InboxResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<FilterTab>("all");
+  const [tab, setTab] = useState<FilterTab>(start?.filter ?? "all");
   // Open payment reports waiting on a bank check. Only meaningful (and only
   // shown) for the roles that can settle them — see canReviewPaymentReport.
   const canVerifyPayments = canReviewPaymentReport(currentUserRole);
@@ -287,22 +278,22 @@ export function TallyInboxClient() {
   // Primary split — rental/contract statements vs walk-in booking GST tasks.
   // These are backed by entirely different tables (billing_statements vs
   // booking_gst_tasks) and were previously stacked in one unlabeled list.
-  const [activeType, setActiveType] = useState<"contracts" | "bookings">("contracts");
+  const [activeType, setActiveType] = useState<"contracts" | "bookings">(start?.type ?? "contracts");
   // Booking payments only make sense under Bookings; the rest are contract-side.
   const toVerifyCount =
     reportsToVerify === null
       ? null
       : reportsToVerify + (activeType === "bookings" ? bookingPaymentsToVerify : 0);
-  const [searchInput, setSearchInput] = useState("");
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchInput, setSearchInput] = useState(start?.search ?? "");
+  const [searchTerm, setSearchTerm] = useState(start?.search ?? "");
   // Statement row state
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(start?.type === "contracts" ? start.expandId ?? null : null);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [sentConfirmedId, setSentConfirmedId] = useState<string | null>(null);
   // Booking row state
-  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(start?.type === "bookings" ? start.expandId ?? null : null);
   const [sendingBookingId, setSendingBookingId] = useState<string | null>(null);
   const [closingBookingId, setClosingBookingId] = useState<string | null>(null);
   const [resendingBookingId, setResendingBookingId] = useState<string | null>(null);
@@ -372,7 +363,7 @@ export function TallyInboxClient() {
 
   // Auto-expand the first pi_paid_awaiting_gst row on initial load so accounts
   // can see the upload form without an extra click.
-  const hasAutoExpanded = useRef(false);
+  const hasAutoExpanded = useRef(!!start);
   useEffect(() => {
     if (hasAutoExpanded.current || !data) return;
     const first = data.rows.find((r) => r.handoff_state === "pi_paid_awaiting_gst");
@@ -584,7 +575,7 @@ export function TallyInboxClient() {
           pushCompletion({
             id,
             kind: "statement",
-            partyName: partyDisplay(row),
+            partyName: inboxPartyName(row),
             identifierLabel: row.statement_number ?? "—",
             amount: row.statement_total_amount,
             invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
@@ -656,7 +647,7 @@ export function TallyInboxClient() {
         pushCompletion({
           id: statementId,
           kind: "statement",
-          partyName: partyDisplay(row),
+          partyName: inboxPartyName(row),
           identifierLabel: row.statement_number ?? "—",
           amount: row.statement_total_amount,
           invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
@@ -686,7 +677,7 @@ export function TallyInboxClient() {
         pushCompletion({
           id: statementId,
           kind: "statement",
-          partyName: partyDisplay(row),
+          partyName: inboxPartyName(row),
           identifierLabel: row.statement_number ?? "—",
           amount: row.statement_total_amount,
           invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
@@ -714,7 +705,7 @@ export function TallyInboxClient() {
         pushCompletion({
           id: statementId,
           kind: "statement",
-          partyName: partyDisplay(row),
+          partyName: inboxPartyName(row),
           identifierLabel: row.statement_number ?? "—",
           amount: row.statement_total_amount,
           invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
@@ -733,7 +724,7 @@ export function TallyInboxClient() {
   /** One line naming the row, for the check box. */
   const rowSubject = useCallback((row: InboxRow) => [
     row.statement_number,
-    partyDisplay(row),
+    inboxPartyName(row),
     formatCurrency(row.statement_total_amount),
     row.latest_upload?.tally_invoice_number ? `invoice ${row.latest_upload.tally_invoice_number}` : null,
   ].filter(Boolean).join(" · "), []);
@@ -812,7 +803,7 @@ export function TallyInboxClient() {
           pushCompletion({
             id: payRow.id,
             kind: "statement",
-            partyName: partyDisplay(depRow),
+            partyName: inboxPartyName(depRow),
             identifierLabel: payRow.statement_number ?? "—",
             amount: payDepositLeg,
             invoiceNumber: depRow.latest_upload?.tally_invoice_number ?? null,
@@ -864,7 +855,7 @@ export function TallyInboxClient() {
         pushCompletion({
           id: payRow.id,
           kind: "statement",
-          partyName: partyDisplay(paidRow),
+          partyName: inboxPartyName(paidRow),
           identifierLabel: payRow.statement_number ?? "—",
           amount: amt,
           invoiceNumber: paidRow.latest_upload?.tally_invoice_number ?? null,
@@ -896,7 +887,7 @@ export function TallyInboxClient() {
         pushCompletion({
           id: statementId,
           kind: "statement",
-          partyName: partyDisplay(row),
+          partyName: inboxPartyName(row),
           identifierLabel: row.statement_number ?? "—",
           amount: row.statement_total_amount,
           invoiceNumber: row.latest_upload?.tally_invoice_number ?? null,
@@ -1033,14 +1024,14 @@ export function TallyInboxClient() {
           const c = rowCycle(r);
           if (focusCycle === ONE_OFF_CYCLE ? c !== null : c !== focusCycle) return false;
         }
-        if (focusCustomer && partyDisplay(r) !== focusCustomer) return false;
+        if (focusCustomer && inboxPartyName(r) !== focusCustomer) return false;
         return true;
       }),
     [visibleRows, focusCycle, focusCustomer],
   );
 
   const groupedByOther = useMemo(
-    () => (groupBy === "customer" || groupBy === "cycle" ? groupInboxRows(focusedRows, groupBy, partyDisplay) : []),
+    () => (groupBy === "customer" || groupBy === "cycle" ? groupInboxRows(focusedRows, groupBy, inboxPartyName) : []),
     [focusedRows, groupBy],
   );
 
@@ -1233,7 +1224,7 @@ export function TallyInboxClient() {
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search customer, invoice #, GSTIN…"
+            placeholder="Filter this list…"
             className="text-xs rounded-md border pl-7 pr-7 py-1.5 w-64 focus:outline-none focus:ring-1 focus:ring-foreground/20"
           />
           {searchInput && (
@@ -2087,11 +2078,11 @@ const InboxRowItem = memo(function InboxRowItem({
           <InvoiceReasonStamp reason={invoiceReasonFor(row)} />
           <button
             type="button"
-            onClick={() => onFocusCustomer?.(partyDisplay(row))}
+            onClick={() => onFocusCustomer?.(inboxPartyName(row))}
             title="Show only this customer"
             className="font-medium text-sm truncate text-left hover:underline"
           >
-            {partyDisplay(row)}
+            {inboxPartyName(row)}
           </button>
         </div>
         <div className="text-right">
@@ -2324,7 +2315,7 @@ const InboxRowItem = memo(function InboxRowItem({
                 query_id: rp.query_id,
                 entity_type: rp.entity_type,
                 entity_id: rp.entity_id,
-                title: partyDisplay(row),
+                title: inboxPartyName(row),
               })}
               className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
               title={`Reported by ${rp.reported_by_name ?? "someone"} — open to accept, verify or reject`}

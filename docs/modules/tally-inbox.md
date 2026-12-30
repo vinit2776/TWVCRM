@@ -770,3 +770,7 @@ Once `tally_delivered_at` is set (by `inbox-send`), calling `inbox-send` again r
 ## Deposits tab: order and search
 
 The list shows the newest payment first (switchable to oldest first). Search matches company, contact person, contract number, proposal number and payment reference. `?tab=deposits&status=open|closed&q=<text>` opens the tab already searched; the ⌘K search (`GET /api/search`) links here.
+
+## Search across the inbox
+
+The box above the two tabs searches pending and closed invoices, booking invoices, pending and accounted deposits, and reported payments, and shows them in groups. Picking a result opens that list, filtered to it. The boxes inside each tab only filter the list on screen.
