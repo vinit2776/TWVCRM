@@ -46,7 +46,7 @@ export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: (
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
       if (failed) toast.warning("Line saved, but the photo did not upload. Press \"Add photo\" on the line to try again.");
-      else toast.success("Added. It is not sent to Accounts yet.");
+      else toast.success("Added. Now press Submit to send it to Accounts.");
       onDone();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not add");

@@ -23,6 +23,7 @@ export function MyCash() {
   const figures = data.slips.map((s) => slipFigures(s, data.today));
   const toSend = figures.reduce((t, f) => t + f.toSend, 0);
   const withAccounts = data.slips.reduce((t, s, i) => t + (isOpen(s) ? figures[i].sent : 0), 0);
+  const notSubmitted = data.slips.reduce((t, s, i) => t + (isOpen(s) ? figures[i].draft : 0), 0);
   const owedToMe = data.slips.reduce((t, s) => t + amountOwed(s), 0);
   const current = data.slips.filter((s) => isOpen(s) || s.status === "to_repay" || s.status === "ready" || s.status === "waiting_admin");
 
@@ -30,7 +31,7 @@ export function MyCash() {
     setSaving(true);
     try {
       await send("/api/petty-cash/slips/claims", "POST", { purpose: purpose.trim() });
-      toast.success("Claim opened. Now add the bills and send it.");
+      toast.success("Claim opened. Now add the bills and submit it.");
       setClaiming(false);
       setPurpose("");
       refetch();
@@ -41,13 +42,18 @@ export function MyCash() {
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
+      {notSubmitted > 0 && (
+        <p role="alert" className="rounded-md border-2 border-orange-500 bg-orange-50 px-3 py-2 text-sm text-orange-900">
+          <strong>{formatCurrency(notSubmitted)} is added but not submitted.</strong> Press Submit on the slip below, or Accounts will not check it.
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <Card><CardContent className="pt-6">
-          <p className="text-sm text-muted-foreground">You still need to send bills for</p>
+          <p className="text-sm text-muted-foreground">You still need to submit bills for</p>
           <p className="text-3xl font-bold">{formatCurrency(toSend)}</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">
-          <p className="text-sm text-muted-foreground">Sent, waiting for Accounts</p>
+          <p className="text-sm text-muted-foreground">Submitted, waiting for Accounts</p>
           <p className="text-3xl font-bold text-blue-700">{formatCurrency(withAccounts)}</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">

@@ -73,14 +73,20 @@ export function SlipCard({
                 Cancel claim
               </Button>
             )}
-            {unsent.length > 0 && (
-              <Button size="sm" disabled={busy}
-                onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}/send`, "POST"), "Sent to Accounts.")}>
-                Send {unsent.length} line{unsent.length === 1 ? "" : "s"} to Accounts
-              </Button>
-            )}
           </div>
         ))}
+        {/* Stays on screen while the slip is being read: adding an item does not submit it. */}
+        {editable && !adding && unsent.length > 0 && (
+          <div className="sticky bottom-0 z-10 rounded-md border-2 border-orange-500 bg-orange-50 p-3 space-y-2 shadow-md">
+            <p className="text-sm text-orange-900">
+              <strong>Not submitted yet.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
+            </p>
+            <Button className="w-full" disabled={busy}
+              onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}/send`, "POST"), "Submitted to Accounts.")}>
+              Submit {unsent.length} item{unsent.length === 1 ? "" : "s"} ({formatCurrency(unsent.reduce((t, l) => t + l.amount, 0))}) to Accounts
+            </Button>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

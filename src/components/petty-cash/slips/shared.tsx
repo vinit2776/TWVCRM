@@ -61,9 +61,10 @@ export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }
   if (slip.status === "cancelled") return chip("Cancelled", "bg-gray-100 text-gray-600");
   if (slip.status === "cleared") return chip("Cleared", "bg-green-100 text-green-800");
   if (slip.status === "to_repay") return chip(`We owe ${formatCurrency(amountOwed(slip))}`, "bg-blue-100 text-blue-800");
-  if (slip.kind === "claim" && f.sent === 0) return chip("Claim not sent yet", "bg-gray-100 text-gray-700");
+  if (slip.kind === "claim" && f.sent === 0 && f.draft === 0) return chip("Claim not submitted yet", "bg-gray-100 text-gray-700");
   return (
     <span className="inline-flex flex-wrap gap-1">
+      {f.draft > 0 && chip(`Not submitted ${formatCurrency(f.draft)}`, "bg-orange-100 text-orange-800")}
       {f.overdue
         ? chip(`Overdue: ${formatCurrency(f.toSend)}`, "bg-red-100 text-red-800")
         : f.toSend > 0 && chip("Waiting on staff", "bg-amber-100 text-amber-800")}
@@ -81,7 +82,7 @@ export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string
         {you ? "You paid this from your own money" : "Paid from their own money"}
         {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
         {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
-        {f.draft > 0 && ` · added but not sent ${formatCurrency(f.draft)}`}
+        {f.draft > 0 && ` · added, not submitted ${formatCurrency(f.draft)}`}
       </p>
     );
   }
@@ -95,10 +96,10 @@ export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string
         Given {formatCurrency(slip.amount)}
         {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
         {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
-        {f.draft > 0 && ` · added but not sent ${formatCurrency(f.draft)}`}
+        {f.draft > 0 && ` · added, not submitted ${formatCurrency(f.draft)}`}
         {" · "}
         <strong className="text-foreground">
-          {f.toSend > 0 ? `${you ? "you still need to send" : "staff still to send"} ${formatCurrency(f.toSend)}` : "nothing more to send"}
+          {f.toSend > 0 ? `${you ? "you still need to submit bills for" : "staff still to submit"} ${formatCurrency(f.toSend)}` : "nothing more to submit"}
         </strong>
       </p>
     </div>
@@ -109,7 +110,7 @@ export function slipSubtitle(slip: PcSlip): string {
   if (slip.kind === "claim") return `${slip.slip_number} · claim for money paid from own pocket`;
   if (!slip.given_at) return `${slip.slip_number} · raised by ${slip.created_by_name ?? "Accounts"} · not handed over yet`;
   const how = slip.method === "cash" ? "in cash" : `by ${PC_SLIP_METHOD_LABELS[slip.method]}, ref ${slip.reference}`;
-  return `${slip.slip_number} · given ${formatDate(slip.given_at)} by ${slip.given_by_name ?? "Accounts"} ${how} · send bills by ${formatDate(slip.due_date)}`;
+  return `${slip.slip_number} · given ${formatDate(slip.given_at)} by ${slip.given_by_name ?? "Accounts"} ${how} · submit bills by ${formatDate(slip.due_date)}`;
 }
 
 /** The lines on a slip, each with its proof and, when allowed, Remove. */
