@@ -56,7 +56,7 @@ interface BillingCommEvent {
   kind: "proforma_sent" | "gst_invoice_sent" | "reminder_sent" | "payment_received"
     | "proposal_deposit_paid" | "proposal_prorata_paid"
     | "statement_finalized" | "statement_voided" | "gst_invoice_uploaded"
-    | "contract_payment_received";
+    | "contract_payment_received" | "follow_up_sent";
   occurred_at: string;
   statement_id: string;
   statement_number: string | null;
@@ -545,6 +545,7 @@ const BILLING_COMM_ICONS: Record<BillingCommEvent["kind"], React.ComponentType<{
   proforma_sent: Send,
   gst_invoice_sent: Send,
   reminder_sent: BellRing,
+  follow_up_sent: Send,
   payment_received: CheckCircle2,
   proposal_deposit_paid: CheckCircle2,
   proposal_prorata_paid: CheckCircle2,
@@ -558,6 +559,7 @@ const BILLING_COMM_COLORS: Record<BillingCommEvent["kind"], string> = {
   proforma_sent: "bg-cyan-100 text-cyan-600",
   gst_invoice_sent: "bg-emerald-100 text-emerald-600",
   reminder_sent: "bg-amber-100 text-amber-600",
+  follow_up_sent: "bg-amber-100 text-amber-600",
   payment_received: "bg-green-100 text-green-600",
   proposal_deposit_paid: "bg-green-100 text-green-600",
   proposal_prorata_paid: "bg-green-100 text-green-600",
@@ -571,6 +573,7 @@ const BILLING_COMM_LABELS: Record<BillingCommEvent["kind"], string> = {
   proforma_sent: "Proforma",
   gst_invoice_sent: "GST Invoice",
   reminder_sent: "Reminder",
+  follow_up_sent: "Follow-up",
   payment_received: "Payment",
   proposal_deposit_paid: "Deposit",
   proposal_prorata_paid: "Pro-rata",
