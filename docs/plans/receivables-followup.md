@@ -159,7 +159,7 @@ Build notes:
 
 ## Issues raised from a call (built, 30 Dec 2026)
 
-Migration 00844 adds `collection_calls.issue_id` and `query_ids`. Until it is applied the panel behaves as before.
+Migration 00845 adds `collection_calls.issue_id` and `query_ids`. Until it is applied the panel behaves as before.
 
 - **Disputes the bill:** one query per ticked invoice, marked action needed, to the sales owner (`leads.assigned_to`) and accounts users.
 - **Service problem:** one task. Facility and IT kinds are reported problems routed to the department in charge, with the sales owner added. "Staff, service or deal terms" is a task for the sales owner with a due date; with no owner, accounts pick a person.
