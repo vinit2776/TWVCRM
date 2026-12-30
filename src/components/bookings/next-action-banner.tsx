@@ -206,6 +206,15 @@ function computeNextHint(b: Booking, payments: BookingPayment[], compRequest?: C
   // already is. The Check Out button is in the action row but doesn't
   // need a halo.
   if (status === "checked_in") {
+    // From an earlier day: the session is not still running, it was never closed.
+    if (closeOutDecision(b, new Date()).allowed) {
+      return {
+        label: "Pending close-out",
+        detail: "This booking was on an earlier day. Close out completes it as booked and records why.",
+        tone: "amber",
+        target: "actions",
+      };
+    }
     return {
       label: "Session in progress",
       detail: "Add charges if needed, Check Out when the customer is done",
