@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { PC_SLIP_METHOD_LABELS, amountOwed, canEditLines, isOpen, notAcknowledged, type PcSlip } from "@/lib/petty-cash-slips";
+import { PC_SLIP_METHOD_LABELS, amountOwed, canEditLines, isOpen, needsReceiptConfirm, notAcknowledged, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { AddLineForm } from "./add-line-form";
 import { SlipLines, SlipProgress, SlipStatusChips, send, slipSubtitle, type SlipViewer } from "./shared";
@@ -16,6 +16,7 @@ export function SlipCard({
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const editable = canEditLines(viewer.role, viewer.id, slip).ok;
+  const confirmFirst = needsReceiptConfirm(slip, viewer.id);
   const unsent = slip.lines.filter((l) => l.status === "draft" || l.status === "sent_back");
 
   const run = async (fn: () => Promise<unknown>, done: string) => {
@@ -86,10 +87,12 @@ export function SlipCard({
           <div className="sticky bottom-0 z-10 rounded-md border-2 border-orange-500 bg-orange-50 p-3 space-y-2 shadow-md">
             <p className="text-sm text-orange-900">
               <strong>Pending to send.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
+              {confirmFirst && ` Submitting also confirms you received ${formatCurrency(slip.amount)}. If you did not, do not submit: tell Accounts.`}
             </p>
-            <Button className="w-full" disabled={busy}
-              onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}/send`, "POST"), "Submitted to Accounts.")}>
-              Submit {unsent.length} item{unsent.length === 1 ? "" : "s"} ({formatCurrency(unsent.reduce((t, l) => t + l.amount, 0))}) to Accounts
+            <Button className="w-full h-auto whitespace-normal py-2" disabled={busy}
+              onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}/send`, "POST", { received: confirmFirst }), "Submitted to Accounts.")}>
+              {confirmFirst ? `Yes, I received ${formatCurrency(slip.amount)} · submit` : "Submit"}{" "}
+              {unsent.length} item{unsent.length === 1 ? "" : "s"} ({formatCurrency(unsent.reduce((t, l) => t + l.amount, 0))}) to Accounts
             </Button>
           </div>
         )}

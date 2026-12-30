@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { amountOwed, canReview, slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine, notAcknowledged } from "../petty-cash-slips";
+import { amountOwed, canReview, slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine, notAcknowledged, needsReceiptConfirm } from "../petty-cash-slips";
 
 const line = (amount: number, status: PcSlipLine["status"]) => ({ amount, status }) as PcSlipLine;
 const slip = (lines: PcSlipLine[], over = {}) => ({ amount: 3000, status: "sent" as const, due_date: "2026-12-25", lines, ...over });
@@ -93,3 +93,16 @@ describe("notAcknowledged", () => {
   });
 });
 
+
+describe("needsReceiptConfirm", () => {
+  const given = { kind: "cash", person_id: "u1", given_at: "2026-12-30T10:00:00Z", confirmed_at: null } as const;
+  it("asks the holder once", () => {
+    expect(needsReceiptConfirm(given, "u1")).toBe(true);
+    expect(needsReceiptConfirm({ ...given, confirmed_at: "2026-12-30T11:00:00Z" }, "u1")).toBe(false);
+  });
+  it("does not ask someone submitting for them, a claim, or money not yet handed over", () => {
+    expect(needsReceiptConfirm(given, "accounts")).toBe(false);
+    expect(needsReceiptConfirm({ ...given, kind: "claim" }, "u1")).toBe(false);
+    expect(needsReceiptConfirm({ ...given, given_at: null }, "u1")).toBe(false);
+  });
+});

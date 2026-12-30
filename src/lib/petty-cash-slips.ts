@@ -155,9 +155,20 @@ export function canReview(role: string, userId: string, s: { person_id: string |
 }
 
 /**
- * Money was handed over but the person has not tapped "Yes, I received". Informational only: nothing
- * is blocked. A name without a login cannot tap it, so is never flagged.
+ * Money was handed over but the person has not tapped "Yes, I received". They cannot submit their
+ * bills without confirming (needsReceiptConfirm). A name without a login cannot tap it, so is never flagged.
  */
 export function notAcknowledged(slip: Pick<PcSlip, "status" | "kind" | "person_id" | "given_at" | "confirmed_at">): boolean {
   return slip.status === "with_person" && slip.kind === "cash" && !!slip.person_id && !!slip.given_at && !slip.confirmed_at;
+}
+
+/**
+ * The person holding the money must say they got it before they can submit what they spent.
+ * Accounts submitting on their behalf cannot confirm for them, so is not asked.
+ */
+export function needsReceiptConfirm(
+  slip: Pick<PcSlip, "kind" | "person_id" | "given_at" | "confirmed_at">,
+  userId: string,
+): boolean {
+  return slip.kind === "cash" && slip.person_id === userId && !!slip.given_at && !slip.confirmed_at;
 }
