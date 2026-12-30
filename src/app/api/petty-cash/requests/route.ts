@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
+import { oldPettyCashBlocked } from "@/lib/petty-cash-slips-server";
 
 const createRequestSchema = z.object({
   amount_requested: z.number().positive("Amount must be greater than 0"),
@@ -76,6 +77,9 @@ export async function POST(request: NextRequest) {
   const { data: dbUser } = await supabase
     .from("users").select("id").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
+
+  const blocked = await oldPettyCashBlocked();
+  if (blocked) return blocked;
 
   const body = await request.json();
   const parsed = createRequestSchema.safeParse(body);

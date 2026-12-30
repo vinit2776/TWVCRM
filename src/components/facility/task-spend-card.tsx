@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ClaimForm } from "@/components/facility/task-spend-claim";
 import { PettyForm } from "@/components/facility/task-spend-petty";
+import { UseCashForm, type OpenSlip } from "@/components/facility/task-spend-cash";
 import { PaidDetails, RecordPaidForm, type PaidOptions, type PaidRecord } from "@/components/facility/task-spend-paid";
 import { PROCUREMENT_DEPARTMENT_LABELS } from "@/lib/constants";
 import { SPEND_DEPARTMENTS, spendShareMessage, whatsappLink, type SpendBill, type SpendPettyEntry, type SpendState } from "@/lib/task-spend";
@@ -43,6 +44,7 @@ interface SpendRequestView extends PaidRecord {
   bills?: SpendBill[];
   petty?: SpendPettyEntry[];
   can_pay_petty?: boolean;
+  can_use_cash?: boolean;
   petty_remaining?: number;
   state: SpendState;
   decision_block: string | null;
@@ -52,6 +54,7 @@ interface SpendRequestView extends PaidRecord {
 interface SpendData {
   requests: SpendRequestView[];
   can_raise: boolean;
+  open_slips?: OpenSlip[];
   can_decide_role: boolean;
   can_open_mr: boolean;
   can_add_bill: boolean;
@@ -173,7 +176,7 @@ export function TaskSpendCard({
           <li>The approver decides whether a purchase order is needed.</li>
           <li>Closing the ticket does not wait for any of this. If a spend sits too long, message the person it is waiting on. Managers, accounts, office admins and admins see every stuck spend, and monthly totals by centre, under Facility → Task Spend.</li>
           <li>Money already paid and approved verbally goes under “Already paid”. The person named confirms it.</li>
-          <li>Paying an approved spend from your petty cash? Press “Pay from petty cash” and log it with the bill. It goes through normal petty cash approval, and this task shows the step it is at.</li>
+          <li>Used company cash on an approved spend? Press “I used company cash” and attach the bill. Accounts checks it, and this task shows the step it is at.</li>
           <li>Paid an approved spend from your own pocket? Press “I paid this from my own pocket”, attach the bill, and claim up to the approved amount. It shows in Finance → Acc Payables → Staff claims, where accounts check the bill and repay you. They can send it back with a reason, and you can withdraw it until it is repaid.</li>
         </ol>
       </details>
@@ -295,6 +298,16 @@ function SpendItem({
       {!paidEarlier && r.status === "approved" && (r.petty?.length ?? 0) > 0 && (
         <ul className="text-xs space-y-0.5">
           {r.petty!.map((e) => {
+            if (e.slip) {
+              return (
+                <li key={e.id}>
+                  Company cash <Link href="/petty-cash" className="font-mono underline">{e.entry_number}</Link> · {formatCurrency(e.amount)} ·{" "}
+                  {e.slip === "accepted" ? "bill accepted by Accounts" : e.slip === "sent" ? "waiting for Accounts to check"
+                    : e.slip === "sent_back" ? <span className="text-red-700">sent back — {e.rejection_note}. <Link href="/petty-cash?tab=my-cash" className="underline">Fix it on My spends</Link></span>
+                    : <>not submitted yet. <Link href="/petty-cash?tab=my-cash" className="underline">Submit it on My spends</Link></>}
+                </li>
+              );
+            }
             const closed = e.status === "rejected";
             return (
               <li key={e.id}>
@@ -328,6 +341,24 @@ function SpendItem({
           <div className="space-y-1">
             <Button size="sm" variant="outline" onClick={() => setPayingPetty(true)}>Pay from petty cash</Button>
             <p className="text-xs text-muted-foreground">Log it in your petty cash with the bill; your manager approves it there.</p>
+          </div>
+        )
+      )}
+      {r.can_use_cash && !claiming && (
+        payingPetty ? (
+          <UseCashForm
+            prId={r.id}
+            prNumber={r.pr_number}
+            remaining={Number(r.petty_remaining ?? r.total_estimated_amount)}
+            defaultDescription={title}
+            slips={data.open_slips ?? []}
+            onClose={() => setPayingPetty(false)}
+            onSaved={async () => { setPayingPetty(false); await onChanged(); }}
+          />
+        ) : (
+          <div className="space-y-1">
+            <Button size="sm" variant="outline" onClick={() => setPayingPetty(true)}>I used company cash</Button>
+            <p className="text-xs text-muted-foreground">For cash Accounts gave you. Accounts checks the bill.</p>
           </div>
         )
       )}

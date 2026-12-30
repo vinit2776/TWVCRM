@@ -15,6 +15,7 @@ import {
   spendState,
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
+import { getSlipSettings } from "@/lib/petty-cash-slips-server";
 import { notSetUp, spendContext as context } from "@/lib/task-spend-access";
 
 const fields = {
@@ -64,6 +65,12 @@ export async function GET(_request: NextRequest, { params }: Params) {
   ]);
   const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.full_name ?? null;
   const location = Array.isArray(issue.location) ? issue.location[0] : issue.location;
+  // With cash slips on, company cash is recorded on the person's slip, not as a petty cash expense.
+  const slipsOn = (await getSlipSettings(admin)).enabled;
+  const { data: openSlips } = slipsOn
+    ? await admin.from("petty_cash_slips").select("id, slip_number, purpose, amount")
+        .eq("person_id", dbUser.id).eq("kind", "cash").in("status", ["with_person", "sent"]).order("created_at", { ascending: false })
+    : { data: [] };
 
   return NextResponse.json({
     data: {
@@ -81,8 +88,12 @@ export async function GET(_request: NextRequest, { params }: Params) {
         can_claim:
           canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
           (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0 && livePettyEntries(row.petty).length === 0,
+        can_use_cash:
+          slipsOn && canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
+          (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0 &&
+          pettyRemaining(Number(row.total_estimated_amount), row.petty) > 0,
         can_pay_petty:
-          canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
+          !slipsOn && canRaise && row.status === "approved" && row.spend_po_required === false && !row.spend_paid_on &&
           (row.bills?.length ?? 0) === 0 && (row.po_numbers?.length ?? 0) === 0 &&
           pettyRemaining(Number(row.total_estimated_amount), row.petty) > 0,
         petty_remaining: pettyRemaining(Number(row.total_estimated_amount), row.petty),
@@ -97,6 +108,8 @@ export async function GET(_request: NextRequest, { params }: Params) {
         can_change: row.requested_by === dbUser.id || ["admin", "manager", "office_admin"].includes(dbUser.role),
       })),
       can_raise: canRaise,
+      slips_on: slipsOn,
+      open_slips: (openSlips ?? []).map((s) => ({ ...s, amount: Number(s.amount) })),
       can_decide_role: ["admin", "manager"].includes(dbUser.role),
       can_open_mr: ["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role),
       can_add_bill: ["admin", "manager", "office_admin"].includes(dbUser.role),
