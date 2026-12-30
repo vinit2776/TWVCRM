@@ -91,6 +91,10 @@
       "schedule": "30 5 * * *"
     },
     {
+      "path": "/api/cron/booking-close-reminders",
+      "schedule": "0 4 * * *"
+    },
+    {
       "path": "/api/cron/rent-gap-alert",
       "schedule": "30 4 * * *"
     },
