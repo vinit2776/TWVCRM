@@ -773,4 +773,4 @@ The list shows the newest payment first (switchable to oldest first). Search mat
 
 ## Search across the inbox
 
-The box above the two tabs searches pending and closed invoices, booking invoices, pending and accounted deposits, and reported payments, and shows them in groups. Picking a result opens that list, filtered to it. The boxes inside each tab only filter the list on screen.
+The box above the two tabs searches pending and closed invoices, booking invoices, pending and accounted deposits, and reported payments, and shows them in groups. Picking a result opens that list, filtered to it. It is the only search box on the page; a list narrowed by a result shows a "Showing only … · Clear" label.
