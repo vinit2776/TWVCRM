@@ -39,8 +39,6 @@ export const EXPIRABLE_KINDS = [
   "stock_transfer",
   "electricity_bill",
   "leave",
-  "petty_request",
-  "petty_entry",
   "refund",
   "exit_settlement",
   "exit_claims",

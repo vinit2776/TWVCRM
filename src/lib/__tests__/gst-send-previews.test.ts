@@ -14,9 +14,11 @@ const logged = vi.fn(async () => null);
 let crmGst = true;
 let tallyIssuing = false;
 let db: unknown;
+/** What the signed-in user can read, when that is less than the admin client. */
+let userDb: unknown = null;
 
 vi.mock("@/lib/mailer", () => ({ resend: { emails: { send: (p: unknown) => send(p) } }, EMAIL_FROM: "a@x.com", EMAIL_REPLY_TO: "a@x.com" }));
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => db, createAdminClient: () => db }));
+vi.mock("@/lib/supabase/server", () => ({ createClient: async () => userDb ?? db, createAdminClient: () => db }));
 vi.mock("@/lib/booking-pi-statement-server", () => ({ rejectIfBookingPiStatement: async () => null }));
 vi.mock("@/lib/gst-invoice-generator", () => ({ generateGstInvoicePDF: () => ({ output: () => new ArrayBuffer(8) }) }));
 vi.mock("@/lib/reimbursement-supporting-docs", () => ({ invoiceAttachments: async () => ({ docs: [], strict: false }), mergeSupportingDocuments: vi.fn() }));
@@ -71,7 +73,7 @@ function world(statement: Row = {}, task: Row = {}) {
 const mail = () => send.mock.calls[0][0] as Mail;
 
 beforeEach(() => {
-  crmGst = true; tallyIssuing = false;
+  crmGst = true; tallyIssuing = false; userDb = null;
   send.mockReset().mockResolvedValue({ data: { id: "m" }, error: null });
   invoiceDocument.mockReset().mockResolvedValue({ success: true });
   for (const f of [upload, routeToTally, logged]) f.mockClear();
@@ -164,4 +166,29 @@ it("a booking supplement's email states the invoice's amount, not the whole book
   await call(bookingSend, {});
   expect(mail().subject).toContain("590");
   expect(mail().subject).not.toContain("5,900");
+});
+
+describe("who may resend a Tally invoice", () => {
+  const as = (role: string) => {
+    world();
+    tables.users[0].role = role;
+    // RLS hides gst_invoice_uploads from a sales rep.
+    const readable = role === "sales_rep" ? { ...tables, gst_invoice_uploads: [] } : tables;
+    userDb = Object.assign(fakeDb(readable) as object, {
+      auth: { getUser: async () => ({ data: { user: { id: "auth" } } }) },
+      storage: { from: () => ({ download: async () => ({ data: new Blob(["pdf"]), error: null }) }) },
+    });
+  };
+
+  it.each(["admin", "accounts", "manager", "sales_rep"])("%s can", async (role) => {
+    as(role);
+    expect((await call(resendGst, {})).status).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["office_admin", "fms"])("%s can't", async (role) => {
+    as(role);
+    expect((await call(resendGst, {})).status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+  });
 });

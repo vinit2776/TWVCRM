@@ -27,6 +27,22 @@ export interface SendPreview {
   blocked?: string;
 }
 
+/**
+ * Reads a send route's answer to `{ preview: true }`.
+ * A 4xx is the route refusing (unpaid, voided, not allowed). The real send runs
+ * the same checks, so it would be refused too: that is `blocked`, not a preview
+ * that failed to load. Only for sends whose preview and send bodies are the same.
+ */
+export function readPreviewResponse(
+  status: number,
+  json: { preview?: SendPreview | null; previewUnavailable?: string; error?: string } | null,
+): { preview: SendPreview; error: null } | { preview: null; error: string } {
+  const ok = status >= 200 && status < 300;
+  if (ok && json?.preview) return { preview: json.preview, error: null };
+  if (status >= 400 && status < 500 && json?.error) return { preview: { blocked: json.error }, error: null };
+  return { preview: null, error: json?.previewUnavailable || json?.error || `HTTP ${status}` };
+}
+
 /** The channels a preview will use, for the Send button's label. */
 export function sendChannelsLabel(p: SendPreview | null): string {
   const ch = [p?.email ? "email" : null, p?.whatsapp ? "WhatsApp" : null].filter(Boolean);

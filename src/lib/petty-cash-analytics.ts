@@ -1,18 +1,8 @@
 // Pure aggregation for the petty cash analytics screen. Kept free of I/O so the
 // totals can be unit-tested; the route feeds it every matching expense, not a page.
+import type { SpendRow } from "@/lib/petty-cash-spend-server";
 
-export interface AnalyticsRow {
-  entry_number: string;
-  date: string; // YYYY-MM-DD
-  amount: number;
-  description: string;
-  category_id: string | null;
-  category: string | null;
-  person_id: string;
-  person: string;
-  location_id: string | null;
-  location: string | null;
-}
+export type AnalyticsRow = SpendRow;
 
 export interface BreakdownItem {
   id: string | null;
@@ -25,9 +15,8 @@ export interface PettyCashAnalytics {
   totalSpend: number;
   count: number;
   average: number;
-  byCategory: BreakdownItem[];
+  byHead: BreakdownItem[];
   byPerson: BreakdownItem[];
-  byLocation: BreakdownItem[];
   byWeek: { weekStart: string; total: number; count: number }[];
   topEntries: AnalyticsRow[];
 }
@@ -39,6 +28,9 @@ export function weekStart(date: string): string {
   d.setUTCDate(d.getUTCDate() - back);
   return d.toISOString().slice(0, 10);
 }
+
+/** People without a login (and spends straight from the box) are grouped by name. */
+export const personKey = (r: Pick<SpendRow, "person_id" | "person">) => r.person_id ?? `name:${r.person}`;
 
 function breakdown(
   rows: AnalyticsRow[],
@@ -72,9 +64,8 @@ export function aggregatePettyCash(rows: AnalyticsRow[], topN = 10): PettyCashAn
     totalSpend,
     count: rows.length,
     average: rows.length ? totalSpend / rows.length : 0,
-    byCategory: breakdown(rows, (r) => ({ id: r.category_id, name: r.category ?? "Uncategorized" })),
-    byPerson: breakdown(rows, (r) => ({ id: r.person_id, name: r.person })),
-    byLocation: breakdown(rows, (r) => ({ id: r.location_id, name: r.location ?? "No location" })),
+    byHead: breakdown(rows, (r) => ({ id: r.head, name: r.head ?? "No head" })),
+    byPerson: breakdown(rows, (r) => ({ id: personKey(r), name: r.person })),
     byWeek: [...weeks.entries()]
       .map(([weekStart, v]) => ({ weekStart, ...v }))
       .sort((a, b) => a.weekStart.localeCompare(b.weekStart)),
@@ -90,9 +81,9 @@ function csvCell(v: string | number | null): string {
 }
 
 export function entriesToCsv(rows: AnalyticsRow[]): string {
-  const header = ["Entry", "Date", "Person", "Location", "Category", "Description", "Amount"];
+  const header = ["Slip", "Date", "Person", "Head", "Description", "Amount"];
   const lines = rows.map((r) =>
-    [r.entry_number, r.date, r.person, r.location, r.category, r.description, r.amount].map(csvCell).join(","),
+    [r.ref, r.date, r.person, r.head, r.description, r.amount].map(csvCell).join(","),
   );
   return [header.join(","), ...lines].join("\n");
 }

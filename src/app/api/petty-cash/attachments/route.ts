@@ -10,20 +10,13 @@ import {
   PC_ATTACHMENT_MAX_FILES,
   PC_IMAGE_MAX_DIMENSION,
   PC_IMAGE_QUALITY,
-  canAddToEntry,
-  canAddToRequest,
   safeFileName,
 } from "@/lib/petty-cash-attachments";
 
 const BUCKET = "crm-documents";
 const SIGNED_URL_SECONDS = 3600;
 
-const targetSchema = z.object({
-  entry_id: z.string().uuid().optional(),
-  request_id: z.string().uuid().optional(),
-  slip_line_id: z.string().uuid().optional(),
-}).refine((v) => [v.entry_id, v.request_id, v.slip_line_id].filter(Boolean).length === 1,
-  "Give exactly one of entry_id, request_id or slip_line_id");
+const targetSchema = z.object({ slip_line_id: z.string().uuid() });
 
 /** The slip line a file hangs on, with who holds the slip. */
 async function slipLine(id: string) {
@@ -45,9 +38,9 @@ async function currentUser() {
 }
 
 /**
- * GET /api/petty-cash/attachments?entry_id=… | ?request_id=…
- * Lists the files on one expense or request with short-lived signed links.
- * Management sees any; everyone else only their own expense / request.
+ * GET /api/petty-cash/attachments?slip_line_id=…
+ * Lists the files on one slip line with short-lived signed links.
+ * Accounts and admin see any; everyone else only lines on their own slips.
  */
 export async function GET(request: NextRequest) {
   const ctx = await currentUser();
@@ -56,29 +49,18 @@ export async function GET(request: NextRequest) {
 
   const parsed = targetSchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
-  const { entry_id, request_id, slip_line_id } = parsed.data;
+  const { slip_line_id } = parsed.data;
 
-  if (slip_line_id) {
-    const line = await slipLine(slip_line_id);
-    if (!line || !(canHandleCash(dbUser.role) || line.slip.person_id === dbUser.id)) {
-      return NextResponse.json({ error: "Not allowed" }, { status: 403 });
-    }
+  const line = await slipLine(slip_line_id);
+  if (!line || !(canHandleCash(dbUser.role) || line.slip.person_id === dbUser.id)) {
+    return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
 
-  const canViewAll = ["admin", "manager", "accounts"].includes(dbUser.role);
-  if (!canViewAll && !slip_line_id) {
-    const owned = entry_id
-      ? await supabase.from("petty_cash_entries").select("id").eq("id", entry_id).eq("submitted_by", dbUser.id).maybeSingle()
-      : await supabase.from("petty_cash_requests").select("id").eq("id", request_id!).eq("created_by", dbUser.id).maybeSingle();
-    if (!owned.data) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
-  }
-
-  let q = supabase
+  const { data, error } = await supabase
     .from("petty_cash_attachments")
     .select("id, kind, file_name, mime_type, size_bytes, uploaded_by, created_at, storage_path, uploader:users!petty_cash_attachments_uploaded_by_fkey(full_name)")
+    .eq("slip_line_id", slip_line_id)
     .order("created_at", { ascending: true });
-  q = slip_line_id ? q.eq("slip_line_id", slip_line_id) : entry_id ? q.eq("entry_id", entry_id) : q.eq("request_id", request_id!);
-  const { data, error } = await q;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   const admin = createAdminClient();
@@ -95,7 +77,7 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * POST /api/petty-cash/attachments (multipart: file, kind, entry_id | request_id)
+ * POST /api/petty-cash/attachments (multipart: file, kind, slip_line_id)
  * Optional bills / proof of payment. Never required by any approval step.
  */
 export async function POST(request: NextRequest) {
@@ -107,53 +89,24 @@ export async function POST(request: NextRequest) {
   const file = form.get("file");
   if (!(file instanceof File)) return NextResponse.json({ error: "No file provided" }, { status: 400 });
 
-  const target = targetSchema.safeParse({
-    entry_id: (form.get("entry_id") as string) || undefined,
-    request_id: (form.get("request_id") as string) || undefined,
-    slip_line_id: (form.get("slip_line_id") as string) || undefined,
-  });
+  const target = targetSchema.safeParse({ slip_line_id: (form.get("slip_line_id") as string) || undefined });
   if (!target.success) return NextResponse.json({ error: target.error.issues[0].message }, { status: 400 });
-  const { entry_id, request_id, slip_line_id } = target.data;
+  const { slip_line_id } = target.data;
 
-  const defaultKind = entry_id || slip_line_id ? "receipt" : "payment_proof";
-  const kind = z.enum(PC_ATTACHMENT_KINDS).safeParse((form.get("kind") as string) || defaultKind);
+  const kind = z.enum(PC_ATTACHMENT_KINDS).safeParse((form.get("kind") as string) || "receipt");
   if (!kind.success) return NextResponse.json({ error: "Invalid kind" }, { status: 400 });
 
-  let slipId: string | null = null;
-  let isBoxBill = false;
-  if (slip_line_id) {
-    const line = await slipLine(slip_line_id);
-    if (!line) return NextResponse.json({ error: "Line not found" }, { status: 404 });
-    // A direct spend from the box is finished the moment it is entered, but its bill may follow.
-    const boxBill = line.slip.kind === "box" && canHandleCash(dbUser.role) && !["cancelled", "rejected"].includes(line.slip.status);
-    const allowed = boxBill ? { ok: true as const } : canEditLines(dbUser.role, dbUser.id, line.slip);
-    if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
-    slipId = line.slip.id;
-    isBoxBill = boxBill;
-  } else if (entry_id) {
-    const { data: entry } = await supabase
-      .from("petty_cash_entries").select("id, submitted_by, status, withdrawn_at").eq("id", entry_id).single();
-    if (!entry) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
-    if (!canAddToEntry(dbUser.role, dbUser.id, entry)) {
-      return NextResponse.json({
-        error: entry.withdrawn_at
-          ? "This expense was withdrawn, so it is closed. Log a new expense instead."
-          : entry.status === "approved"
-          ? "This expense is already approved. Ask Accounts to add the bill."
-          : "Only the person who logged this expense can add a bill to it.",
-      }, { status: 403 });
-    }
-  } else {
-    const { data: req } = await supabase.from("petty_cash_requests").select("id").eq("id", request_id!).single();
-    if (!req) return NextResponse.json({ error: "Request not found" }, { status: 404 });
-    if (!canAddToRequest(dbUser.role)) {
-      return NextResponse.json({ error: "Only Accounts or Admin can attach proof of payment." }, { status: 403 });
-    }
-  }
+  const line = await slipLine(slip_line_id);
+  if (!line) return NextResponse.json({ error: "Line not found" }, { status: 404 });
+  // A direct spend from the box is finished the moment it is entered, but its bill may follow.
+  const isBoxBill = line.slip.kind === "box" && canHandleCash(dbUser.role) && !["cancelled", "rejected"].includes(line.slip.status);
+  const allowed = isBoxBill ? { ok: true as const } : canEditLines(dbUser.role, dbUser.id, line.slip);
+  if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
+  const slipId = line.slip.id;
 
   const admin = createAdminClient();
-  const countQ = admin.from("petty_cash_attachments").select("id", { count: "exact", head: true });
-  const { count } = await (slip_line_id ? countQ.eq("slip_line_id", slip_line_id) : entry_id ? countQ.eq("entry_id", entry_id) : countQ.eq("request_id", request_id!));
+  const { count } = await admin.from("petty_cash_attachments")
+    .select("id", { count: "exact", head: true }).eq("slip_line_id", slip_line_id);
   if ((count ?? 0) >= PC_ATTACHMENT_MAX_FILES) {
     return NextResponse.json({ error: `You can attach up to ${PC_ATTACHMENT_MAX_FILES} files. Remove one first.` }, { status: 400 });
   }
@@ -177,7 +130,7 @@ export async function POST(request: NextRequest) {
   }
 
   const base = safeFileName(file.name).replace(/\.[^.]*$/, "");
-  const path = `petty-cash/${slip_line_id ? "slip-line" : entry_id ? "entry" : "request"}/${slip_line_id ?? entry_id ?? request_id}/${Date.now()}-${base}.${normalized.ext}`;
+  const path = `petty-cash/slip-line/${slip_line_id}/${Date.now()}-${base}.${normalized.ext}`;
 
   const { error: uploadError } = await admin.storage
     .from(BUCKET)
@@ -187,9 +140,7 @@ export async function POST(request: NextRequest) {
   const { data: row, error } = await admin
     .from("petty_cash_attachments")
     .insert({
-      entry_id: entry_id ?? null,
-      request_id: request_id ?? null,
-      slip_line_id: slip_line_id ?? null,
+      slip_line_id,
       kind: kind.data,
       storage_path: path,
       file_name: `${base}.${normalized.ext}`,
@@ -205,11 +156,11 @@ export async function POST(request: NextRequest) {
   }
 
   // A spend entered without a bill now has one.
-  if (isBoxBill) await admin.from("petty_cash_slip_lines").update({ kind: "bill", no_bill_reason: null }).eq("id", slip_line_id!);
+  if (isBoxBill) await admin.from("petty_cash_slip_lines").update({ kind: "bill", no_bill_reason: null }).eq("id", slip_line_id);
 
   logAudit(supabase, {
-    entityType: slipId ? "pc_slip" : entry_id ? "pc_entry" : "pc_request",
-    entityId: (slipId ?? entry_id ?? request_id)!,
+    entityType: "pc_slip",
+    entityId: slipId,
     action: "update",
     performedBy: dbUser.id,
     changes: { attachment_added: { old: null, new: row.file_name } },

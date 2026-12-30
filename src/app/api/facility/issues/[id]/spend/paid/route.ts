@@ -18,7 +18,6 @@ import {
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 import { notSetUp, spendContext } from "@/lib/task-spend-access";
-import { getSlipSettings } from "@/lib/petty-cash-slips-server";
 
 // A record of money that has already moved. Nothing here pays anyone, and no vendor
 // bill or petty cash entry is created.
@@ -85,7 +84,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: "The payment date cannot be in the future" }, { status: 400 });
   }
   // Company cash is tracked on the person's slip now; a note here would not touch the cash box.
-  if (input.paid_by === "petty_cash" && (await getSlipSettings(createAdminClient())).enabled) {
+  if (input.paid_by === "petty_cash") {
     return NextResponse.json({ error: "For company cash, use “I used company cash” on the approved spend, or add the bill under Petty Cash → My spends." }, { status: 422 });
   }
   if (input.paid_by === "staff" && !input.paid_staff_id) {

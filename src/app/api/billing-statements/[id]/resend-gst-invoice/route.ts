@@ -6,12 +6,13 @@ import { formatCurrency } from "@/lib/utils";
 import { buildGstInvoiceEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
 import { logCommunication } from "@/lib/communications-log";
 import type { SendPreview } from "@/lib/send-preview";
+import { canResendGst } from "@/lib/gst-resend";
 
 /**
  * POST /api/billing-statements/[id]/resend-gst-invoice
  *
  * Resends the uploaded Tally GST invoice PDF to the customer.
- * Available to accounts + admin + sales_rep. Does not gate on tally_delivered_at —
+ * Available to accounts, admin, manager and sales_rep. Does not gate on tally_delivered_at —
  * explicit resend is intentional. Logs every attempt (success or failure)
  * to audit_trail.
  *
@@ -40,7 +41,7 @@ export async function POST(
     .eq("auth_id", user.id)
     .maybeSingle();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 404 });
-  if (!["accounts", "admin", "sales_rep"].includes(dbUser.role)) {
+  if (!canResendGst(dbUser.role)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -106,7 +107,8 @@ export async function POST(
     ? Array.from(new Set(toOverride.filter(Boolean)))
     : Array.from(new Set([recipientEmail, ...(lead?.billing_emails ?? [])].filter(Boolean)));
 
-  const { data: upload } = await supabase
+  // Admin client: RLS hides Tally uploads from sales reps, who may resend. The role is checked above.
+  const { data: upload } = await adminClient
     .from("gst_invoice_uploads")
     .select("id, tally_invoice_number, invoice_pdf_url, invoice_date, invoice_amount")
     .eq("billing_statement_id", id)

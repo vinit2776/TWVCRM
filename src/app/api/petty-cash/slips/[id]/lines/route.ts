@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
-import { PC_LINE_KINDS, canEditLines, returnLimit } from "@/lib/petty-cash-slips";
+import { PC_LINE_KINDS, canEditLines, needsReceiptConfirm, returnLimit } from "@/lib/petty-cash-slips";
 import { loadSlip, slipContext } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 import { pettySpendBlockReason } from "@/lib/task-spend-server";
@@ -16,9 +16,14 @@ const schema = z.object({
   reference: z.string().trim().max(120).optional(),
   // Set from a ticket: this bill is what paid that approved spend.
   task_spend_pr_id: z.string().uuid().optional(),
+  // The holder confirming they got the money, the first time they log anything.
+  received: z.boolean().optional(),
 });
 
-/** POST /api/petty-cash/slips/[id]/lines — add one spend (or money returned) as a draft. */
+/**
+ * POST /api/petty-cash/slips/[id]/lines — add one spend (or money returned) as a draft.
+ * The person holding the money must confirm they got it ({ received: true }) the first time.
+ */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const ctx = await slipContext();
@@ -31,6 +36,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!slip) return NextResponse.json({ error: "Slip not found" }, { status: 404 });
   const allowed = canEditLines(ctx.user.role, ctx.user.id, slip);
   if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
+
+  const confirming = needsReceiptConfirm(slip, ctx.user.id);
+  if (confirming && !f.received) {
+    return NextResponse.json({ error: `Confirm you received ${formatCurrency(slip.amount)} before adding what you spent.` }, { status: 409 });
+  }
 
   const isReturn = f.kind === "return";
   if (isReturn && slip.kind === "claim") return NextResponse.json({ error: "Nothing was given on a claim, so there is nothing to return." }, { status: 400 });
@@ -53,6 +63,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
   }
 
+  if (confirming) {
+    const { error: confirmError } = await ctx.admin.from("petty_cash_slips")
+      .update({ confirmed_at: new Date().toISOString() }).eq("id", id).is("confirmed_at", null);
+    if (confirmError) return NextResponse.json({ error: confirmError.message }, { status: 500 });
+  }
+
   const { data, error } = await ctx.admin.from("petty_cash_slip_lines").insert({
     ...(f.task_spend_pr_id ? { task_spend_pr_id: f.task_spend_pr_id } : {}),
     slip_id: id, kind: f.kind, amount: f.amount,
@@ -65,6 +81,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   logAudit(ctx.supabase, { entityType: "pc_slip", entityId: id, action: "update", performedBy: ctx.user.id,
-    changes: { line_added: { old: null, new: `${f.kind} ${f.amount}` } } });
+    changes: { line_added: { old: null, new: `${f.kind} ${f.amount}` }, ...(confirming ? { receipt_confirmed: { old: null, new: slip.amount } } : {}) } });
   return NextResponse.json({ data }, { status: 201 });
 }

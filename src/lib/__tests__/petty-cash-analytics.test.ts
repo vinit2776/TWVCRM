@@ -2,16 +2,13 @@ import { describe, it, expect } from "vitest";
 import { aggregatePettyCash, entriesToCsv, weekStart, type AnalyticsRow } from "../petty-cash-analytics";
 
 const row = (over: Partial<AnalyticsRow>): AnalyticsRow => ({
-  entry_number: "PCE-1",
+  ref: "PCE-1",
   date: "2026-11-18",
   amount: 100,
   description: "x",
-  category_id: "c1",
-  category: "Food",
+  head: "Food",
   person_id: "p1",
   person: "Meena",
-  location_id: "l1",
-  location: "Perungudi",
   ...over,
 });
 
@@ -24,19 +21,18 @@ describe("aggregatePettyCash", () => {
     expect(a.average).toBe(10);
   });
 
-  it("groups by category, person and location, largest first", () => {
+  it("groups by head and person, largest first", () => {
     const a = aggregatePettyCash([
       row({ amount: 100 }),
-      row({ amount: 400, category_id: "c2", category: "Travel", person_id: "p2", person: "Ravi", location_id: null, location: null }),
+      row({ amount: 400, head: "Travel", person_id: "p2", person: "Ravi" }),
     ]);
-    expect(a.byCategory.map((c) => c.name)).toEqual(["Travel", "Food"]);
+    expect(a.byHead.map((c) => c.name)).toEqual(["Travel", "Food"]);
     expect(a.byPerson[0]).toMatchObject({ name: "Ravi", total: 400, count: 1 });
-    expect(a.byLocation[0].name).toBe("No location");
   });
 
-  it("labels expenses without a category as Uncategorized", () => {
-    const a = aggregatePettyCash([row({ category_id: null, category: null })]);
-    expect(a.byCategory[0].name).toBe("Uncategorized");
+  it("labels spending without a head as No head", () => {
+    const a = aggregatePettyCash([row({ head: null })]);
+    expect(a.byHead[0].name).toBe("No head");
   });
 
   it("buckets weeks starting Monday, in order", () => {

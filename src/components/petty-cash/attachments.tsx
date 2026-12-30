@@ -17,7 +17,7 @@ import {
 
 const ACCEPT = "image/*,application/pdf";
 
-export type AttachmentTarget = { entryId: string } | { requestId: string } | { slipLineId: string };
+export type AttachmentTarget = { slipLineId: string };
 
 export interface AttachmentFile {
   id: string;
@@ -43,9 +43,7 @@ export async function uploadAttachments(files: File[], target: AttachmentTarget,
       if (!prepared) { failed++; continue; }
       const fd = new FormData();
       fd.append("file", prepared);
-      if ("entryId" in target) fd.append("entry_id", target.entryId);
-      else if ("requestId" in target) fd.append("request_id", target.requestId);
-      else fd.append("slip_line_id", target.slipLineId);
+      fd.append("slip_line_id", target.slipLineId);
       if (kind) fd.append("kind", kind);
       const res = await fetch("/api/petty-cash/attachments", { method: "POST", body: fd });
       if (!res.ok) failed++;
@@ -121,8 +119,7 @@ export function AttachmentList({
   const [files, setFiles] = useState<AttachmentFile[] | null>(null);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const qs = "entryId" in target ? `entry_id=${target.entryId}`
-    : "requestId" in target ? `request_id=${target.requestId}` : `slip_line_id=${target.slipLineId}`;
+  const qs = `slip_line_id=${target.slipLineId}`;
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/petty-cash/attachments?${qs}`);
