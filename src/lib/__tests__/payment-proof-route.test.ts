@@ -74,6 +74,14 @@ describe("GET /api/payment-proofs/[kind]/[id]", () => {
     expect(state.signed).toEqual([]);
   });
 
+  it("follows the settlement page's access for an exit transfer file", async () => {
+    state.role = "floor_manager";
+    expect((await open("transfer")).status).toBe(307);
+    state.role = "office_admin";
+    expect((await open("transfer")).status).toBe(403);
+    expect((await open("credit")).status).toBe(307);
+  });
+
   it("says so when nothing was uploaded", async () => {
     state.saved = null;
     expect((await open("part")).status).toBe(404);

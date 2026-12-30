@@ -1533,7 +1533,7 @@ export default function ProposalDetailPage({
                     )}
                     {proposal.deposit_exception_proof_url && (
                       <a
-                        href={proposal.deposit_exception_proof_url}
+                        href={paymentProofHref("exception", proposal.id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`flex items-center gap-1.5 text-xs underline ${proposal.deposit_payment_status === "paid" ? "text-green-700" : "text-amber-700"}`}
@@ -1560,7 +1560,7 @@ export default function ProposalDetailPage({
                     )}
                     {proposal.deposit_credit_proof_url && (
                       <a
-                        href={proposal.deposit_credit_proof_url}
+                        href={paymentProofHref("credit", proposal.id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`flex items-center gap-1.5 text-xs underline ${proposal.deposit_payment_status === "paid" ? "text-green-700" : "text-amber-700"}`}
