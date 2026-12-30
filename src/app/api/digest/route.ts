@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { loadSpend } from "@/lib/petty-cash-spend-server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { pingCronHealth } from "@/lib/cron-ping";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
@@ -265,12 +266,7 @@ async function fetchMetricsRange(supabase: any, fromDate: string, toDate: string
       .select("total_amount")
       .gte("created_at", rangeStart)
       .lte("created_at", rangeEnd),
-    supabase
-      .from("petty_cash_entries")
-      .select("amount")
-      .eq("status", "approved")
-      .gte("date", fromDate)
-      .lte("date", toDate),
+    loadSpend(supabase, { from: fromDate, to: toDate, by: "accepted" }),
     supabase
       .from("purchase_orders")
       .select("total_ordered_amount")
@@ -343,7 +339,7 @@ async function fetchMetricsRange(supabase: any, fromDate: string, toDate: string
     bookingRevenue: sum(bookingRevenue.data, "amount"),
     invoiceCount: (invoices.data || []).length,
     invoiceAmount: sum(invoices.data, "total_amount"),
-    pettyCashSpend: sum(pettyCash.data, "amount"),
+    pettyCashSpend: pettyCash.reduce((s, r) => s + r.amount, 0),
     posRaised: (pos.data || []).length,
     poAmount: sum(pos.data, "total_ordered_amount"),
     newLeads: leads.count || 0,

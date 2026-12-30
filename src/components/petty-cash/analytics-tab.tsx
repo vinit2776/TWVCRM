@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   usePettyCashAnalytics,
-  usePettyCashCategories,
   pettyCashAnalyticsParams,
 } from "@/hooks/use-petty-cash";
 import { getDateRange, type TimelinePreset } from "@/lib/petty-cash-utils";
@@ -46,7 +45,7 @@ function BreakdownBars({
   items, total, onPick,
 }: { items: BreakdownItem[]; total: number; onPick?: (item: BreakdownItem) => void }) {
   const max = items[0]?.total || 1;
-  if (items.length === 0) return <p className="text-sm text-muted-foreground py-4 text-center">No approved expenses in this period</p>;
+  if (items.length === 0) return <p className="text-sm text-muted-foreground py-4 text-center">No accepted spending in this period</p>;
   return (
     <div className="space-y-3">
       {items.map((it) => {
@@ -70,25 +69,23 @@ function BreakdownBars({
 
 export function AnalyticsTab() {
   const [period, setPeriod] = useState<TimelinePreset>("this_month");
-  const [personId, setPersonId] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [locationId, setLocationId] = useState("");
+  const [person, setPerson] = useState("");
+  const [head, setHead] = useState("");
   const { dateFrom, dateTo } = getDateRange(period);
-  const filters = { dateFrom, dateTo, personId, categoryId, locationId };
+  const filters = { dateFrom, dateTo, person, head };
 
   const { data: res, loading, error } = usePettyCashAnalytics(filters);
-  const { data: categories } = usePettyCashCategories();
 
   const a = res?.data;
   const isAll = res?.scope === "all";
-  const filtered = !!(personId || categoryId || locationId);
+  const filtered = !!(person || head);
 
   const csvHref = useMemo(() => {
     const qs = new URLSearchParams({ format: "csv" });
-    for (const [k, v] of Object.entries(pettyCashAnalyticsParams(filters))) if (v) qs.set(k, v);
+    for (const [k, v] of Object.entries(pettyCashAnalyticsParams(filters))) if (v) qs.set(k, decodeURIComponent(v));
     return `/api/petty-cash/analytics?${qs}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateFrom, dateTo, personId, categoryId, locationId]);
+  }, [dateFrom, dateTo, person, head]);
 
   const maxWeek = Math.max(1, ...(a?.byWeek.map((w) => w.total) ?? [0]));
 
@@ -103,13 +100,12 @@ export function AnalyticsTab() {
         ))}
         {isAll && (
           <>
-            <FilterSelect value={personId} onChange={setPersonId} allLabel="Everyone" options={res?.options.people ?? []} />
-            <FilterSelect value={categoryId} onChange={setCategoryId} allLabel="All categories" options={categories} />
-            <FilterSelect value={locationId} onChange={setLocationId} allLabel="All locations" options={res?.options.locations ?? []} />
+            <FilterSelect value={person} onChange={setPerson} allLabel="Everyone" options={res?.options.people ?? []} />
+            <FilterSelect value={head} onChange={setHead} allLabel="All heads" options={res?.options.heads ?? []} />
           </>
         )}
         {filtered && (
-          <Button size="sm" variant="ghost" onClick={() => { setPersonId(""); setCategoryId(""); setLocationId(""); }}>Clear filters</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setPerson(""); setHead(""); }}>Clear filters</Button>
         )}
         <Button size="sm" variant="outline" className="ml-auto" asChild>
           <a href={csvHref} download><Download className="h-4 w-4 mr-1" />Export CSV</a>
@@ -117,12 +113,7 @@ export function AnalyticsTab() {
       </div>
 
       {res?.scope === "own" && (
-        <p className="text-sm text-muted-foreground">Showing your own approved expenses.</p>
-      )}
-      {res?.truncated && (
-        <p className="text-sm rounded-md bg-amber-50 text-amber-800 px-3 py-2">
-          Very large result — only the first 20,000 expenses were counted. Narrow the dates or filters to see exact totals.
-        </p>
+        <p className="text-sm text-muted-foreground">Showing your own accepted spending.</p>
       )}
       {error && <p className="text-sm rounded-md bg-red-50 text-red-700 px-3 py-2">Could not load analytics: {error}</p>}
 
@@ -133,7 +124,7 @@ export function AnalyticsTab() {
         </div>
       ) : a && (
         <div className={loading ? "opacity-60 transition-opacity space-y-6" : "space-y-6"}>
-          <div className={`grid gap-4 ${res?.cashInHand ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
+          <div className={`grid gap-4 ${res?.cash ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
             <Card><CardContent className="pt-6">
               <p className="text-sm text-muted-foreground">Total Spend</p>
               <p className="text-2xl font-bold">{formatCurrency(a.totalSpend)}</p>
@@ -146,13 +137,11 @@ export function AnalyticsTab() {
               <p className="text-sm text-muted-foreground">Average per Expense</p>
               <p className="text-2xl font-bold">{formatCurrency(Math.round(a.average))}</p>
             </CardContent></Card>
-            {res?.cashInHand && (
+            {res?.cash && (
               <Card><CardContent className="pt-6">
-                <p className="text-sm text-muted-foreground">Cash in Hand (all books)</p>
-                <p className="text-2xl font-bold">{formatCurrency(res.cashInHand.total)}</p>
-                <p className="text-xs text-muted-foreground">
-                  {res.cashInHand.books} books{res.cashInHand.lowBooks > 0 && ` · ${res.cashInHand.lowBooks} below ₹1,000`}
-                </p>
+                <p className="text-sm text-muted-foreground">Cash in box now</p>
+                <p className="text-2xl font-bold">{formatCurrency(res.cash.inBox)}</p>
+                <p className="text-xs text-muted-foreground">{formatCurrency(res.cash.unaccounted)} with people, not yet accounted</p>
               </CardContent></Card>
             )}
           </div>
@@ -180,25 +169,19 @@ export function AnalyticsTab() {
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">Spend by Category{isAll && <span className="text-xs font-normal text-muted-foreground"> · click to filter</span>}</CardTitle>
+                <CardTitle className="text-base">Spend by Accounting Head{isAll && <span className="text-xs font-normal text-muted-foreground"> · click to filter</span>}</CardTitle>
               </CardHeader>
               <CardContent>
-                <BreakdownBars items={a.byCategory} total={a.totalSpend} onPick={isAll ? (it) => setCategoryId(it.id!) : undefined} />
+                <BreakdownBars items={a.byHead} total={a.totalSpend} onPick={isAll ? (it) => setHead(it.id!) : undefined} />
               </CardContent>
             </Card>
           </div>
 
           {isAll && (
-            <div className="grid gap-4 md:grid-cols-2">
-              <Card>
-                <CardHeader className="pb-3"><CardTitle className="text-base">Spend by Person <span className="text-xs font-normal text-muted-foreground">· click to filter</span></CardTitle></CardHeader>
-                <CardContent><BreakdownBars items={a.byPerson} total={a.totalSpend} onPick={(it) => setPersonId(it.id!)} /></CardContent>
-              </Card>
-              <Card>
-                <CardHeader className="pb-3"><CardTitle className="text-base">Spend by Location <span className="text-xs font-normal text-muted-foreground">· click to filter</span></CardTitle></CardHeader>
-                <CardContent><BreakdownBars items={a.byLocation} total={a.totalSpend} onPick={(it) => setLocationId(it.id!)} /></CardContent>
-              </Card>
-            </div>
+            <Card>
+              <CardHeader className="pb-3"><CardTitle className="text-base">Spend by Person <span className="text-xs font-normal text-muted-foreground">· click to filter</span></CardTitle></CardHeader>
+              <CardContent><BreakdownBars items={a.byPerson} total={a.totalSpend} onPick={(it) => setPerson(it.id!)} /></CardContent>
+            </Card>
           )}
 
           <Card>
@@ -207,7 +190,7 @@ export function AnalyticsTab() {
             </CardHeader>
             <CardContent>
               {a.topEntries.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-4 text-center">No approved expenses in this period</p>
+                <p className="text-sm text-muted-foreground py-4 text-center">No accepted spending in this period</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
@@ -215,17 +198,17 @@ export function AnalyticsTab() {
                       <tr className="border-b text-left text-muted-foreground">
                         <th className="pb-2 font-medium">Date</th>
                         <th className="pb-2 font-medium">Who</th>
-                        <th className="pb-2 font-medium">Category</th>
+                        <th className="pb-2 font-medium">Head</th>
                         <th className="pb-2 font-medium">For</th>
                         <th className="pb-2 font-medium text-right">Amount</th>
                       </tr>
                     </thead>
                     <tbody>
                       {a.topEntries.map((e) => (
-                        <tr key={e.entry_number} className="border-b last:border-0">
+                        <tr key={`${e.ref}-${e.description}-${e.amount}`} className="border-b last:border-0">
                           <td className="py-2">{formatDate(e.date)}</td>
                           <td className="py-2">{e.person}</td>
-                          <td className="py-2">{e.category ?? "Uncategorized"}</td>
+                          <td className="py-2">{e.head ?? "No head"}</td>
                           <td className="py-2 max-w-[240px] truncate" title={e.description}>{e.description}</td>
                           <td className="py-2 text-right font-medium">{formatCurrency(e.amount)}</td>
                         </tr>

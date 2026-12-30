@@ -74,16 +74,14 @@ export function usePettyCashEntries(options: UseEntriesOptions = {}) {
 export interface PettyCashAnalyticsFilters {
   dateFrom?: string;
   dateTo?: string;
-  personId?: string;
-  categoryId?: string;
-  locationId?: string;
+  person?: string;
+  head?: string;
 }
 
 export interface PettyCashAnalyticsResponse {
   data: PettyCashAnalytics;
-  options: { people: { id: string; name: string }[]; locations: { id: string; name: string }[] };
-  cashInHand: { total: number; books: number; lowBooks: number } | null;
-  truncated: boolean;
+  options: { people: { id: string; name: string }[]; heads: { id: string; name: string }[] };
+  cash: { inBox: number; unaccounted: number } | null;
   scope: "all" | "own";
 }
 
@@ -91,9 +89,9 @@ export function pettyCashAnalyticsParams(f: PettyCashAnalyticsFilters) {
   return {
     date_from: f.dateFrom,
     date_to: f.dateTo,
-    person_id: f.personId,
-    category_id: f.categoryId,
-    location_id: f.locationId,
+    // useFetch does not encode; names can hold "&".
+    person: f.person && encodeURIComponent(f.person),
+    head: f.head && encodeURIComponent(f.head),
   };
 }
 
