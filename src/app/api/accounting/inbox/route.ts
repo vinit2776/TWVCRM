@@ -26,6 +26,7 @@ import {
   leadAddress,
   voBillParty,
 } from "@/lib/tally-handoff";
+import { inboxMatches } from "@/lib/inbox-search";
 
 /**
  * GET /api/accounting/inbox
@@ -43,6 +44,9 @@ import {
  * keep handoff_state = NULL and are excluded by design.
  */
 export const dynamic = "force-dynamic";
+
+const fullName = (lead: { first_name: string | null; last_name: string | null } | null | undefined) =>
+  [lead?.first_name, lead?.last_name].filter(Boolean).join(" ");
 
 const CLOSED_PAGE_SIZE = 50;
 
@@ -333,7 +337,6 @@ export async function GET(req: NextRequest) {
   // just below, after the filter).
   const searched = q
     ? statementList.filter((s) => {
-        const lc = q.toLowerCase();
         const haystack: string[] = [
           s.statement_number ?? "",
           s.gst_invoice_number ?? "",
@@ -345,28 +348,33 @@ export async function GET(req: NextRequest) {
           s.contract?.lead?.first_name ?? "",
           s.contract?.lead?.last_name ?? "",
           s.contract?.lead?.email ?? "",
+          s.contract?.lead?.phone ?? "",
           s.proposal?.proposal_number ?? "",
           s.proposal?.lead?.gst_number ?? "",
           s.proposal?.lead?.company ?? "",
           s.proposal?.lead?.first_name ?? "",
           s.proposal?.lead?.last_name ?? "",
           s.proposal?.lead?.email ?? "",
+          s.proposal?.lead?.phone ?? "",
           s.invoice?.invoice_number ?? "",
           s.invoice?.lead?.gst_number ?? "",
           s.invoice?.lead?.company ?? "",
           s.invoice?.lead?.first_name ?? "",
           s.invoice?.lead?.last_name ?? "",
           s.invoice?.lead?.email ?? "",
+          s.invoice?.lead?.phone ?? "",
           s.case?.case_number ?? "",
           s.case?.client_name ?? "",
           s.case?.client_company_name ?? "",
           s.case?.client_email ?? "",
+          s.case?.client_phone ?? "",
+          s.po_number ?? "",
           s.case?.client_gst_number ?? "",
           s.case?.aggregator?.name ?? "",
           s.aggregator?.name ?? "",
           s.aggregator?.gst_number ?? "",
         ];
-        return haystack.some((h) => h.toLowerCase().includes(lc));
+        return inboxMatches([...haystack, fullName(s.contract?.lead), fullName(s.proposal?.lead), fullName(s.invoice?.lead)], q);
       })
     : statementList;
 
@@ -933,7 +941,6 @@ export async function GET(req: NextRequest) {
   // Apply search filter to booking tasks
   const filteredBookingTasks = q
     ? rawBookingTasks.filter((t) => {
-        const lc = q.toLowerCase();
         const lead = t.booking?.lead;
         const haystack: string[] = [
           t.booking?.booking_number ?? "",
@@ -946,10 +953,13 @@ export async function GET(req: NextRequest) {
           lead?.email ?? "",
           t.booking?.guest_name ?? "",
           t.booking?.guest_email ?? "",
+          t.booking?.guest_phone ?? "",
+          lead?.phone ?? "",
+          fullName(lead),
           t.booking?.guest_company ?? "",
           t.booking?.space?.name ?? "",
         ];
-        return haystack.some((h) => h.toLowerCase().includes(lc));
+        return inboxMatches(haystack, q);
       })
     : rawBookingTasks;
 
