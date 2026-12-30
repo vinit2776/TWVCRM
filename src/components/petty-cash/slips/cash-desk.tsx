@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -9,10 +10,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
+import { amountOwed, canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
-import { Accounted, CheckQueue, Heads, PayBacks, PostTally, postable } from "./checking";
+import { BoxCard } from "./box";
+import { Accounted, CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
 
@@ -30,13 +32,13 @@ export function CashDesk() {
   const ready = data.slips.filter((s) => s.status === "ready");
   const toCheck = data.slips.reduce((n, s) => n + s.lines.filter((l) => l.status === "sent").length, 0);
   const toPost = postable(data.slips).length;
-  const owed = data.slips.filter((s) => s.status === "to_repay");
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
       <div className="flex justify-end">
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
+      <BoxCard viewer={data.viewer} version={data} />
       <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
@@ -47,16 +49,14 @@ export function CashDesk() {
       {ready.length > 0 && <Ready slips={ready} data={data} onChanged={refetch} />}
       <Tabs defaultValue="who">
         <TabsList className="flex-wrap h-auto">
-          <TabsTrigger value="who">Who has money</TabsTrigger>
+          <TabsTrigger value="who">Balance by person</TabsTrigger>
           <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
-          <TabsTrigger value="payback">To pay back ({owed.length})</TabsTrigger>
           <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
           <TabsTrigger value="done">Accounted</TabsTrigger>
           <TabsTrigger value="heads">Accounting heads</TabsTrigger>
         </TabsList>
         <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="payback" className="mt-3"><PayBacks data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="done" className="mt-3"><Accounted data={data} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
@@ -233,7 +233,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
   const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string } | null>(null);
 
   const groups = new Map<string, PcSlip[]>();
-  for (const s of data.slips.filter(isOpen)) {
+  for (const s of data.slips.filter((x) => isOpen(x) || x.status === "to_repay")) {
     const key = s.person_id ?? `name:${s.person_name}`;
     groups.set(key, [...(groups.get(key) ?? []), s]);
   }
@@ -250,6 +250,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       overdue: figures.some((f) => f.overdue),
       lateAmount: figures.reduce((t, f) => t + (f.overdue ? f.toSend : 0), 0),
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
+      weOwe: slips.reduce((t, s) => t + amountOwed(s), 0),
     };
   }).sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(b.toSend > 0) - Number(a.toSend > 0) || (a.since ?? "").localeCompare(b.since ?? ""));
 
@@ -270,11 +271,11 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">Who has company money ({rows.length})</CardTitle>
-        <p className="text-xs text-muted-foreground">People to chase come first. Press a name to see every slip and line.</p>
+        <CardTitle className="text-base">Balance by person ({rows.length})</CardTitle>
+        <p className="text-xs text-muted-foreground">People to chase come first. A minus amount is money we owe them. Press a name to see every slip and line.</p>
       </CardHeader>
       <CardContent className="divide-y">
-        {rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Nobody is holding petty cash.</p>}
+        {rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Nobody is holding petty cash, and we owe nobody.</p>}
         {rows.map((r) => (
           <div key={r.key} className="py-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -284,6 +285,12 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <span>Pending to send: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
                 <span className="text-blue-700">To check: {r.sent ? formatCurrency(r.sent) : "—"}</span>
+                {r.weOwe > 0 && (
+                  <span className="inline-flex items-center gap-2">
+                    <strong className="text-red-600">−{formatCurrency(r.weOwe)}</strong>
+                    <Link className="text-xs font-medium underline" href="/accounting?tab=vendor-payments">Pay it in Acc Payables</Link>
+                  </span>
+                )}
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">
                   {r.overdue

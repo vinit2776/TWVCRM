@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { isInboxRole } from "@/lib/tally-handoff";
 import type { DepositInboxRow, DepositTopupCategory } from "@/types";
 import { requiredDeposit } from "@/lib/deposit-instalments";
+import { pickContractNumber } from "@/lib/global-search";
 
 /**
  * GET /api/accounting/inbox/deposits?tab=open|closed&q=<search>
@@ -13,6 +14,10 @@ import { requiredDeposit } from "@/lib/deposit-instalments";
  * ledger head. "closed" means the Tally receipt has been uploaded.
  */
 export const dynamic = "force-dynamic";
+
+function personName(lead: { first_name?: string; last_name?: string } | null) {
+  return [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || null;
+}
 
 function partyName(lead: { first_name?: string; last_name?: string; company?: string } | null) {
   if (!lead) return "(unknown party)";
@@ -80,7 +85,7 @@ export async function GET(request: NextRequest) {
       deposit_settled_at, deposit_settlement_id, deposit_internal_notes,
       deposit_accounted, deposit_accounted_at, deposit_accounted_by, deposit_accounted_proof_path,
       lead:leads!proposals_lead_id_fkey(first_name, last_name, company),
-      contract:contracts!contracts_proposal_id_fkey(contract_number)
+      contract:contracts!contracts_proposal_id_fkey(contract_number, status)
     `)
     .eq("deposit_payment_status", "paid")
     .eq("deposit_accounted", tab === "closed");
@@ -124,7 +129,7 @@ export async function GET(request: NextRequest) {
         .from("proposals")
         .select(`id, proposal_number, security_deposit_amount, deposit_exception_amount, deposit_credit_amount, deposit_internal_notes,
           lead:leads!proposals_lead_id_fkey(first_name, last_name, company),
-          contract:contracts!contracts_proposal_id_fkey(contract_number)`)
+          contract:contracts!contracts_proposal_id_fkey(contract_number, status)`)
         .in("id", partProposalIds)).data || []
     : [];
   const proposalById = new Map(partProposals.map((p) => [p.id, p]));
@@ -140,15 +145,14 @@ export async function GET(request: NextRequest) {
       const required = requiredDeposit(p);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const lead = p.lead as any;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const contract = p.contract as any;
       const viaRazorpay = r.payment_medium === "razorpay" || !!r.razorpay_link_id || /^(pay|plink)_/.test(r.payment_reference || "");
       return {
         id: r.id,
         kind: "part",
         proposal_id: r.proposal_id,
         party_name: partyName(lead),
-        contract_number: contract?.contract_number ?? null,
+        contract_number: pickContractNumber(p.contract),
+        contact_name: personName(lead),
         proposal_number: p.proposal_number,
         part_seq: partNo.get(r.id) ?? r.seq,
         parts_known: knownByProposal.get(r.proposal_id) ?? 1,
@@ -180,8 +184,6 @@ export async function GET(request: NextRequest) {
     ...(deposits || []).filter(hasMoneyToAccount).map((d): DepositInboxRow => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const lead = d.lead as any;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const contract = d.contract as any;
       // Legacy rows often have no payment_medium recorded, so also treat a
       // Razorpay-shaped reference (pay_… / plink_…) or a stored link id as
       // proof this came in through Razorpay.
@@ -194,7 +196,8 @@ export async function GET(request: NextRequest) {
         id: d.id,
         kind: "deposit",
         party_name: partyName(lead),
-        contract_number: contract?.contract_number ?? null,
+        contract_number: pickContractNumber(d.contract),
+        contact_name: personName(lead),
         proposal_number: d.proposal_number,
         amount: d.deposit_payment_amount == null ? null : Number(d.deposit_payment_amount),
         expected_amount: d.security_deposit_amount == null ? null : Math.max(0,
@@ -226,6 +229,7 @@ export async function GET(request: NextRequest) {
         id: t.id,
         kind: "topup",
         party_name: partyName(contract?.lead ?? null),
+        contact_name: personName(contract?.lead ?? null),
         contract_number: contract?.contract_number ?? null,
         category: t.category as DepositTopupCategory,
         internal_note: t.category_note,
@@ -246,12 +250,12 @@ export async function GET(request: NextRequest) {
       };
     }),
   ]
-    .filter((r) => !q || [r.party_name, r.contract_number, r.proposal_number, r.payment_reference]
+    .filter((r) => !q || [r.party_name, r.contact_name, r.contract_number, r.proposal_number, r.payment_reference]
       .some((f) => f?.toLowerCase().includes(q)))
     .sort((a, b) => {
       const aTime = new Date((tab === "closed" ? (a.accounted_at || a.paid_at) : a.paid_at) || 0).getTime();
       const bTime = new Date((tab === "closed" ? (b.accounted_at || b.paid_at) : b.paid_at) || 0).getTime();
-      return tab === "closed" ? bTime - aTime : aTime - bTime;
+      return bTime - aTime;
     });
 
   // The tab badge always reflects the full open backlog, regardless of which

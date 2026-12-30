@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
   const status = searchParams.get("status");
   const leadId = searchParams.get("lead_id");
   const caseId = searchParams.get("case_id");
+  const search = searchParams.get("search");
 
   const offset = (page - 1) * limit;
 
@@ -29,6 +30,7 @@ export async function GET(request: NextRequest) {
   if (status) query = query.eq("status", status);
   if (leadId) query = query.eq("lead_id", leadId);
   if (caseId) query = query.eq("case_id", caseId);
+  if (search) query = query.ilike("invoice_number", `%${search.replace(/[%_\\]/g, "").slice(0, 40)}%`);
   query = query.order("created_at", { ascending: false }).range(offset, offset + limit - 1);
 
   const { data, error, count } = await query;

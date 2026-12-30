@@ -766,3 +766,7 @@ Once `tally_delivered_at` is set (by `inbox-send`), calling `inbox-send` again r
    - Updates `gst_invoice_sent_at`, `gst_invoice_sent_to`
    - Logs to `audit_trail` with `action = 'email_resent'`
 4. Row shows "Sent successfully" momentarily.
+
+## Deposits tab: order and search
+
+The list shows the newest payment first (switchable to oldest first). Search matches company, contact person, contract number, proposal number and payment reference. `?tab=deposits&status=open|closed&q=<text>` opens the tab already searched; the ⌘K search (`GET /api/search`) links here.
