@@ -91,6 +91,15 @@ test('csv: the muster legend explains every status code', () => {
   for (const code of Object.values(MUSTER_STATUS_CODE)) assert.ok(explained.has(code), `${code} is missing`);
 });
 
+test('csv: the daily reports explain every code a day without punches can show', () => {
+  for (const report of ['punchInDetail', 'hoursWorked']) {
+    const explained = new Set(REPORT_CSV_LEGENDS[report].map(([code]) => code));
+    for (const status of ['Absent', 'Week Off', 'Holiday', 'On Leave', 'Not Employed']) {
+      assert.ok(explained.has(MUSTER_STATUS_CODE[status]), `${report}: ${status} is missing`);
+    }
+  }
+});
+
 test('csv: every legend row is a code and a meaning, untouched by the formula guard', () => {
   for (const [report, legend] of Object.entries(REPORT_CSV_LEGENDS)) {
     assert.ok(legend.length > 0, report);

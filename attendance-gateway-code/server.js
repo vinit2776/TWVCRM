@@ -2730,13 +2730,14 @@ const GRID_CELL_COLOR = {
 const LEGEND_STATUS_TEXT = {
   'Missed Checkout': 'Missed Check-out (counts as Half Day)',
   'Active': 'Active (in progress)',
+  'Not Employed': 'Not employed that day',
 };
 function statusLegend(...statuses) {
   return statuses.map(status => [MUSTER_STATUS_CODE[status], LEGEND_STATUS_TEXT[status] || status]);
 }
 const REPORT_CSV_LEGENDS = {
   muster: [
-    ...statusLegend('Present', 'Late', 'Half Day', 'Missed Checkout', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error'),
+    ...statusLegend('Present', 'Late', 'Half Day', 'Missed Checkout', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error', 'Not Employed'),
     ['Present Count', 'How many employees showed up that day'],
   ],
   punchInDetail: [
@@ -2744,12 +2745,12 @@ const REPORT_CSV_LEGENDS = {
     ['L 09:55-18:35', 'Late'],
     ['09:21-?', 'No check-out: still working today, or a Punch Error on a past day'],
     ['MC 09:21-?', 'Missed Check-out (counts as Half Day)'],
-    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave'),
+    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Not Employed'),
   ],
   hoursWorked: [
     ['09:05', 'Hours worked that day (HH:MM), check-in to check-out minus breaks'],
     ['MC 09:05', 'Missed Check-out: hours counted only up to the shift end, and the day counts as Half Day until a correction is approved'],
-    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error'),
+    ...statusLegend('Present', 'Absent', 'Week Off', 'Holiday', 'On Leave', 'Active', 'Punch Error', 'Not Employed'),
   ],
   punchInSummary: [
     ['Half Day', 'Includes uncorrected missed check-outs'],
