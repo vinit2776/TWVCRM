@@ -103,7 +103,10 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
   REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
   BOX_SHORT: [409, "There is not enough cash in the box. Pay by UPI or bank transfer, or request more cash."],
-  ALREADY_POSTED: [409, "This is already entered in Tally, so it cannot be cancelled here."],
+  ALREADY_POSTED: [409, "This is already entered in Tally, so it cannot be changed here."],
+  HAS_ACCEPTED: [409, "A bill or returned cash on this slip is already accepted. Reopen it first, under Accounted."],
+  ALREADY_PAID_BACK: [409, "This slip has already been paid back, so its bills cannot be reopened."],
+  COUNT_REASON: [400, "The count does not match. Say why."],
   NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 

@@ -13,6 +13,7 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("cancel") }),
   z.object({ action: z.literal("confirm") }),
   z.object({ action: z.literal("cancel_spend"), reason: z.string().trim().min(3, "Say why this entry is wrong").max(300) }),
+  z.object({ action: z.literal("cancel_given"), reason: z.string().trim().min(3, "Say what was wrong").max(300) }),
   z.object({ action: z.literal("remind") }),
   z.object({ action: z.literal("payback"), method: z.enum(PC_SLIP_METHODS), reference: z.string().trim().max(120).optional() }),
   z.object({ action: z.literal("ask_payback") }),
@@ -89,6 +90,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (body.action === "cancel_spend") {
     const { error } = await admin.rpc("pc_cancel_box_spend", { p_slip_id: id, p_user: user.id, p_reason: body.reason });
     if (error) return rpcError(error.message);
+    return done("cancelled");
+  }
+
+  if (body.action === "cancel_given") {
+    const { error } = await admin.rpc("pc_cancel_slip", { p_slip_id: id, p_user: user.id, p_reason: body.reason });
+    if (error) return rpcError(error.message);
+    if (slip.person_id) {
+      await tell(slip.person_id, `${slip.slip_number} cancelled`, `${formatCurrency(slip.amount)} is no longer recorded against you. ${body.reason}`, "my-cash");
+    }
     return done("cancelled");
   }
 

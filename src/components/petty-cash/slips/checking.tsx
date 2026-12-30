@@ -15,6 +15,7 @@ import {
   type PcHead, type PcSlip, type PcSlipLine, type PcSlipMethod,
 } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { ReopenLine } from "./corrections";
 import { SlipProgress, SlipStatusChips, send, type SlipsResponse } from "./shared";
 
 interface Props { data: SlipsResponse; onChanged: () => void }
@@ -295,11 +296,12 @@ export function PostTally({ data, onChanged }: Props) {
 
 /* ─────────────── Accounted ─────────────── */
 
-export function Accounted({ data }: { data: SlipsResponse }) {
-  const rows = data.slips.flatMap((slip) => slip.lines.filter((l) => l.status === "accepted" && l.kind !== "return").map((line) => ({ slip, line })));
+export function Accounted({ data, onChanged }: Props) {
+  const rows = data.slips.flatMap((slip) => slip.lines.filter((l) => l.status === "accepted").map((line) => ({ slip, line })));
   if (!rows.length) return <Empty>Nothing has been accepted yet.</Empty>;
   const byHead = new Map<string, number>();
-  for (const { line } of rows) byHead.set(line.head_name ?? "—", (byHead.get(line.head_name ?? "—") ?? 0) + line.amount);
+  // Returned money is listed, so it can be reopened, but is not a spend.
+  for (const { line } of rows.filter((r) => r.line.kind !== "return")) byHead.set(line.head_name ?? "—", (byHead.get(line.head_name ?? "—") ?? 0) + line.amount);
 
   return (
     <div className="space-y-3">
@@ -317,7 +319,7 @@ export function Accounted({ data }: { data: SlipsResponse }) {
             <thead>
               <tr className="border-b text-left text-muted-foreground">
                 <th className="pb-2 font-medium">Slip</th><th className="pb-2 font-medium">Person</th><th className="pb-2 font-medium">For</th>
-                <th className="pb-2 font-medium">Head</th><th className="pb-2 font-medium">Proof</th><th className="pb-2 font-medium">Tally</th><th className="pb-2 font-medium text-right">Amount</th>
+                <th className="pb-2 font-medium">Head</th><th className="pb-2 font-medium">Proof</th><th className="pb-2 font-medium">Tally</th><th className="pb-2 font-medium text-right">Amount</th><th className="pb-2" />
               </tr>
             </thead>
             <tbody>
@@ -330,6 +332,7 @@ export function Accounted({ data }: { data: SlipsResponse }) {
                   <td className="py-2">{PC_LINE_KIND_LABELS[line.kind]}</td>
                   <td className="py-2">{line.voucher_no ?? <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">not posted</Badge>}</td>
                   <td className="py-2 text-right font-medium">{formatCurrency(line.amount)}</td>
+                  <td className="py-2 text-right">{slip.paid_back_at && !line.voucher_no && <span className="text-xs text-muted-foreground">paid back</span>}<ReopenLine slip={slip} line={line} viewer={data.viewer} onChanged={onChanged} /></td>
                 </tr>
               ))}
             </tbody>
