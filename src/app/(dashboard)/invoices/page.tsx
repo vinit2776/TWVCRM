@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Receipt } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -31,15 +32,18 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState("");
+  // Set by a search result; "Show all" clears it by going back to /invoices.
+  const search = useSearchParams().get("search") ?? "";
 
   const fetchInvoices = useCallback(async () => {
     setLoading(true);
     const params = new URLSearchParams({ page: String(page) });
     if (statusFilter) params.set("status", statusFilter);
+    if (search) params.set("search", search);
     const res = await fetch(`/api/invoices?${params}`);
     if (res.ok) { const json = await res.json(); setInvoices(json.data || []); setPagination(json.pagination); }
     setLoading(false);
-  }, [page, statusFilter]);
+  }, [page, statusFilter, search]);
 
   useEffect(() => { fetchInvoices(); }, [fetchInvoices]);
 
@@ -49,7 +53,11 @@ export default function InvoicesPage() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold">Proforma Invoices</h1>
-          <p className="text-sm text-muted-foreground">{pagination.total} total invoices</p>
+          <p className="text-sm text-muted-foreground">
+            {search ? (
+              <>Showing {search} · <Link href="/invoices" className="text-primary hover:underline">Show all</Link></>
+            ) : `${pagination.total} total invoices`}
+          </p>
         </div>
         <Select value={statusFilter} onValueChange={(val) => { setStatusFilter(val === "all" ? "" : val); setPage(1); }}>
           <SelectTrigger className="w-[160px]"><SelectValue placeholder="All Statuses" /></SelectTrigger>

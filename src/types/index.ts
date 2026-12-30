@@ -1036,6 +1036,8 @@ export interface DepositInboxRow {
    *  /api/accounting/inbox/deposits; see src/lib/queries/registry.ts. */
   open_query_count?: number;
   party_name: string;
+  /** The person on the lead, when the party is a company. */
+  contact_name?: string | null;
   contract_number?: string | null;
   proposal_number?: string | null;
   category?: DepositTopupCategory | null;
