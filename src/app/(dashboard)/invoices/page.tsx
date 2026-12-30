@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Receipt } from "lucide-react";
@@ -26,7 +26,16 @@ const STATUS_COLORS: Record<string, string> = {
   cancelled: "bg-gray-100 text-gray-500",
 };
 
+// useSearchParams needs a Suspense boundary, or the production build fails.
 export default function InvoicesPage() {
+  return (
+    <Suspense fallback={<TableSkeleton rows={6} />}>
+      <InvoicesList />
+    </Suspense>
+  );
+}
+
+function InvoicesList() {
   const [invoices, setInvoices] = useState<(ProformaInvoice & { lead?: { id: string; first_name: string; last_name: string } })[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(true);
