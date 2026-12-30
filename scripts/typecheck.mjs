@@ -15,8 +15,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const SLICES = Number(process.env.TYPECHECK_SLICES ?? 4);
-const HEAP_MB = 4096;
+// The last slice holds only Next's generated route validator. That one file makes
+// TypeScript work out the types of every route, about 3.4 GB on its own, so
+// sharing a slice with it would bring the memory problem back.
+const SLICES = 4;
+const VALIDATOR_SLICE = SLICES - 1;
+const HEAP_MB = 5120;
 
 const self = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(self), "..");
@@ -34,7 +38,9 @@ function checkSlice(slice) {
   );
   // Left over from `next dev`, these can name routes that no longer exist.
   // `next build` skips them for the same reason.
-  const devTypes = `${root.split(path.sep).join("/")}/.next/dev/types/`;
+  const nextDir = `${root.split(path.sep).join("/")}/.next`;
+  const devTypes = `${nextDir}/dev/types/`;
+  const validator = `${nextDir}/types/validator.ts`;
   const program = ts.createProgram({
     rootNames: config.fileNames.filter((name) => !name.startsWith(devTypes)),
     options: config.options,
@@ -53,7 +59,11 @@ function checkSlice(slice) {
       : [];
 
   // Dealt out in turn rather than in blocks, so heavy folders spread evenly.
-  const files = program.getSourceFiles().filter((_, index) => index % SLICES === slice);
+  const files = program
+    .getSourceFiles()
+    .filter((file, index) =>
+      file.fileName === validator ? slice === VALIDATOR_SLICE : index % VALIDATOR_SLICE === slice,
+    );
   for (const file of files) {
     diagnostics.push(...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file));
   }
