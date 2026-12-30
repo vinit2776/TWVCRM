@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { SendPreviewPanel } from "@/components/shared/send-preview-panel";
 import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
 import type { ClickAction } from "@/lib/click-confidence/actions";
-import { sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
+import { readPreviewResponse, sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
 
 /**
  * "Check, then send" for a send that has no form of its own: it loads the
@@ -17,7 +17,8 @@ import { sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
  *
  * `previewUrl` is POSTed with `previewBody` + `{ preview: true }`. The route
  * answers `{ preview }`, or `{ preview: null, previewUnavailable }` for a send
- * it can't preview yet; the user can still send after reading that.
+ * it can't preview yet; the user can still send after reading that. If the
+ * route refuses, the reason is shown and the button is off.
  */
 export function SendPreviewConfirmDialog({
   open, onOpenChange, title, subtitle, facts, previewUrl, previewBody, onConfirm,
@@ -52,8 +53,9 @@ export function SendPreviewConfirmDialog({
         });
         const json = await res.json().catch(() => null);
         if (cancelled) return;
-        if (res.ok && json?.preview) setPreview(json.preview);
-        else setError(json?.previewUnavailable || json?.error || `HTTP ${res.status}`);
+        const read = readPreviewResponse(res.status, json);
+        setPreview(read.preview);
+        setError(read.error);
       } catch {
         if (!cancelled) setError("network error");
       } finally {

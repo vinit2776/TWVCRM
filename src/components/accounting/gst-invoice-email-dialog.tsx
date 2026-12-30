@@ -14,7 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, Mail, MessageCircle } from "lucide-react";
 import { toast } from "sonner";
 import { SendPreviewPanel } from "@/components/shared/send-preview-panel";
-import { sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
+import { readPreviewResponse, sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
 import { toastSendResult } from "@/lib/toast-send-result";
 import { CommunicationSentDialog } from "@/components/communications/communication-sent-dialog";
 import type { CommunicationLogEntry } from "@/types";
@@ -82,8 +82,9 @@ export function GstInvoiceEmailDialog({
         });
         const json = await res.json().catch(() => null);
         if (cancelled) return;
-        if (res.ok && json?.preview) { setPreview(json.preview); setPreviewError(null); }
-        else setPreviewError(json?.error || `HTTP ${res.status}`);
+        const read = readPreviewResponse(res.status, json);
+        setPreview(read.preview);
+        setPreviewError(read.error);
       } catch {
         if (!cancelled) setPreviewError("network error");
       } finally {
@@ -205,7 +206,7 @@ export function GstInvoiceEmailDialog({
           </Button>
           <Button
             onClick={handleSend}
-            disabled={sending || selectedEmails.size === 0}
+            disabled={sending || nobodySelected || !!preview?.blocked}
           >
             {sending ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
