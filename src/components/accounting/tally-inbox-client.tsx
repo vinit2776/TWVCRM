@@ -14,7 +14,7 @@
  */
 
 import { Fragment, useEffect, useMemo, useState, useCallback, useRef, memo } from "react";
-import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, Search, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban, RotateCcw } from "lucide-react";
+import { RefreshCw, Inbox as InboxIcon, AlertCircle, Clock, CheckCircle2, FileText, Send, Upload, ChevronDown, ChevronUp, Loader2, FileDown, FileCheck, Check, X, Pencil, CalendarDays, IndianRupee, ImageIcon, History, MapPin, Receipt, Ban, RotateCcw } from "lucide-react";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
 import { InboxQueryButton } from "@/components/queries/inbox-query-button";
 import { formatCurrency, formatDate, bookingWindowHours } from "@/lib/utils";
@@ -59,6 +59,7 @@ import { PaymentDateFields } from "@/components/billing/payment-date-fields";
 import { todayIst } from "@/lib/payment-dates";
 import { canReviewPaymentReport } from "@/lib/queries/payment-reports";
 import { inboxPartyName, type InboxTarget } from "@/lib/inbox-search";
+import { ShowingOnly } from "./showing-only";
 import { StatementPaymentPanel, paymentModeLabel } from "@/components/billing/payment-collected-panel";
 import { DepositGuardWarning, DepositOverrideField, looksLikeDepositAdjustment } from "@/components/billing/deposit-guard-notice";
 import { DEPOSIT_OVERRIDE_MIN_REASON_LENGTH } from "@/lib/deposit-payment-guard";
@@ -284,7 +285,6 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
     reportsToVerify === null
       ? null
       : reportsToVerify + (activeType === "bookings" ? bookingPaymentsToVerify : 0);
-  const [searchInput, setSearchInput] = useState(start?.search ?? "");
   const [searchTerm, setSearchTerm] = useState(start?.search ?? "");
   // Statement row state
   const [expandedId, setExpandedId] = useState<string | null>(start?.type === "contracts" ? start.expandId ?? null : null);
@@ -453,12 +453,6 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, searchTerm]);
 
-  // Debounce typed search input → searchTerm
-  useEffect(() => {
-    const handle = setTimeout(() => setSearchTerm(searchInput), 300);
-    return () => clearTimeout(handle);
-  }, [searchInput]);
-
   // Honor ?focus=<statement_id> from the URL — used by deep links from
   // other surfaces (View in Tally Inbox button on contract / billing
   // dialog). Scrolls the row into view + briefly highlights it; does NOT
@@ -491,7 +485,7 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    setOpenNotice("That row isn't in the list you're looking at. Clear the search or open the All open tab to find it.");
+    setOpenNotice("That row isn't in the list you're looking at. Press Clear beside “Showing only” or open the All open tab to find it.");
   }, []);
   useEffect(() => {
     if (handledOpenParam.current || !data || loading) return;
@@ -1196,7 +1190,7 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
           );
         })}
 
-        {/* Search — visible on all tabs but most useful on Closed */}
+        {/* Grouping, and the label for a list narrowed by the search at the top of the page. */}
         <div className="ml-auto flex items-center gap-3 flex-wrap">
         {activeType === "contracts" && tab !== "to_verify" && tab !== "closed" && (
           <div className="flex items-center gap-1.5 text-xs">
@@ -1218,26 +1212,7 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
             </div>
           </div>
         )}
-        <div className="relative">
-          <Search className="h-3.5 w-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Filter this list…"
-            className="text-xs rounded-md border pl-7 pr-7 py-1.5 w-64 focus:outline-none focus:ring-1 focus:ring-foreground/20"
-          />
-          {searchInput && (
-            <button
-              type="button"
-              onClick={() => setSearchInput("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label="Clear search"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+        {searchTerm && <ShowingOnly term={searchTerm} onClear={() => setSearchTerm("")} />}
         </div>
       </div>
 
