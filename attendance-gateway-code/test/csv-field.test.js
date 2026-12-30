@@ -5,7 +5,7 @@ const assert = require('node:assert');
 // server.js builds its database client at import time, so give it a throwaway URL.
 // Requiring it starts no listener — that's behind `require.main === module`.
 process.env.TURSO_DATABASE_URL = process.env.TURSO_DATABASE_URL || 'file::memory:';
-const { csvField, sendCsv } = require('../server');
+const { csvField, sendCsv, toCsv, REPORT_CSV_LEGENDS, MUSTER_STATUS_CODE } = require('../server');
 
 test('csv: ordinary values pass through untouched', () => {
   assert.strictEqual(csvField('Priya Raman'), 'Priya Raman');
@@ -72,4 +72,43 @@ test('csv: Content-Length counts the BOM, not just the text', () => {
   const text = 'a,b\r\n';
   const sent = captureCsv(text);
   assert.strictEqual(sent.headers['Content-Length'], Buffer.byteLength(text, 'utf8') + 3);
+});
+
+// --- report legends --------------------------------------------------------
+
+test('csv: the legend sits below the data after a blank row, headings stay first', () => {
+  const lines = toCsv(['Employee ID', 'Name'], [['EMP-001', 'Priya']], [['P', 'Present']]).split('\r\n');
+  assert.deepStrictEqual(lines, ['Employee ID,Name', 'EMP-001,Priya', '', 'Legend', 'P,Present', '']);
+});
+
+test('csv: an export without a legend is unchanged', () => {
+  assert.strictEqual(toCsv(['a', 'b'], [[1, 2]]), 'a,b\r\n1,2\r\n');
+});
+
+test('csv: the muster legend explains every status code', () => {
+  // A code added to the grid without a legend entry would be unreadable in the file.
+  const explained = new Set(REPORT_CSV_LEGENDS.muster.map(([code]) => code));
+  for (const code of Object.values(MUSTER_STATUS_CODE)) assert.ok(explained.has(code), `${code} is missing`);
+});
+
+test('csv: the daily reports explain every code a day without punches can show', () => {
+  for (const report of ['punchInDetail', 'hoursWorked']) {
+    const explained = new Set(REPORT_CSV_LEGENDS[report].map(([code]) => code));
+    for (const status of ['Absent', 'Week Off', 'Holiday', 'On Leave', 'Not Employed']) {
+      assert.ok(explained.has(MUSTER_STATUS_CODE[status]), `${report}: ${status} is missing`);
+    }
+  }
+});
+
+test('csv: every legend row is a code and a meaning, untouched by the formula guard', () => {
+  for (const [report, legend] of Object.entries(REPORT_CSV_LEGENDS)) {
+    assert.ok(legend.length > 0, report);
+    for (const row of legend) {
+      assert.strictEqual(row.length, 2, report);
+      for (const cell of row) {
+        assert.ok(cell, `${report} has an empty legend cell`);
+        assert.ok(!csvField(cell).replace(/^"/, '').startsWith("'"), `${report}: ${cell}`);
+      }
+    }
+  }
 });
