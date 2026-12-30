@@ -1,6 +1,7 @@
 "use client";
 
 import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
+import { BoxShortWarning } from "@/components/accounting/box-short-warning";
 import { RetiredAmcChip } from "@/components/procurement/retired-amc-banner";
 import { ExitSettlementsPanel } from "@/components/accounting/exit-settlements-panel";
 import { DepositRefundsPanel } from "@/components/accounting/deposit-refunds-panel";
@@ -2193,6 +2194,7 @@ export default function AccountingPage() {
               <p className="text-[11px] text-purple-700 bg-purple-50 border border-purple-200 rounded px-3 py-2">
                 Confirms that <strong>{formatCurrency(processingAdvance.advance_amount)}</strong> has been transferred to the vendor. The PO will move to <em>advance processed</em>, and the linked bill (when uploaded) will auto-credit this amount.
               </p>
+              {advanceForm.payment_mode === "cash" && <BoxShortWarning amount={Number(processingAdvance.advance_amount)} />}
             </div>
           )}
           <DialogFooter>

@@ -1,6 +1,7 @@
 "use client";
 
 import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
+import { BoxShortWarning } from "@/components/accounting/box-short-warning";
 import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
 import { BillCorrectMenu } from "@/components/procurement/bill-correct-menu";
@@ -1837,6 +1838,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
                   This cash comes out of the petty cash box. Do not also give it to someone on a slip.
                 </p>
               )}
+              {payMode === "cash" && <BoxShortWarning amount={Number(payAmount)} />}
               <div className="space-y-1">
                 <Label>Reference / UTR / Cheque No.</Label>
                 <Input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. UTR123456789" />
@@ -2120,6 +2122,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
               Ensure <strong>{formatCurrency(Number(payAmount))}</strong> has been or will be issued via {payMode?.toUpperCase() ?? "the selected instrument"} before confirming.
             </p>
+            {payMode === "cash" && <BoxShortWarning amount={Number(payAmount)} />}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowPayConfirm(false)} disabled={paying}>

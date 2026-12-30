@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { BoxShortWarning } from "@/components/accounting/box-short-warning";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -771,6 +772,7 @@ export default function PayablesPage() {
                   onChange={(e) => setAdvancePaymentDate(e.target.value)}
                 />
               </div>
+              {processingPo.advance_payment_mode === "cash" && <BoxShortWarning amount={Number(processingPo.advance_amount ?? 0)} />}
             </div>
           )}
           <DialogFooter>

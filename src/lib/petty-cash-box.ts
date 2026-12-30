@@ -65,3 +65,9 @@ export const canRequestCash = (role: string) => role === "accounts";
 /** Only an admin decides. */
 export const canDecideCash = (role: string) => role === "admin";
 export const isBoxRequestOpen = (s: PcBoxStatus) => s === "waiting" || s === "approved";
+
+/** How much a cash payment is beyond what the box holds; 0 when the box covers it. */
+export function boxShortfall(balance: number, amount: number): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.max(0, Math.round((amount - balance) * 100) / 100);
+}
