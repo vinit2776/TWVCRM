@@ -70,7 +70,7 @@ const LIFECYCLE_STEPS = [
   { label: "Order placed", owner: "Procurement" },
   { label: "Service report", owner: "Logged on this page" },
   { label: "Invoice", owner: "Procurement uploads" },
-  { label: "Approval", owner: "Admin, or automatic" },
+  { label: "Approval", owner: "Admin" },
   { label: "Payment", owner: "Accounts" },
 ] as const;
 
