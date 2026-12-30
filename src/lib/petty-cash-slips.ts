@@ -153,3 +153,11 @@ export function canReview(role: string, userId: string, s: { person_id: string |
   if (s.person_id === userId) return { ok: false, reason: "This is your own spending, so someone else must check it." };
   return { ok: true };
 }
+
+/**
+ * Money was handed over but the person has not tapped "Yes, I received". Informational only: nothing
+ * is blocked. A name without a login cannot tap it, so is never flagged.
+ */
+export function notAcknowledged(slip: Pick<PcSlip, "status" | "kind" | "person_id" | "given_at" | "confirmed_at">): boolean {
+  return slip.status === "with_person" && slip.kind === "cash" && !!slip.person_id && !!slip.given_at && !slip.confirmed_at;
+}

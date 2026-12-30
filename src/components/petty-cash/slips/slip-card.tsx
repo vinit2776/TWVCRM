@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { PC_SLIP_METHOD_LABELS, amountOwed, canEditLines, isOpen, type PcSlip } from "@/lib/petty-cash-slips";
+import { PC_SLIP_METHOD_LABELS, amountOwed, canEditLines, isOpen, notAcknowledged, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { AddLineForm } from "./add-line-form";
 import { SlipLines, SlipProgress, SlipStatusChips, send, slipSubtitle, type SlipViewer } from "./shared";
@@ -46,6 +46,12 @@ export function SlipCard({
               Yes, I received {formatCurrency(slip.amount)}
             </Button>
           </div>
+        )}
+        {!mine && notAcknowledged(slip) && (
+          <p className="rounded-md bg-purple-50 text-purple-800 text-sm px-3 py-2">
+            <strong>Not acknowledged.</strong> {slip.person_name} has not confirmed receiving {formatCurrency(slip.amount)}. Ask them to open
+            Petty Cash → My cash and tap &quot;Yes, I received&quot;.
+          </p>
         )}
         {(isOpen(slip) || slip.status === "cleared" || slip.status === "to_repay") && <SlipProgress slip={slip} today={today} you={mine} />}
         {slip.status === "to_repay" && (

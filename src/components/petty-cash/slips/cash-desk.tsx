@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { amountOwed, canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
+import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
@@ -230,7 +230,7 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
 
 function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => void }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string } | null>(null);
+  const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string; note: string } | null>(null);
 
   const groups = new Map<string, PcSlip[]>();
   for (const s of data.slips.filter((x) => isOpen(x) || x.status === "to_repay")) {
@@ -251,6 +251,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       lateAmount: figures.reduce((t, f) => t + (f.overdue ? f.toSend : 0), 0),
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
       weOwe: slips.reduce((t, s) => t + amountOwed(s), 0),
+      unconfirmed: slips.filter(notAcknowledged),
     };
   }).sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(b.toSend > 0) - Number(a.toSend > 0) || (a.since ?? "").localeCompare(b.since ?? ""));
 
@@ -259,11 +260,19 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       for (const s of row.owing) await send(`/api/petty-cash/slips/${s.id}`, "PATCH", { action: "remind" });
       setReminder({
         name: row.name, phone: row.phone,
+        note: "Logged on the slip, and sent in the app if they have a login. You can also send it on WhatsApp.",
         text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash.`,
       });
       onChanged();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not send the reminder"); }
   };
+
+  // Nothing is recorded or sent from here: the person already got an in-app alert when the money was given.
+  const askToConfirm = (row: (typeof rows)[number]) => setReminder({
+    name: row.name, phone: row.phone,
+    note: "Send this on WhatsApp. The mark goes away once they confirm.",
+    text: `Hi ${row.name.split(" ")[0]}, please confirm you received ${formatCurrency(row.unconfirmed.reduce((t, s) => t + s.amount, 0))} of petty cash (${row.unconfirmed.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash and tap "Yes, I received".`,
+  });
 
   const digits = reminder?.phone?.replace(/\D/g, "") ?? "";
   const wa = digits ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${encodeURIComponent(reminder!.text)}` : null;
@@ -293,11 +302,17 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 )}
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">
+                  {r.unconfirmed.length > 0 && (
+                    <Badge variant="secondary" className="text-xs bg-purple-100 text-purple-800">
+                      Not acknowledged: {formatCurrency(r.unconfirmed.reduce((t, s) => t + s.amount, 0))}
+                    </Badge>
+                  )}
                   {r.overdue
                     ? <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>
                     : r.toSend > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">Waiting on staff</Badge>}
                   <span className="text-xs text-muted-foreground">{r.slips.length} slip{r.slips.length === 1 ? "" : "s"}</span>
                 </span>
+                {r.unconfirmed.length > 0 && <Button size="sm" variant="outline" onClick={() => askToConfirm(r)}>Ask to confirm</Button>}
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}
               </div>
             </div>
@@ -313,7 +328,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Reminder to {reminder?.name}</DialogTitle>
-            <DialogDescription>Logged on the slip, and sent in the app if they have a login. You can also send it on WhatsApp.</DialogDescription>
+            <DialogDescription>{reminder?.note}</DialogDescription>
           </DialogHeader>
           <p className="rounded-md bg-muted/50 p-3 text-sm">{reminder?.text}</p>
           {wa
