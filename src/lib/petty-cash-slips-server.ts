@@ -43,6 +43,7 @@ const SELECT = `*,
   creator:users!petty_cash_slips_created_by_fkey(full_name),
   giver:users!petty_cash_slips_given_by_fkey(full_name),
   lines:petty_cash_slip_lines(*, head:petty_cash_heads!petty_cash_slip_lines_head_id_fkey(name),
+    adder:users!petty_cash_slip_lines_created_by_fkey(full_name),
     attachments:petty_cash_attachments!petty_cash_attachments_slip_line_id_fkey(id))`;
 
 type Named = { full_name?: string } | { full_name?: string }[] | null;
@@ -61,6 +62,8 @@ export function toSlip(row: any): PcSlip {
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map((l) => ({
         ...l, amount: Number(l.amount), attachment_count: l.attachments?.length ?? 0, head_name: l.head?.name ?? null,
+        // Named only when somebody else entered it for the person who took the money.
+        added_by_name: l.created_by === row.person_id ? null : l.adder?.full_name ?? null,
       })),
   };
 }

@@ -142,6 +142,7 @@ export function SlipLines({
             </p>
             {l.no_bill_reason && <p className="text-xs text-muted-foreground">Why no bill: {l.no_bill_reason}</p>}
             {l.reference && <p className="text-xs text-muted-foreground">Transfer ref {l.reference}</p>}
+            {l.added_by_name && <p className="text-xs text-amber-700">Added by {l.added_by_name} on their behalf</p>}
             {l.head_name && <p className="text-xs text-muted-foreground">Head: {l.head_name}{l.voucher_no ? ` · Tally ${l.voucher_no}` : ""}</p>}
             {l.kind === "no_bill" && l.amount > PC_NO_BILL_FLAG_AMOUNT && (
               <p className="text-xs text-amber-700">Above {formatCurrency(PC_NO_BILL_FLAG_AMOUNT)} with no bill. Accounts will look closely.</p>

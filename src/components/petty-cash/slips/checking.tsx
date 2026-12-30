@@ -87,6 +87,7 @@ export function CheckQueue({ data, onChanged }: Props) {
                 <div key={line.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
                   <div>
                     <p>{line.description} <Badge variant="secondary" className="text-xs">{PC_LINE_KIND_LABELS[line.kind]}</Badge> <strong>{formatCurrency(line.amount)}</strong></p>
+                    {line.added_by_name && <p className="text-xs text-amber-700">Added by {line.added_by_name} on their behalf</p>}
                     {line.no_bill_reason && <p className="text-xs text-muted-foreground">Why no bill: {line.no_bill_reason}</p>}
                     {line.reference && <p className="text-xs text-muted-foreground">Transfer ref {line.reference}</p>}
                     {(line.kind === "bill" || line.kind === "payment_proof") && (

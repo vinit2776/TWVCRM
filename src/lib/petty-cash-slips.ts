@@ -31,6 +31,8 @@ export interface PcSlipLine {
   attachment_count: number;
   head_id: string | null;
   head_name: string | null;
+  /** Set when someone other than the receiver entered the line. */
+  added_by_name: string | null;
   voucher_no: string | null;
 }
 
