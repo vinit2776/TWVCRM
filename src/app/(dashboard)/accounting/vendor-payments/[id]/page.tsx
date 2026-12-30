@@ -1,5 +1,6 @@
 "use client";
 
+import { useSlips } from "@/components/petty-cash/slips/shared";
 import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
 import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
@@ -394,6 +395,7 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
   // Petty cash book selection (when payment mode = cash)
   const [pettyCashBooks, setPettyCashBooks] = useState<PettyCashBook[]>([]);
   const [pettyCashBookId, setPettyCashBookId] = useState("");
+  const slips = useSlips("mine");
 
   // Cheque signature flow
   const [signChequeLoading, setSignChequeLoading] = useState(false);
@@ -1862,7 +1864,12 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
                   </SelectContent>
                 </Select>
               </div>
-              {payMode === "cash" && pettyCashBooks.length > 0 && (
+              {payMode === "cash" && slips.data?.enabled && (
+                <p className="col-span-full text-sm text-muted-foreground">
+                  This cash comes out of the petty cash box. Do not also give it to someone on a slip.
+                </p>
+              )}
+              {payMode === "cash" && !slips.data?.enabled && pettyCashBooks.length > 0 && (
                 <div className="space-y-1 col-span-2">
                   <Label>Petty Cash Book to Debit <span className="text-muted-foreground font-normal">(optional)</span></Label>
                   <Select value={pettyCashBookId} onValueChange={setPettyCashBookId}>

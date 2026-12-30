@@ -44,6 +44,7 @@ This moves the "To pay back" list, built in phase 2, from the Cash desk to Acc P
     + cash returned by staff (once Accounts accept it)
     − cash given on slips
     − cash paid back to staff
+    − cash paid to vendors (bill payments and PO advances; added back if reversed)
 
 UPI and bank transfers never change the box. A top-up does not count against the monthly budget: the budget measures spending, the box counts notes.
 
@@ -56,10 +57,6 @@ UPI and bank transfers never change the box. A top-up does not count against the
 - `petty_cash_box_requests`: number, amount, reason, status (waiting / approved / paid / rejected / cancelled), requested, decided and paid by/at, method, reference.
 - `petty_cash_box_ledger`: immutable row per movement with running balance, written only by row-locked RPCs.
 - A new entry in `waiting-for-me.ts` for the approvals icon.
-
-## Not built
-
-- Vendor bills paid from petty cash still debit the payer's old book, not the box.
 
 ## Open
 

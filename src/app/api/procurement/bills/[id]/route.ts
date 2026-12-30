@@ -1,4 +1,5 @@
 import { chainLockedResponse } from "@/lib/procurement/chain-lock";
+import { getSlipSettings } from "@/lib/petty-cash-slips-server";
 import { DEAD_BILL_STATUSES_FILTER, RECURRING_BILL_RULE_DEPARTMENTS } from "@/lib/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -404,6 +405,12 @@ export async function PATCH(
       const today = new Date().toISOString().split("T")[0];
       const paymentDate = parsed.data.payment_date ?? today;
 
+      // With cash slips on, cash comes out of the petty cash box (database trigger on the
+      // payment row), so no personal book is named or debited.
+      const bookId = parsed.data.payment_mode === "cash" && (await getSlipSettings(createAdminClient())).enabled
+        ? null
+        : parsed.data.petty_cash_book_id ?? null;
+
       // Insert payment history record — capture ID for TDS linkage
       const { data: paymentRow } = await billWriter
         .from("vendor_bill_payments")
@@ -416,7 +423,7 @@ export async function PATCH(
           notes: parsed.data.notes ?? null,
           partial_reason: partialReason,
           recorded_by: dbUser.id,
-          petty_cash_book_id: parsed.data.petty_cash_book_id ?? null,
+          petty_cash_book_id: bookId,
         })
         .select("id")
         .single();
@@ -442,9 +449,9 @@ export async function PATCH(
 
       // Debit the selected petty cash book when paying in cash (overdraft allowed). One locked
       // step that also writes the book's ledger row, so the statement shows this payment.
-      if (parsed.data.payment_mode === "cash" && parsed.data.petty_cash_book_id) {
+      if (parsed.data.payment_mode === "cash" && bookId) {
         const { error: debitErr } = await createAdminClient().rpc("pc_debit_book", {
-          p_book_id: parsed.data.petty_cash_book_id,
+          p_book_id: bookId,
           p_amount: parsed.data.amount,
           p_user_id: dbUser.id,
           p_note: `Vendor bill paid in cash${parsed.data.payment_reference ? ` — ref ${parsed.data.payment_reference}` : ""}`,
