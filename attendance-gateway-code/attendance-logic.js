@@ -1,6 +1,7 @@
 'use strict';
 
 const { employeeBranches } = require('./geofence');
+const { employedOn } = require('./employment');
 
 // Extracted from server.js so computeDayStatus() can be unit-tested against an
 // isolated database instead of the app's real attendance.db (see
@@ -337,6 +338,11 @@ function createAttendanceLogic(db, { getBranches = null, getShiftRulesEffectiveF
   async function computeDayStatus(employeeId, dateStr) {
     const employee = await getEmployee(employeeId);
     if (!employee) return null;
+    // After their last working day, or while away between leaving and coming back. Checked
+    // before the punches: a stray device punch on such a day doesn't count.
+    if (!employedOn(employee, dateStr)) {
+      return { date: dateStr, status: 'Not Employed', checkIn: null, checkOut: null, hoursWorked: 0, breakMinutes: 0, onBreak: false, breakStart: null };
+    }
     const dayPunches = await getPunchesForDay(employeeId, dateStr);
     const punches = effectivePunches(dayPunches);
 

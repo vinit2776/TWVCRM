@@ -12,6 +12,7 @@ const {
   GRACE_LATE_MINUTES, GRACE_EARLY_MINUTES, parseTimeToMinutes, timeOfDayMinutes, isSunday, effectivePunches,
 } = require('./attendance-logic');
 const { employeeBranchLabel } = require('./geofence');
+const { employedOn } = require('./employment');
 
 const REPORTS = {
   morning: { cutoff: '10:00', title: 'Punch-in report' },
@@ -94,7 +95,7 @@ function createDailyReport(db, logic) {
 
     const cutoffTs = `${dateStr} ${def.cutoff}:59`;
     const employees = (await db.prepare('SELECT * FROM employees ORDER BY name').all())
-      .filter(e => !e.date_joined || e.date_joined <= dateStr);
+      .filter(e => (!e.date_joined || e.date_joined <= dateStr) && employedOn(e, dateStr));
     const rows = [];
     for (const emp of employees) rows.push(await employeeSnapshot(emp, dateStr, cutoffTs));
 
