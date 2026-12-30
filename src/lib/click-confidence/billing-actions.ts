@@ -54,7 +54,7 @@ export const BILLING_ACTIONS: Record<BillingActionKey, ClickAction> = {
     button: "Resend Email",
     size: "tells",
     does: "Emails the same GST invoice again. Nothing else changes.",
-    whoIsTold: "The customer, at the main email on the lead.",
+    whoIsTold: "The customer, at the addresses shown in the preview.",
     undo: "An email can't be called back.",
     next: "Nothing.",
     finishes: "The email goes out.",
