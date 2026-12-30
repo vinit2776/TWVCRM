@@ -30,6 +30,14 @@ const nextConfig: NextConfig = {
     root: path.resolve(__dirname),
   },
 
+  // `npm run build` type-checks the whole repo first, in slices, because Next's
+  // own single-pass check needs about 6 GB and got killed on Vercel's 8 GB build
+  // machine (see scripts/typecheck.mjs). Only that script sets the flag, and only
+  // after the check passed, so a bare `next build` still type-checks.
+  typescript: {
+    ignoreBuildErrors: process.env.TYPECHECK_PASSED === "1",
+  },
+
   // Block all search engine indexing at the HTTP header level.
   // This is an internal tool — no public discovery should occur.
   async headers() {
