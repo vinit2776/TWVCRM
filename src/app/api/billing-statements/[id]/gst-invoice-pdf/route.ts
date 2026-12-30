@@ -23,6 +23,8 @@ export async function GET(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  const { data: dbUser } = await supabase.from("users").select("role").eq("auth_id", user.id).maybeSingle();
+
   const { data: statement } = await supabase
     .from("billing_statements")
     .select("id, gst_invoice_number, gst_invoice_path")
@@ -32,7 +34,10 @@ export async function GET(
   if (!statement) return NextResponse.json({ error: "Statement not found" }, { status: 404 });
 
   // ── Try v2 upload first ───────────────────────────────────────────────────
-  const { data: upload } = await supabase
+  // RLS hides uploads from sales reps, who then got a 404 or the older CRM copy.
+  // They may open the invoice (owner decision, 31 Dec 2026). Other roles stay on RLS.
+  const adminSupabase = await createAdminClient();
+  const { data: upload } = await (dbUser?.role === "sales_rep" ? adminSupabase : supabase)
     .from("gst_invoice_uploads")
     .select("invoice_pdf_url, tally_invoice_number")
     .eq("billing_statement_id", id)
@@ -53,7 +58,6 @@ export async function GET(
   }
 
   // Stream PDF bytes directly so the browser downloads a real PDF, not JSON
-  const adminSupabase = await createAdminClient();
   const { data: fileBlob, error: downloadErr } = await adminSupabase.storage
     .from("crm-documents")
     .download(storagePath);
