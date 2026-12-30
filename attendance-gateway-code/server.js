@@ -19,7 +19,7 @@ const {
   countLeaveDaysInRange, leaveUsage,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
+const { isOwnRequest, OWN_REQUEST_MESSAGE, cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
 const { checkCertificate } = require('./certificate-check');
@@ -2135,6 +2135,13 @@ async function sendDecisionError(res, user, errorKey, backPath, activeNav) {
     <div class="card" style="color:#C62828;">${escapeHtml(t(langOf(user), errorKey, { max: NOTE_MAX_LENGTH }))}</div>
     <div class="card"><a href="${escapeHtml(backPath)}">&larr; Back</a></div>`, user));
 }
+async function sendOwnRequest(res, user, backPath, activeNav) {
+  const html = await pageShell('Not allowed', '', activeNav, `
+    <div class="card" style="color:#C62828;">${escapeHtml(OWN_REQUEST_MESSAGE)}</div>
+    <div class="card"><a href="${escapeHtml(backPath)}">&larr; Back</a></div>`, user);
+  res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
 // When claimDecision loses (someone else decided first), say who and how, and hand the
 // manager their note back so it isn't silently lost.
 async function sendAlreadyDecided(res, user, table, id, note, backPath, activeNav) {
@@ -2163,6 +2170,10 @@ const DECISION_TABLE_SCRIPT = `<script>
     </script>`;
 // Approve/Reject with the required note, replacing the old one-click buttons.
 function decideFormHtml(actionPath, fields) {
+  const ctx = requestContext.getStore();
+  if (isOwnRequest(ctx && ctx.user, fields.employee_id)) {
+    return '<span style="color:#7C8896;font-size:0.9em;">Waiting for another manager or the admin</span>';
+  }
   const inputs = Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(String(v))}">`).join('');
   return `<form method="POST" action="${actionPath}" class="decide-form" style="min-width:140px;">${inputs}
     <textarea name="note" required minlength="3" maxlength="${NOTE_MAX_LENGTH}" rows="2" placeholder="Note for the employee (required)" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #D0D5DA;font:inherit;font-size:0.9em;"></textarea>
@@ -4993,7 +5004,7 @@ async function renderAdminFieldTrips(trips, user) {
     const emp = await getEmployee(trip.employee_id);
     const before = await earlierAttempts(trip, async id => byId.get(id) || await getRequestById('field_trips', id));
     const statusCell = trip.status === 'pending'
-      ? decideFormHtml('/field-trip/decide', { id: trip.id })
+      ? decideFormHtml('/field-trip/decide', { id: trip.id, employee_id: trip.employee_id })
       : `${statusBadge(trip.status === 'approved' ? 'Present' : 'Absent', trip.status)}<div style="margin-top:4px;font-size:0.9em;">${decisionNoteHtml(trip)}</div>`;
     const amount = trip.amount != null
       ? `${escapeHtml(formatInr(trip.amount))}<div style="color:#9AA5B1;font-size:0.82em;font-weight:400;">${escapeHtml(formatInr(trip.rate_per_km))}/km</div>`
@@ -5514,7 +5525,7 @@ async function renderAdminCorrections(requests, user, error) {
       <td>${escapeHtml(afterText)}</td>
       <td>${escapeHtml(r.reason || '—')}${await earlierAttemptsHtml('correction_requests', r, byId, 'en', describe)}</td>
       <td>${usageCell}</td>
-      <td>${decideFormHtml('/corrections/decide', { id: r.id })}</td>
+      <td>${decideFormHtml('/corrections/decide', { id: r.id, employee_id: r.employee_id })}</td>
     </tr>`;
   }))).join('') || `<tr><td colspan="8" style="color:#9AA5B1;">No pending requests</td></tr>`;
 
@@ -5663,7 +5674,9 @@ async function renderAdminDeviations(user, { from, to }) {
         <input type="hidden" name="decision" value="${decision}"><input type="hidden" name="from" value="${escapeHtml(from)}"><input type="hidden" name="to" value="${escapeHtml(to)}">
         <button type="submit" style="padding:5px 10px;border-radius:6px;border:1px solid ${danger ? '#F5C2C0' : '#D0D5DA'};background:#fff;color:${danger ? '#C62828' : '#1B2430'};font-weight:600;cursor:pointer;font-size:0.85em;white-space:nowrap;"${decision === 'absent' ? ` onclick="return confirm('Mark ${escapeHtml(employee ? employee.name : d.employee_id)} absent on ${escapeHtml(d.date)}?')"` : ''}>${label}</button>
       </form>`;
-    const action = d.decision
+    const action = isOwnRequest(user, d.employee_id)
+      ? '<span style="color:#7C8896;font-size:0.85em;">Another manager or the admin decides this one</span>'
+      : d.decision
       ? `<span style="color:#7C8896;font-size:0.85em;">${escapeHtml(DEVIATION_DECISION_LABELS[d.decision])} by ${escapeHtml(d.reviewed_by)}, ${escapeHtml(d.reviewed_at.slice(0, 16))}</span> ${decide('undo', 'Undo', false)}`
       : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${decide('accepted', 'Accept', false)}${decide('half_day', 'Reject: Half Day', true)}${decide('absent', 'Reject: Absent', true)}</div>`;
     return `
@@ -8227,6 +8240,8 @@ async function handleRequest(req, res) {
     if (!request) { res.writeHead(404); return res.end('Unknown leave request'); }
     const decision = readDecision(form);
     if (decision.error) return sendDecisionError(res, user, decision.error, '/leave', 'leave');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/leave', 'leave');
+
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.leave_type} ${request.start_date}–${request.end_date} · ${decision.note}`;
 
@@ -8385,6 +8400,8 @@ async function handleRequest(req, res) {
     if (!request) { res.writeHead(404); return res.end('Unknown permission request'); }
     const decision = readDecision(form);
     if (decision.error) return sendDecisionError(res, user, decision.error, '/permission', 'permission');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/permission', 'permission');
+
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: leave at ${request.leave_time} on ${request.date} · ${decision.note}`;
 
@@ -8464,6 +8481,8 @@ async function handleRequest(req, res) {
     if (!request) { res.writeHead(404); return res.end('Unknown correction request'); }
     const decision = readDecision(form);
     if (decision.error) return sendDecisionError(res, user, decision.error, '/corrections', 'corrections');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/corrections', 'corrections');
+
     if (request.status !== 'pending') return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, '/corrections', 'corrections');
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.kind} on ${request.date} (${correctionTimesText(request, 'en')}) · ${decision.note}`;
@@ -8518,7 +8537,8 @@ async function handleRequest(req, res) {
     const isAdmin = isManagementRole(user);
     // Employees file their own requests, which need a separate admin approval. Admins can also
     // file on behalf of staff who can't (e.g. no phone) — that's recorded as already authorized,
-    // skipping the approval step, since the admin is the one asserting it happened.
+    // skipping the approval step, since the admin is the one asserting it happened. A
+    // manager's own overtime is not that: it waits for someone else like anyone's.
     if (!isAdmin && user.role !== 'employee') {
       res.writeHead(403); return res.end('Only an employee or admin can request overtime.');
     }
@@ -8561,7 +8581,7 @@ async function handleRequest(req, res) {
     if (duplicate) {
       return showError('You already have a pending overtime request for this date.', `${employee.name} already has a pending overtime request for this date.`);
     }
-    if (isAdmin) {
+    if (isAdmin && !isOwnRequest(user, employeeId)) {
       // Recorded by a manager as already authorized, so their reason is also the decision note.
       const timestamp = formatTimestamp(new Date());
       await db.prepare(
@@ -8590,6 +8610,8 @@ async function handleRequest(req, res) {
     if (!request) { res.writeHead(404); return res.end('Unknown overtime request'); }
     const decision = readDecision(form);
     if (decision.error) return sendDecisionError(res, user, decision.error, '/overtime', 'overtime');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/overtime', 'overtime');
+
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.date}, ${request.planned_hours}h planned · ${decision.note}`;
 
@@ -8646,6 +8668,7 @@ async function handleRequest(req, res) {
     const employeeId = String(form.employee_id || '');
     const date = String(form.date || '');
     const decision = String(form.decision || '');
+    if (isOwnRequest(user, employeeId)) return sendOwnRequest(res, user, '/admin/deviations', 'deviations');
     const employee = await getEmployee(employeeId);
     const isDeviationDay = /^\d{4}-\d{2}-\d{2}$/.test(date) && !!(await db.prepare(
       'SELECT 1 FROM punches WHERE employee_id = ? AND timestamp LIKE ? AND deviation = 1 LIMIT 1'
@@ -8712,6 +8735,8 @@ async function handleRequest(req, res) {
     if (!trip) { res.writeHead(404); return res.end('Unknown field trip'); }
     const decision = readDecision(form);
     if (decision.error) return sendDecisionError(res, user, decision.error, '/field-trip', 'field-trip');
+    if (isOwnRequest(user, trip.employee_id)) return sendOwnRequest(res, user, '/field-trip', 'field-trip');
+
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${trip.employee_id}: ${trip.date}, ${trip.distance_km}km${trip.amount != null ? ` (${formatInr(trip.amount)})` : ''} · ${decision.note}`;
     const described = tripSummaryText(trip);
