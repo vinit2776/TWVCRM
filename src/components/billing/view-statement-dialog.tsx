@@ -38,6 +38,7 @@ import { useActionCheck } from "@/components/click-confidence/action-check";
 import { SendPreviewConfirmDialog } from "@/components/shared/send-preview-confirm-dialog";
 import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
 import { BILLING_ACTIONS, canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
+import { canResendGst, gstResendRequest, type GstResendSource } from "@/lib/gst-resend";
 import Link from "next/link";
 import { bookingChargeTotals, type BookingChargeView } from "@/lib/booking-usage-line";
 
@@ -155,6 +156,8 @@ interface Statement {
   tally_credit_note_number?: string | null;
   tally_last_error?: string | null;
   tally_delivered_at?: string | null;
+  /** Which PDF a GST resend would send; null when there is none to send. */
+  gst_resend_source?: GstResendSource | null;
   contract?: { id: string; contract_number: string; title?: string; billing_mode?: string | null } | null;
   booking?: { id: string; booking_number: string; booking_date: string; guest_name?: string } | null;
   lead?: { first_name: string; last_name: string; company?: string; email?: string } | null;
@@ -827,17 +830,18 @@ export function ViewStatementDialog({
     }
   };
 
+  const gstResend = statement?.lead?.email && statement.gst_resend_source && canResendGst(userRole)
+    ? gstResendRequest(statement.id, statement.gst_resend_source, statement.lead.email)
+    : null;
+
   const handleResendGstEmail = async () => {
-    if (!statement?.lead?.email) {
-      toast.error("No email address on file for this customer");
-      return;
-    }
+    if (!gstResend) return;
     setResendingGstEmail(true);
     try {
-      const res = await fetch(`/api/billing-statements/${statement.id}/gst-invoice-email`, {
+      const res = await fetch(gstResend.url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ recipients: [statement.lead.email] }),
+        body: JSON.stringify(gstResend.body),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed");
@@ -846,8 +850,8 @@ export function ViewStatementDialog({
       if (json.commLogEntry) {
         setSentEntry(json.commLogEntry);
         setShowSentDialog(true);
-        setCommsRefreshKey((k) => k + 1);
       }
+      setCommsRefreshKey((k) => k + 1);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to resend GST email");
     } finally {
@@ -1832,7 +1836,7 @@ export function ViewStatementDialog({
                 <Download className="h-3 w-3" />
                 PDF
               </a>
-              {statement?.lead?.email && userRole && ["admin", "manager", "accounts", "sales_rep"].includes(userRole) && (
+              {gstResend && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -2121,15 +2125,15 @@ export function ViewStatementDialog({
       </DialogContent>
     </Dialog>
     {clickCheckDialog}
-    {statementId && (previewSend === "gst-generate" || previewSend === "gst-resend") && (
+    {statementId && (previewSend === "gst-generate" || (previewSend === "gst-resend" && gstResend)) && (
       <SendPreviewConfirmDialog
         open
         onOpenChange={(o) => { if (!o) setPreviewSend(null); }}
         title={previewSend === "gst-generate" ? "Generate and send the GST invoice" : `Resend GST invoice ${statement?.gst_invoice_number ?? ""}`}
         subtitle={`${statement?.statement_number ?? ""} · ${formatCurrency(statement?.total_amount ?? 0)}`}
         facts={previewSend === "gst-generate" ? BILLING_ACTIONS.generateGst : BILLING_ACTIONS.resendGst}
-        previewUrl={`/api/billing-statements/${statementId}/${previewSend === "gst-generate" ? "generate-gst-invoice" : "gst-invoice-email"}`}
-        previewBody={previewSend === "gst-resend" ? { recipients: [statement?.lead?.email] } : undefined}
+        previewUrl={previewSend === "gst-resend" && gstResend ? gstResend.url : `/api/billing-statements/${statementId}/generate-gst-invoice`}
+        previewBody={previewSend === "gst-resend" ? gstResend?.body : undefined}
         onConfirm={previewSend === "gst-generate" ? handleGenerateGstInvoice : handleResendGstEmail}
       />
     )}

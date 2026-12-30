@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit, diffChanges, logView } from "@/lib/audit";
 import { messaging } from "@/lib/whatsapp";
 import { bookingChargeView } from "@/lib/booking-usage-line";
+import { gstResendSource } from "@/lib/gst-resend";
 
 export const maxDuration = 30;
 
@@ -19,7 +20,7 @@ export async function GET(
   const { data: statement, error } = await supabase
     .from("billing_statements")
     .select(
-      "*, contract:contracts!billing_statements_contract_id_fkey(id, contract_number, title, billing_mode), booking:bookings!billing_statements_booking_id_fkey(id, booking_number, booking_date, guest_name), lead:leads!billing_statements_lead_id_fkey(id, first_name, last_name, company), case:cases!billing_statements_case_id_fkey(id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to, aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)), aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number), written_off_by_user:users!billing_statements_written_off_by_fkey(full_name), held_by_user:users!billing_statements_held_by_fkey(full_name)"
+      "*, contract:contracts!billing_statements_contract_id_fkey(id, contract_number, title, billing_mode), booking:bookings!billing_statements_booking_id_fkey(id, booking_number, booking_date, guest_name), lead:leads!billing_statements_lead_id_fkey(id, first_name, last_name, company, email), case:cases!billing_statements_case_id_fkey(id, case_number, client_name, client_company_name, client_email, client_phone, client_gst_number, bill_to, aggregator:aggregators!cases_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number)), aggregator:aggregators!billing_statements_aggregator_id_fkey(id, name, primary_email, primary_phone, gst_number), written_off_by_user:users!billing_statements_written_off_by_fkey(full_name), held_by_user:users!billing_statements_held_by_fkey(full_name)"
     )
     .eq("id", id)
     .single();
@@ -187,9 +188,26 @@ export async function GET(
     supplementsOriginal = original ?? null;
   }
 
+  // Which PDF "Resend Email" would send. Admin client, existence only: a role
+  // that can't read Tally uploads would otherwise look like there is none, and
+  // be offered the older CRM copy instead. If the check fails, offer nothing.
+  let gstResend: ReturnType<typeof gstResendSource> = null;
+  if (statement.gst_invoice_number) {
+    const admin = await createAdminClient();
+    const { data: uploads, error: uploadErr } = await admin
+      .from("gst_invoice_uploads")
+      .select("id")
+      .eq("billing_statement_id", id)
+      .is("superseded_by", null)
+      .limit(1);
+    if (uploadErr) console.error("[billing-statements] GST upload check failed:", uploadErr.message);
+    else gstResend = gstResendSource({ ...statement, hasTallyUpload: uploads.length > 0 });
+  }
+
   return NextResponse.json({
     data: {
       ...statement,
+      gst_resend_source: gstResend,
       supplements: supplementsOriginal,
       // booking_view is null for anything that is not a booking charge; the statement view then keeps its single-line rendering.
       usage_charges: (usageCharges || []).map((c) => ({ ...c, booking_view: bookingChargeView(c) })),
