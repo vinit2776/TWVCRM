@@ -19,6 +19,8 @@ const {
   countLeaveDaysInRange, leaveUsage,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
+const { FIX_KIND, dayTone, monthSummary, todayState } = require('./staff-view');
+const { STAFF_CSS, STACK_SCRIPT, staffHeader } = require('./staff-shell');
 const { isOwnRequest, OWN_REQUEST_MESSAGE, cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
@@ -3308,6 +3310,15 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
   const railLink = (href, icon, label) => `<a href="${href}" class="phone-only"><span class="ico">${icon}</span> <span class="lbl">${label}</span></a>`;
   const accountRailLinks = user ? (!user.employeeId ? railLink('/change-password', '🔑', t(lang, 'auth.password')) : user.confirmedEmail && accountEmailOn() ? railLink('/email-setup', '✉️', t(lang, 'auth.email')) : '') : '';
   const emailBanner = user && activeNav === 'dashboard' ? await emailBannerHtml(user) : '';
+  const isStaff = !!user && !isAdmin;
+  const staffEmployee = isStaff ? await getEmployee(user.employeeId) : null;
+  const staffMenu = isStaff ? [
+    { href: '/notifications', label: `${t(lang, 'nav.notifications')}${unreadCount ? ` (${unreadCount})` : ''}` },
+    { href: '/documents', label: `${t(lang, 'nav.documents')}${pendingDocs ? ` (${pendingDocs})` : ''}` },
+    { href: '/dashboard?tour=1', label: t(lang, 'onboarding.replay_tour') },
+    ...(user.confirmedEmail && accountEmailOn() ? [{ href: '/email-setup', label: t(lang, 'nav.change_email') }] : []),
+    { href: '/logout', label: `${t(lang, 'nav.logout')} (${escapeHtml(user.username)})` },
+  ] : [];
   const rightSide = isAdmin
     ? `${showSwitcher ? await employeeSwitcher(employeeId, '/' + activeNav) : ''}<a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">Logout (${escapeHtml(user.username)})</a>`
     : `<span style="color:#4C5A68;font-size:0.9em;">${escapeHtml((user && user.username) || '')}</span><a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'nav.logout')}</a>`;
@@ -3442,9 +3453,10 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         .decide-form textarea { font-size: 16px !important; min-height: 76px; }
         .decide-form button { flex: 1; min-height: 44px; }
       }
+      ${isStaff ? STAFF_CSS : ''}
     </style></head>
-    <body>
-    <button id="navToggle" aria-label="Menu" onclick="document.querySelector('nav').classList.toggle('open');document.getElementById('navBackdrop').classList.toggle('open');">&#9776;</button>
+    <body class="${isStaff ? 'staff' : ''}">
+    ${isStaff ? staffHeader({ activeNav, title, name: staffEmployee && staffEmployee.name, menu: staffMenu, extra: langToggle, hasAlert: unreadCount > 0, t: key => t(lang, key), escapeHtml }) : `<button id="navToggle" aria-label="Menu" onclick="document.querySelector('nav').classList.toggle('open');document.getElementById('navBackdrop').classList.toggle('open');">&#9776;</button>
     <div id="navBackdrop" onclick="document.querySelector('nav').classList.remove('open');this.classList.remove('open');"></div>
     <nav>
       <div class="brand">Attendance Gateway</div>
@@ -3469,13 +3481,14 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         ${accountRailLinks}
       </div>
       <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${accountLinks}${rightSide}</div>
-    </nav>
+    </nav>`}
     <div class="main">
       <div class="wrap">
-        <div class="topbar-mobile">${langToggle}${rightSide}</div>
+        ${isStaff ? '' : `<div class="topbar-mobile">${langToggle}${rightSide}</div>`}
         ${emailBanner}${bodyHtml}
       </div>
     </div>
+    ${isStaff ? STACK_SCRIPT : ''}
     ${bodyHtml.includes('class="decide-form"') ? DECISION_TABLE_SCRIPT : ''}
     ${bodyHtml.includes('data-file-viewer=') ? fileViewerHtml(lang) : ''}
     ${IOS_INSTALL_SHEET_HTML}
@@ -4003,9 +4016,9 @@ async function renderDashboard(employee, dayStatus, punches, user, overtimeMinut
   // Break button lives right next to the punch button — a break only makes sense
   // while a work session is open, so it's hidden the rest of the time.
   const breakBlock = dayStatus.status === 'Active' ? `
-      <div style="margin-top:14px;">
-        <div id="breakStatus" style="font-size:0.85em;opacity:0.9;margin-bottom:8px;min-height:1.2em;"></div>
-        <button id="breakBtn" onclick="toggleBreak()" style="padding:10px 22px;border-radius:8px;border:2px solid #fff;background:transparent;color:#fff;font-weight:700;cursor:pointer;">${onBreak ? t(lang, 'dashboard.resume_work') : t(lang, 'dashboard.take_break')}</button>
+      <div class="staff-second" style="margin-bottom:12px;text-align:center;">
+        <div id="breakStatus" style="font-size:0.85em;opacity:0.9;margin-bottom:6px;"></div>
+        <button id="breakBtn" onclick="toggleBreak()" style="cursor:pointer;">${onBreak ? t(lang, 'dashboard.resume_work') : t(lang, 'dashboard.take_break')}</button>
       </div>` : '';
 
   const activityEvents = [
@@ -4028,64 +4041,43 @@ async function renderDashboard(employee, dayStatus, punches, user, overtimeMinut
     return `<tr${rowStyle}><td>${label}</td><td>${escapeHtml(e.time.split(' ')[1])}</td><td>${escapeHtml(e.source)}</td></tr>`;
   }).join('') || `<tr><td colspan="3" style="color:#9AA5B1;">${t(lang, 'dashboard.no_activity')}</td></tr>`;
 
-  const leaveBalanceCards = leaveBalanceCardsHtml(leaveBalances, lang);
-
-  const joinedLine = employee.date_joined
-    ? `<div style="color:#7C8896;font-size:0.85em;margin-top:2px;">${t(lang, 'dashboard.joined', { date: escapeHtml(new Date(`${employee.date_joined}T00:00:00`).toLocaleDateString(lang === 'ta' ? 'ta-IN' : 'en-US', { year: 'numeric', month: 'short', day: 'numeric' })) })}</div>`
-    : '';
-
-  // One banner per uncorrected missed check-out this month, each linking to a
-  // pre-filled correction request.
+  // One card for the days this month that still need a check-out.
   const autoOutToday = autoPunchedOutToday(dayStatus);
   const autoOutBanner = autoOutToday ? `
       <div style="margin-top:12px;background:rgba(255,255,255,0.14);border-radius:8px;padding:10px 12px;font-size:0.9em;">
         ⚠ ${t(lang, 'dashboard.auto_out_today', { time: escapeHtml(String(dayStatus.checkOut || '').slice(11, 16)) })}
       </div>` : '';
-  const missedCheckoutBanners = missedCheckoutDays.filter(d => !(autoOutToday && d === todayStr())).map(d => {
-    const dateLabel = new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-    return `
-    <div class="card" style="background:#FFF3E0;border:1px solid #FFCC80;color:#B26A00;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-      <div><strong>⚠ ${t(lang, 'dashboard.missed_checkout_banner', { date: escapeHtml(dateLabel) })}</strong></div>
-      <a href="/corrections?employee_id=${escapeHtml(employee.id)}&date=${escapeHtml(d)}&kind=check_out" style="padding:6px 14px;border-radius:6px;background:#1565C0;color:#fff;font-weight:600;text-decoration:none;white-space:nowrap;">${t(lang, 'dashboard.fix_it')}</a>
-    </div>`;
-  }).join('');
+  const dayLabel = d => new Date(`${d}T00:00:00`).toLocaleDateString(lang === 'ta' ? 'ta-IN' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  const toFix = missedCheckoutDays.filter(d => !(autoOutToday && d === todayStr()));
+  const attentionCard = toFix.length ? `
+    <div class="card" style="background:#FFF8E8;border-color:#EACB8A;">
+      <div style="font-weight:700;margin-bottom:8px;">⚠ ${t(lang, 'staff.today.attention', { n: toFix.length })}</div>
+      ${toFix.map(d => `
+      <div class="staff-row" style="margin-top:8px;">
+        <span>${escapeHtml(t(lang, 'dashboard.missed_checkout_banner', { date: dayLabel(d) }))}</span>
+        <a class="staff-btn primary" style="padding:8px 14px;white-space:nowrap;" href="/corrections?date=${escapeHtml(d)}&kind=check_out">${t(lang, 'dashboard.fix_it')}</a>
+      </div>`).join('')}
+    </div>` : '';
+  const state = todayState(dayStatus);
+  const stateText = t(lang, state.key, { time: escapeHtml(String(state.time || '').slice(11, 16)) });
 
   const body = `
-    ${missedCheckoutBanners}
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;">
-        <div>
-          <div style="color:#7C8896;font-size:0.9em;">${t(lang, 'dashboard.welcome_back')}</div>
-          <div style="font-size:1.3em;font-weight:700;">${escapeHtml(employee.name)}</div>
-          ${joinedLine}
-        </div>
-        ${statusBadge(dayStatus.status, dayStatus.label, lang)}
-      </div>
+    <div id="onbHoursCard" style="text-align:center;padding:10px 0 14px;">
+      <div style="font-size:1.35em;font-weight:700;">${stateText}</div>
+      ${dayStatus.status === 'Holiday' && dayStatus.label ? `<div>${escapeHtml(dayStatus.label)}</div>` : ''}
+      ${dayStatus.checkIn ? `<div style="margin-top:8px;color:#4C5A68;">${timerBlock}<div style="font-size:0.8em;color:#7C8896;">${t(lang, 'calendar.hours_worked')}</div></div>` : ''}
+      <div style="margin-top:6px;color:#7C8896;font-size:0.9em;">${t(lang, 'dashboard.shift', { start: escapeHtml(todayShift.start), end: escapeHtml(todayShift.end) })}${shiftSourceSuffix(todayShift, lang)}</div>
+      ${overtimeMinutes > 0 ? `<div style="margin-top:4px;color:#7C8896;font-size:0.9em;">${t(lang, 'dashboard.overtime', { time: formatMinutesAsHM(overtimeMinutes) })} · ${overtimeAuthorized ? t(lang, 'dashboard.authorized') : t(lang, 'dashboard.unauthorized')}</div>` : ''}
     </div>
-    <div id="onbHoursCard" class="card" style="background:#1565C0;color:#fff;">
-      <div style="font-size:0.8em;letter-spacing:0.06em;text-transform:uppercase;opacity:0.85;">${t(lang, 'dashboard.working_hours')}</div>
-      ${timerBlock}
-      ${autoOutBanner}
-      <div style="margin-top:12px;opacity:0.9;font-size:0.92em;">${t(lang, 'dashboard.shift', { start: escapeHtml(todayShift.start), end: escapeHtml(todayShift.end) })}${shiftSourceSuffix(todayShift, lang)}</div>
-      ${overtimeMinutes > 0 ? `
-      <div style="margin-top:8px;font-size:0.92em;display:flex;align-items:center;gap:8px;">
-        <span style="opacity:0.9;">${t(lang, 'dashboard.overtime', { time: formatMinutesAsHM(overtimeMinutes) })}</span>
-        <span style="padding:2px 9px;border-radius:999px;font-size:0.8em;font-weight:600;background:rgba(255,255,255,0.2);">${overtimeAuthorized ? t(lang, 'dashboard.authorized') : t(lang, 'dashboard.unauthorized')}</span>
-      </div>` : ''}
-      <div style="margin-top:14px;">${selfPunchBlock(dayStatus, lang)}</div>
-      ${breakBlock}
-    </div>
-    <div class="card">
-      <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'dashboard.todays_activity')}</div>
+    ${autoOutToday ? `<div class="card" style="background:#FFF8E8;border-color:#EACB8A;">⚠ ${t(lang, 'dashboard.auto_out_today', { time: escapeHtml(String(dayStatus.checkOut || '').slice(11, 16)) })}</div>` : ''}
+    <div class="staff-big" style="margin-bottom:12px;text-align:center;">${selfPunchBlock(dayStatus, lang)}</div>
+    ${breakBlock}
+    ${attentionCard}
+    <a id="onbLeaveCard" class="staff-btn" href="/ask" style="margin-bottom:12px;">＋ ${t(lang, 'staff.today.ask')}</a>
+    <details class="card">
+      <summary style="font-weight:700;cursor:pointer;">${t(lang, 'dashboard.todays_activity')}</summary>
       <table><tr><th>${t(lang, 'dashboard.event')}</th><th>${t(lang, 'dashboard.time')}</th><th>${t(lang, 'dashboard.source')}</th></tr>${punchRows}</table>
-    </div>
-    <div id="onbLeaveCard" class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <div style="font-weight:700;">${t(lang, 'dashboard.leave_balance')}</div>
-        <a href="/leave?employee_id=${escapeHtml(employee.id)}" style="font-size:0.85em;color:#1565C0;text-decoration:none;font-weight:600;">${t(lang, 'dashboard.apply_view_history')}</a>
-      </div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;">${leaveBalanceCards}</div>
-    </div>
+    </details>
     <script>
       ${selfPunchScript(employee, lang)}
       function toggleBreak() {
@@ -4112,7 +4104,67 @@ async function renderDashboard(employee, dayStatus, punches, user, overtimeMinut
         });
       }
     </script>`;
-  return pageShell(t(lang, 'dashboard.title'), employee.id, 'dashboard', body, user, { forceOnboardingTour });
+  return pageShell(t(lang, 'staff.tab.today'), employee.id, 'dashboard', body, user, { forceOnboardingTour });
+}
+
+// "What do you need?": one place for every kind of request, with what's left beside it.
+async function renderStaffAsk(employee, user) {
+  const lang = langOf(user);
+  const now = new Date();
+  const balances = await getLeaveBalanceDisplay(employee.id);
+  const permission = await computeMonthlyPermissionSummary(employee.id, now.getFullYear(), now.getMonth() + 1);
+  const monthPrefix = todayStr().slice(0, 7);
+  const corrections = summarizeCorrectionUsage((await getCorrectionRequests(employee.id))
+    .filter(r => r.date.slice(0, 7) === monthPrefix && (r.status === 'pending' || r.status === 'approved')));
+  const choices = [
+    ['/leave', '🌴', 'leave', balances.filter(b => b.leave_type !== 'Comp Off' || b.balance > 0).map(b => `${t(lang, `leave_type.${b.leave_type}`)} ${b.balance}`).join(' · ')],
+    ['/permission', '🕓', 'early', t(lang, 'staff.ask.hours_left', { n: Math.max(0, permission.remainingHours) })],
+    ['/corrections', '✏️', 'forgot', t(lang, 'staff.ask.fixes_left', { n: Math.max(0, CORRECTION_MONTHLY_LIMIT - corrections.used) })],
+    ...(CONFIG.LOCATIONIQ_API_KEY ? [['/field-trip', '🛵', 'travel', t(lang, 'staff.ask.travel_hint')]] : []),
+    ['/overtime', '⏱', 'extra', t(lang, 'staff.ask.extra_hint')],
+  ];
+  const body = choices.map(([href, icon, key, hint]) => `
+    <a class="staff-choice" href="${href}"><span class="ico">${icon}</span><span><strong>${t(lang, `staff.ask.${key}`)}</strong><small>${escapeHtml(hint)}</small></span></a>`).join('');
+  return pageShell(t(lang, 'staff.ask.title'), employee.id, 'ask', body, user);
+}
+
+// Every request the employee has made, newest first, whatever its kind.
+async function renderStaffRequests(employee, user) {
+  const lang = langOf(user);
+  const day = d => new Date(`${d}T00:00:00`).toLocaleDateString(lang === 'ta' ? 'ta-IN' : 'en-GB', { day: 'numeric', month: 'short' });
+  const kinds = [
+    { page: '/leave', table: 'leave_requests', rows: await getLeaveRequests(employee.id), at: r => r.requested_at,
+      title: r => `${t(lang, `leave_type.${r.leave_type}`)}, ${day(r.start_date)}${r.end_date !== r.start_date ? ` – ${day(r.end_date)}` : ''}` },
+    { page: '/permission', table: 'permission_requests', rows: await getPermissionRequests(employee.id), at: r => r.requested_at,
+      title: r => `${t(lang, 'staff.ask.early')}, ${day(r.date)} · ${r.leave_time}` },
+    { page: '/corrections', table: 'correction_requests', rows: await getCorrectionRequests(employee.id), at: r => r.requested_at,
+      title: r => `${t(lang, 'staff.ask.forgot')}, ${day(r.date)}` },
+    { page: '/overtime', table: 'overtime_requests', rows: await getOvertimeRequests(employee.id), at: r => r.requested_at,
+      title: r => `${t(lang, 'staff.ask.extra')}, ${day(r.date)}` },
+    { page: '/field-trip', table: 'field_trips', rows: await db.prepare('SELECT * FROM field_trips WHERE employee_id = ? ORDER BY id DESC LIMIT 20').all(employee.id), at: r => r.recorded_at,
+      title: r => `${t(lang, 'staff.ask.travel')}, ${day(r.date)}${r.amount != null ? ` · ${formatInr(r.amount)}` : ''}` },
+  ];
+  const all = [];
+  for (const kind of kinds) {
+    const reapplied = await reappliedIds(kind.table, employee.id);
+    for (const r of kind.rows) all.push({ kind, r, reapplied, at: String(kind.at(r) || '') });
+  }
+  all.sort((a, b) => b.at.localeCompare(a.at));
+  const tagColor = { pending: '#8A5300', approved: '#1E7F4F', rejected: '#C62828' };
+  const rows = all.slice(0, 30).map(({ kind, r, reapplied }) => `
+    <div style="padding:12px 0;border-bottom:1px solid #EEF1F3;">
+      <a class="staff-row" href="${kind.page}" style="color:inherit;text-decoration:none;">
+        <strong>${escapeHtml(kind.title(r))}</strong>
+        <span class="staff-tag" style="text-transform:capitalize;color:${tagColor[r.status] || '#7C8896'};">${escapeHtml(t(lang, r.status === 'pending' ? 'staff.requests.waiting' : `status.${r.status}`))}</span>
+      </a>
+      <div style="color:#7C8896;font-size:0.9em;">${escapeHtml(r.reason || '')}</div>
+      ${r.decision_note ? `<div style="font-size:0.88em;margin-top:4px;">${decisionNoteHtml(r)}</div>` : ''}
+      ${kind.page === '/field-trip' ? '' : reapplyLinkHtml(`${kind.page}?reapply=${r.id}`, r, reapplied, lang)}
+    </div>`).join('');
+  const body = `
+    <a class="staff-btn primary" href="/ask" style="margin-bottom:12px;">＋ ${t(lang, 'staff.today.ask')}</a>
+    <div class="card">${rows || `<div style="color:#7C8896;">${t(lang, 'staff.requests.none')}</div>`}</div>`;
+  return pageShell(t(lang, 'staff.tab.requests'), employee.id, 'requests', body, user);
 }
 
 // The "Hours worked" box above a tapped day's punches. The figure is computeDayStatus's own
@@ -4181,6 +4233,8 @@ async function renderCalendar(employee, year, month, user) {
   const showLocation = isManagementRole(user);
   const hhmm = ts => ts.slice(11, 16);
 
+  const isStaff = !isManagementRole(user);
+  const days = [];
   const cells = [];
   const details = [];
   for (let i = 0; i < startWeekday; i++) cells.push('<div></div>');
@@ -4204,11 +4258,21 @@ async function renderCalendar(employee, year, month, user) {
       </div>` : '';
     // A day punched at a branch that isn't theirs, still waiting on a manager.
     const deviationPending = status.deviation === 'pending';
-    cells.push(`<div class="cal-day${checkIn ? ' has-times' : ''}" data-day="${dateStr}"${deviationPending ? ` title="${escapeHtml(t(lang, 'calendar.deviation'))}"` : ''} style="background:${s.bg};color:${s.fg};border-radius:8px;padding:8px 6px;min-height:52px;overflow-wrap:break-word;${deviationPending ? 'outline:2px solid #C62828;outline-offset:-2px;' : (isToday ? 'outline:2px solid #1565C0;' : '')}">
+    const tone = dayTone(status.status, { isToday, checkedIn: !!checkIn, deviationPending });
+    days.push({ status: status.status, tone });
+    const word = !isStaff || tone === 'none' || ['fine', 'Week Off', 'Upcoming', 'Not Employed'].some(x => x === tone || x === status.status)
+      ? '' : t(lang, `status.${styleKey}`);
+    const tappable = !!checkIn || (isStaff && tone === 'check');
+    if (isStaff) cells.push(`<div class="cal-day tone-${tone}${tappable ? ' has-times' : ''}" data-day="${dateStr}" style="border-radius:8px;padding:8px 2px;min-height:44px;text-align:center;overflow-wrap:anywhere;${isToday ? 'outline:2px solid #1565C0;' : ''}">
+      <div style="font-weight:700;">${d}</div><div style="font-size:0.62em;line-height:1.15;">${escapeHtml(word)}</div>
+    </div>`);
+    else cells.push(`<div class="cal-day${checkIn ? ' has-times' : ''}" data-day="${dateStr}"${deviationPending ? ` title="${escapeHtml(t(lang, 'calendar.deviation'))}"` : ''} style="background:${s.bg};color:${s.fg};border-radius:8px;padding:8px 6px;min-height:52px;overflow-wrap:break-word;${deviationPending ? 'outline:2px solid #C62828;outline-offset:-2px;' : (isToday ? 'outline:2px solid #1565C0;' : '')}">
       <div style="font-weight:700;">${d}</div>
       <div class="cal-status" style="font-size:0.72em;font-weight:600;overflow-wrap:break-word;hyphens:auto;">${escapeHtml(t(lang, `status.${styleKey}`))}</div>${timesHtml}
     </div>`);
-    if (!checkIn) return;
+    if (!tappable) return;
+    // A correction can only be asked for in the current month, on a day that is over.
+    const fixKind = isStaff && !isToday && dateStr.slice(0, 7) === todayStr().slice(0, 7) ? FIX_KIND[status.status] : null;
 
     const events = [
       ...punches.map((p, idx) => {
@@ -4235,6 +4299,7 @@ async function renderCalendar(employee, year, month, user) {
           <tr><th>${t(lang, 'calendar.col_event')}</th><th>${t(lang, 'calendar.col_time')}</th><th>${t(lang, 'calendar.col_source')}</th><th>${t(lang, 'calendar.col_details')}</th></tr>
           ${events.map(e => `<tr>${e.cells.map(c => `<td>${c && c.html ? c.html : escapeHtml(c || '—')}</td>`).join('')}</tr>`).join('')}
         </table>
+        ${fixKind ? `<a class="staff-btn primary" style="margin-top:12px;" href="/corrections?date=${dateStr}&kind=${fixKind}">${t(lang, 'staff.month.fix_day')}</a>` : ''}
       </div>`);
   });
 
@@ -4256,6 +4321,16 @@ async function renderCalendar(employee, year, month, user) {
       ${punchSourceTag(source)}${escapeHtml(punchSourceName(source, lang))}
     </span>`).join('');
 
+  const summary = monthSummary(days);
+  const summaryCard = `
+    <div class="card">${[
+      ['present', summary.present], ['late', summary.late], ['half_day', summary.halfDay],
+      ['leave', summary.leave], ['absent', summary.absent], ['to_fix', summary.toFix],
+    ].filter(([key, n]) => n > 0 || key === 'present').map(([key, n]) => `
+      <div class="staff-row" style="padding:5px 0;"><span>${t(lang, `staff.month.${key}`)}</span><strong>${n}</strong></div>`).join('')}
+    </div>`;
+  const toneLegend = `<div style="display:flex;gap:8px;margin-top:12px;font-size:0.8em;">${['fine', 'check', 'off']
+    .map(tone => `<span class="tone-${tone}" style="padding:3px 10px;border-radius:999px;">${t(lang, `staff.month.tone_${tone}`)}</span>`).join('')}</div>`;
   const body = `
     ${isManagementRole(user) ? calendarViewToggle(employee.id, 'mine') : ''}
     <div class="card">
@@ -4265,12 +4340,13 @@ async function renderCalendar(employee, year, month, user) {
         <a href="/calendar?employee_id=${escapeHtml(employee.id)}&year=${nextYear}&month=${nextMonth}" style="text-decoration:none;font-size:1.2em;">&#8250;</a>
       </div>
       <div class="cal-grid" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;">${headerCells.join('')}${cells.join('')}</div>
+      ${isStaff ? toneLegend : ''}
     </div>
     <div class="card" id="calDetails">
       <div class="cal-detail-hint" style="color:#7C8896;font-size:0.9em;">${t(lang, 'calendar.tap_hint')}</div>
       ${details.join('')}
     </div>
-    <div class="card">${legend}<div class="cal-legend" style="margin-top:8px;">${sourceLegend}</div></div>
+    ${isStaff ? summaryCard : `<div class="card">${legend}<div class="cal-legend" style="margin-top:8px;">${sourceLegend}</div></div>`}
     <script>
       (function () {
         document.querySelectorAll('.cal-day.has-times').forEach(function (cell) {
@@ -4285,7 +4361,7 @@ async function renderCalendar(employee, year, month, user) {
         });
       })();
     </script>`;
-  return pageShell(t(lang, 'calendar.title'), employee.id, 'calendar', body, user);
+  return pageShell(t(lang, isStaff ? 'staff.tab.month' : 'calendar.title'), employee.id, 'calendar', body, user);
 }
 
 async function renderLeave(employee, balances, requests, user, error, prefill = {}) {
@@ -4349,7 +4425,7 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
   const applyLabel = t(lang, previous ? 'notes.submit_again' : 'leave.apply_btn');
   const body = `
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
-    <div class="card">
+    <div class="card card-summary">
       <div style="font-weight:700;margin-bottom:12px;">${t(lang, 'leave.balance')}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;">${balanceCards}</div>
     </div>
@@ -4398,11 +4474,11 @@ async function renderLeave(employee, balances, requests, user, error, prefill = 
         })();
       </script>
     </div>`}
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'leave.pending')}</div>
       <table><tr><th>${t(lang, 'leave.type')}</th><th>${t(lang, 'leave.dates')}</th><th>${t(lang, 'leave.reason')}</th><th>${isAdmin ? 'Action' : t(lang, 'leave.status')}</th></tr>${pendingRows}</table>
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'leave.history')}</div>
       <table><tr><th>${t(lang, 'leave.type')}</th><th>${t(lang, 'leave.dates')}</th><th>${t(lang, 'leave.reason')}</th><th>${t(lang, 'leave.status')}</th><th>${t(lang, 'notes.col_manager_note')}</th></tr>${historyRows}</table>
     </div>
@@ -4447,7 +4523,7 @@ async function renderPermission(employee, requests, monthlySummary, user, error,
     </tr>`).join('') || `<tr><td colspan="6" style="color:#9AA5B1;">${t(lang, 'permission.no_history')}</td></tr>`;
 
   const summaryCard = `
-    <div class="card">
+    <div class="card card-summary">
       <div style="font-weight:700;margin-bottom:6px;">${t(lang, 'permission.summary_title')}</div>
       <div style="display:flex;gap:24px;">
         <div>
@@ -4486,11 +4562,11 @@ async function renderPermission(employee, requests, monthlySummary, user, error,
         <button type="submit" style="padding:8px 16px;border-radius:6px;border:none;background:#1565C0;color:#fff;font-weight:600;">${t(lang, previous ? 'notes.submit_again' : 'permission.apply_btn')}</button>
       </form>
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'permission.pending')}</div>
       <table><tr><th>${t(lang, 'permission.col_date')}</th><th>${t(lang, 'permission.col_leaving_at')}</th><th>${t(lang, 'permission.col_hours')}</th><th>${t(lang, 'permission.col_reason')}</th><th>${t(lang, 'permission.col_status')}</th></tr>${pendingRows}</table>
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'permission.history')}</div>
       <table><tr><th>${t(lang, 'permission.col_date')}</th><th>${t(lang, 'permission.col_leaving_at')}</th><th>${t(lang, 'permission.col_hours')}</th><th>${t(lang, 'permission.col_reason')}</th><th>${t(lang, 'permission.col_status')}</th><th>${t(lang, 'notes.col_manager_note')}</th></tr>${historyRows}</table>
     </div>`;
@@ -4525,7 +4601,7 @@ async function renderOvertime(employee, requests, todayOvertimeMinutes, todayAut
     </tr>`).join('') || `<tr><td colspan="5" style="color:#9AA5B1;">${t(lang, 'overtime.no_history')}</td></tr>`;
 
   const todayCard = todayOvertimeMinutes > 0 ? `
-    <div class="card">
+    <div class="card card-summary">
       <div style="font-weight:700;margin-bottom:6px;">${t(lang, 'overtime.today_title')}</div>
       <div style="display:flex;align-items:center;gap:10px;">
         <div style="font-size:1.6em;font-weight:700;">${formatMinutesAsHM(todayOvertimeMinutes)}</div>
@@ -4560,11 +4636,11 @@ async function renderOvertime(employee, requests, todayOvertimeMinutes, todayAut
         <button type="submit" style="padding:8px 16px;border-radius:6px;border:none;background:#1565C0;color:#fff;font-weight:600;">${t(lang, previous ? 'notes.submit_again' : 'overtime.request_btn')}</button>
       </form>
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'overtime.pending')}</div>
       <table><tr><th>${t(lang, 'overtime.col_date')}</th><th>${t(lang, 'overtime.col_planned_hours')}</th><th>${t(lang, 'overtime.col_reason')}</th><th>${t(lang, 'overtime.col_status')}</th></tr>${pendingRows}</table>
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'overtime.history')}</div>
       <table><tr><th>${t(lang, 'overtime.col_date')}</th><th>${t(lang, 'overtime.col_planned_hours')}</th><th>${t(lang, 'overtime.col_reason')}</th><th>${t(lang, 'overtime.col_status')}</th><th>${t(lang, 'notes.col_manager_note')}</th></tr>${historyRows}</table>
     </div>`;
@@ -5416,7 +5492,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
   const fullDayLeft = Math.max(0, FULL_DAY_CORRECTION_MONTHLY_LIMIT - usage.fullDayUsed);
   const body = `
     ${error ? `<div class="card" style="color:#C62828;">${escapeHtml(t(lang, error.key, error.vars))}</div>` : ''}
-    <div class="card">
+    <div class="card card-summary">
       <div style="font-weight:700;margin-bottom:6px;">${t(lang, 'corrections.summary_title')}</div>
       <div style="display:flex;gap:28px;flex-wrap:wrap;">
         <div>
@@ -5435,7 +5511,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
     </div>
     <div class="card">
       <div style="font-weight:700;margin-bottom:6px;">${t(lang, 'corrections.apply_title')}</div>
-      <p style="color:#7C8896;font-size:0.9em;margin-top:0;">${t(lang, 'corrections.apply_hint', { limit: CORRECTION_MONTHLY_LIMIT })}</p>
+      <p style="color:#7C8896;font-size:0.9em;margin-top:0;">${t(lang, 'staff.correction_hint')}</p>
       ${previous ? reapplyBannerHtml(previous, lang, describe) : ''}
       <form method="POST" action="/corrections/apply" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
         ${previous ? `<input type="hidden" name="previous_request_id" value="${previous.id}">` : ''}
@@ -5465,7 +5541,7 @@ async function renderCorrections(employee, requests, user, error, prefill = {}) 
       </form>
       ${usage.used >= CORRECTION_MONTHLY_LIMIT ? `<div style="background:#FBE7DE;border-radius:8px;padding:9px 12px;font-size:0.88em;margin-top:12px;">${t(lang, 'corrections.over_limit_warning', { limit: CORRECTION_MONTHLY_LIMIT })}</div>` : ''}
     </div>
-    <div class="card">
+    <div class="card card-history">
       <div style="font-weight:700;margin-bottom:10px;">${t(lang, 'corrections.my_requests')}</div>
       <table><tr><th>${t(lang, 'corrections.col_date')}</th><th>${t(lang, 'corrections.col_missed')}</th><th>${t(lang, 'corrections.col_corrected_to')}</th><th>${t(lang, 'corrections.col_reason')}</th><th>${t(lang, 'corrections.col_status')}</th><th>${t(lang, 'notes.col_manager_note')}</th></tr>${rows}</table>
     </div>
@@ -8140,6 +8216,13 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/onboarding/ack' && req.method === 'POST') {
     await db.prepare('UPDATE users SET onboarding_seen_version = ? WHERE id = ?').run(ONBOARDING.CURRENT_VERSION, user.userId);
     return sendJson(res, 200, { ok: true });
+  }
+
+  if ((parsed.pathname === '/ask' || parsed.pathname === '/requests') && req.method === 'GET') {
+    // Managers have their own menu; these are the staff screens.
+    const employee = user.role === 'employee' ? await getEmployee(user.employeeId) : null;
+    if (!employee) { res.writeHead(302, { Location: '/dashboard' }); return res.end(); }
+    return sendHtml(res, parsed.pathname === '/ask' ? await renderStaffAsk(employee, user) : await renderStaffRequests(employee, user));
   }
 
   if (parsed.pathname === '/calendar' && req.method === 'GET') {
