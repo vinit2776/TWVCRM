@@ -105,7 +105,7 @@ export async function POST(
   const handoff = await handleStatementFinalized(admin, id, billingMode, "finalize_and_send");
 
   const dispatchResult = handoff.skipLegacyDispatch
-    ? { success: true, noContact: false, emailedTo: null, razorpayLinkUrl: null, proformaRef: null, totalAmount: statement.total_amount, error: undefined }
+    ? { success: true, noContact: false, emailedTo: null, razorpayLinkUrl: null, proformaRef: null, totalAmount: statement.total_amount, warnings: [] as string[], error: undefined }
     : isGstDirect
       ? await dispatchGstDirect(admin, id, dbUser.id, additionalCc)
       : await dispatchProforma(admin, id, dbUser.id, additionalCc);
@@ -137,5 +137,6 @@ export async function POST(
     razorpay_link_url: dispatchResult.razorpayLinkUrl,
     emailed_to: dispatchResult.emailedTo,
     no_contact: dispatchResult.noContact,
+    warnings: dispatchResult.warnings ?? [],
   });
 }

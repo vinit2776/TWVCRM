@@ -30,6 +30,7 @@ import { computeGstAndRounding } from "@/lib/gst-math";
 import { usageLine, toUsageLineInput, type UsageChargeRow } from "@/lib/booking-usage-line";
 import { invoiceAttachments, mergeSupportingDocuments } from "@/lib/reimbursement-supporting-docs";
 import { RAZORPAY_NEW_LINK_NOTE, type SendPreview } from "@/lib/send-preview";
+import { sendWarnings } from "@/lib/send-warnings";
 
 /** Per-call timeout (ms) for outbound HTTP and the Resend SDK send. A single
  *  slow/hung Razorpay or email call must not stall the whole batch loop. */
@@ -68,6 +69,8 @@ export interface DispatchResult {
   commLogEntry?: CommunicationLogEntry | null;
   /** Set only by a preview run: the email exactly as a send would build it. */
   preview?: SendPreview;
+  /** Parts of the send that failed, in words for staff. Absent or empty = clean send. */
+  warnings?: string[];
   error?: string;
 }
 
@@ -81,6 +84,11 @@ export interface DispatchOptions {
   preview?: boolean;
   /** Preview a send that will make a fresh payment link (reissue-payment-link). */
   previewNewLink?: boolean;
+  /**
+   * The caller made the stored payment link just now with Razorpay's own
+   * messages on, so the customer is reached even if our email fails.
+   */
+  linkJustMade?: boolean;
 }
 
 /**
@@ -226,8 +234,11 @@ export async function dispatchProforma(
   const previewMakesLink = isPreview && rzpEnabled && !!rzpKeyId && !!rzpKeySecret && (opts.previewNewLink === true || !razorpayLinkId);
   if (previewMakesLink) razorpayLinkUrl = "https://rzp.io/(made-when-you-send)";
 
+  let linkError: string | null = null;
+  let linkMadeNow = opts.linkJustMade === true;
   if (!razorpayLinkId && !isPreview) {
     try {
+      if (rzpEnabled && !(rzpKeyId && rzpKeySecret)) linkError = "the Razorpay keys are not set";
       if (rzpEnabled && rzpKeyId && rzpKeySecret) {
         const auth = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
         const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://twv-crm.vercel.app").trim();
@@ -270,6 +281,7 @@ export async function dispatchProforma(
           const linkData = await rzpRes.json();
           razorpayLinkId = linkData.id;
           razorpayLinkUrl = linkData.short_url;
+          linkMadeNow = true;
         } else {
           const errBody = await rzpRes.json().catch(() => ({})) as { error?: { description?: string } };
           if (errBody?.error?.description?.includes("already exists")) {
@@ -288,12 +300,20 @@ export async function dispatchProforma(
           } else {
             console.error("[send-proforma] Razorpay link failed:", JSON.stringify(errBody));
           }
+          if (!razorpayLinkUrl) linkError = errBody?.error?.description || `Razorpay answered ${rzpRes.status}`;
         }
       }
     } catch (err) {
       console.error("[send-proforma] Razorpay error:", err);
+      linkError = err instanceof Error ? err.message : "Razorpay could not be reached";
     }
   }
+
+  // ── Due date ─────────────────────────────────────────────────────────────
+  // Every send restarts the payment days, so work the date out before the PDF
+  // and email are built: they must print the date the CRM will save and chase.
+  // A case invoice follows the days agreed in its billing profile, if it has one.
+  const dueDate = dueDateAfter((await caseDueDays(adminSupabase, voCase?.id)) ?? 7);
 
   // ── Build PDF line items ─────────────────────────────────────────────────
   const lineItems: GstInvoiceData["lineItems"] = [];
@@ -363,7 +383,7 @@ export async function dispatchProforma(
     buyerState: lead?.state || undefined,
     periodStart: statement.period_start as string,
     periodEnd: statement.period_end as string,
-    dueDate: (statement.due_date as string | null) || undefined,
+    dueDate,
     contractNumber: partyRef,
     refLabel: voCase ? "Case" : undefined,
     poNumber: statement.po_number as string | null,
@@ -407,9 +427,7 @@ export async function dispatchProforma(
   const introSentence = voCase
     ? "Please find attached your proforma invoice for Virtual Office space. Kindly make the payment at your earliest convenience."
     : `Please find attached your proforma invoice for <strong>${periodLabel}</strong>. Kindly make the payment at your earliest convenience.`;
-  const dueDateStr = statement.due_date
-    ? new Date((statement.due_date as string) + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" })
-    : null;
+  const dueDateStr = new Date(dueDate + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
   const customerName = lead ? `${lead.first_name || ""} ${lead.last_name || ""}`.trim() : "Customer";
 
   const BILLING_BCC = "billing@theworkvilla.com";
@@ -436,7 +454,7 @@ export async function dispatchProforma(
           <tr><td style="padding:6px 0;color:#666;">Proforma Ref</td><td style="padding:6px 0;font-weight:600;">${proformaRef}</td></tr>
           <tr><td style="padding:6px 0;color:#666;">${contract ? "Contract" : voCase ? "Case" : "Proposal Ref"}</td><td style="padding:6px 0;">${partyRef}</td></tr>
           <tr><td style="padding:6px 0;color:#666;">Period</td><td style="padding:6px 0;">${periodLabel}</td></tr>
-          ${dueDateStr ? `<tr><td style="padding:6px 0;color:#666;">Payment Due By</td><td style="padding:6px 0;font-weight:600;color:#b45309;">${dueDateStr}</td></tr>` : ""}
+          <tr><td style="padding:6px 0;color:#666;">Payment Due By</td><td style="padding:6px 0;font-weight:600;color:#b45309;">${dueDateStr}</td></tr>
           <tr><td style="padding:6px 0;color:#666;">Amount Due</td><td style="padding:6px 0;font-weight:600;color:#015E65;font-size:16px;">Rs. ${Math.round(totalAmount).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td></tr>
         </table>
         ${paymentOptionsHtml}
@@ -495,7 +513,8 @@ export async function dispatchProforma(
   if (toList.length > 0) {
     try {
       const ccList = additionalCc.filter(Boolean);
-      await withTimeout(
+      // The mailer reports a failed send in `error`; it does not throw.
+      const sent = await withTimeout(
         resend.emails.send({
           from: EMAIL_FROM,
           replyTo: EMAIL_REPLY_TO,
@@ -509,6 +528,7 @@ export async function dispatchProforma(
         EMAIL_TIMEOUT_MS,
         "Resend email send",
       );
+      if (sent.error) throw new Error(sent.error.message);
       emailedSuccessfully = true;
     } catch (err) {
       emailError = err instanceof Error ? err.message : "Email send failed";
@@ -534,11 +554,15 @@ export async function dispatchProforma(
   }
 
   // The proforma is only "sent" when a channel actually delivered something the
-  // client can act on: an email reached them, OR a payment link exists to share.
+  // client can act on: an email reached them, OR this send made a payment link
+  // (Razorpay messages it to them), OR there is no email on file and a link
+  // exists to share. A failed email with only an old link delivered nothing, so
+  // it must not refresh the sent date or give the customer a new due date.
   // If neither (no contact, or every channel failed), leave proforma_sent_at NULL
   // so the UI shows "No Contact Info" / "Dispatch Failed" instead of a false
   // green "Proforma Sent", and so the rent generator does not advance a quarterly anchor.
-  const delivered = emailedSuccessfully || Boolean(razorpayLinkUrl);
+  const delivered = emailedSuccessfully
+    || (Boolean(razorpayLinkUrl) && (linkMadeNow || toList.length === 0));
 
   // ── Update statement ──────────────────────────────────────────────────────
   const updatePayload: Record<string, unknown> = {
@@ -553,11 +577,7 @@ export async function dispatchProforma(
     buyer_gstin: lead?.gst_number || null,
   };
   if (delivered) updatePayload.proforma_sent_at = now;
-  // A case invoice follows the days agreed in its billing profile, if it has one.
-  if (delivered) {
-    const caseRef = statement.case as unknown as { id?: string } | null;
-    updatePayload.due_date = dueDateAfter((await caseDueDays(adminSupabase, caseRef?.id)) ?? 7);
-  }
+  if (delivered) updatePayload.due_date = dueDate;
   if (delivered && dispatchedBy) updatePayload.proforma_sent_by = dispatchedBy;
   if (razorpayLinkId) updatePayload.razorpay_payment_link_id = razorpayLinkId;
   if (razorpayLinkUrl) updatePayload.razorpay_payment_link_url = razorpayLinkUrl;
@@ -576,7 +596,9 @@ export async function dispatchProforma(
       changes: {
         proforma_sent_at: { old: null, new: delivered ? now : null },
         razorpay_payment_link_url: { old: null, new: razorpayLinkUrl || null },
-        emailed_to: { old: null, new: emailedSuccessfully ? (customerEmail || null) : null },
+        emailed_to: { old: null, new: emailedSuccessfully ? toList.join(", ") : null },
+        ...(linkError ? { payment_link_error: { old: null, new: linkError } } : {}),
+        ...(emailError ? { email_error: { old: null, new: emailError } } : {}),
       },
     });
   }
@@ -604,6 +626,7 @@ export async function dispatchProforma(
     noContact,
     pdfStoragePath: storagePath,
     commLogEntry,
+    warnings: sendWarnings({ emailAttempted: toList.length > 0, emailError, linkError, linkMadeNow }),
   };
 }
 
@@ -758,7 +781,9 @@ export async function dispatchGstDirect(
   // ── Razorpay payment link ────────────────────────────────────────────────
   let razorpayLinkId: string | null = null;
   let razorpayLinkUrl: string | null = null;
+  let linkError: string | null = null;
   try {
+    if (rzpEnabled && !(rzpKeyId && rzpKeySecret)) linkError = "the Razorpay keys are not set";
     if (rzpEnabled && rzpKeyId && rzpKeySecret) {
       const auth = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://twv-crm.vercel.app").trim();
@@ -795,11 +820,14 @@ export async function dispatchGstDirect(
         razorpayLinkId = linkData.id;
         razorpayLinkUrl = linkData.short_url;
       } else {
-        console.error("[gst-direct] Razorpay link failed:", await rzpRes.json().catch(() => ({})));
+        const errBody = await rzpRes.json().catch(() => ({})) as { error?: { description?: string } };
+        console.error("[gst-direct] Razorpay link failed:", errBody);
+        linkError = errBody?.error?.description || `Razorpay answered ${rzpRes.status}`;
       }
     }
   } catch (err) {
     console.error("[gst-direct] Razorpay error:", err);
+    linkError = err instanceof Error ? err.message : "Razorpay could not be reached";
   }
 
   // ── Build PDF line items ──────────────────────────────────────────────────
@@ -926,7 +954,8 @@ export async function dispatchGstDirect(
   if (toList.length > 0) {
     try {
       const ccList = additionalCc.filter(Boolean);
-      await withTimeout(
+      // The mailer reports a failed send in `error`; it does not throw.
+      const sent = await withTimeout(
         resend.emails.send({
           from: EMAIL_FROM,
           replyTo: EMAIL_REPLY_TO,
@@ -939,6 +968,7 @@ export async function dispatchGstDirect(
         }),
         EMAIL_TIMEOUT_MS, "Resend GST direct email",
       );
+      if (sent.error) throw new Error(sent.error.message);
       emailedSuccessfully = true;
     } catch (err) {
       emailError = err instanceof Error ? err.message : "Email send failed";
@@ -997,6 +1027,8 @@ export async function dispatchGstDirect(
         gst_invoice_number: { old: null, new: invoiceNumber },
         due_date: { old: null, new: dueDate },
         billing_mode: { old: null, new: "gst_direct" },
+        ...(linkError ? { payment_link_error: { old: null, new: linkError } } : {}),
+        ...(emailError ? { email_error: { old: null, new: emailError } } : {}),
       },
     });
   }
@@ -1023,5 +1055,6 @@ export async function dispatchGstDirect(
     emailSkipped: toList.length === 0,
     noContact,
     commLogEntry,
+    warnings: sendWarnings({ emailAttempted: toList.length > 0, emailError, linkError, linkMadeNow: Boolean(razorpayLinkUrl) }),
   };
 }

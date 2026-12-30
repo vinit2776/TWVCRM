@@ -67,6 +67,7 @@ import { formatDate, formatCurrency } from "@/lib/utils";
 import { computeSettlement } from "@/lib/settlement";
 import { RecordPaymentDialog } from "@/components/billing/record-payment-dialog";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { MonthPicker } from "@/components/accounting/month-picker";
 import { UsageBillingBoard, type BoardCharge } from "@/components/billing/usage-billing-board";
 import type { UsageContractGroup } from "@/lib/usage-billing";
@@ -965,8 +966,8 @@ function BillingPageInner() {
           toast.success("Handed to accounts — GST invoice will be issued from the Tally Inbox");
         } else if (json.standby) {
           toast.warning("Nothing was sent — GST invoicing is on standby.");
-        } else if (json.emailedTo) {
-          toast.success(`Proforma sent to ${json.emailedTo}`);
+        } else if (json.warnings?.length || json.emailedTo) {
+          toastSendResult(json.warnings, `Proforma sent to ${json.emailedTo}`);
         } else if (json.razorpayLinkUrl) {
           toast.warning("Proforma generated — no email on file. Share the payment link manually with the client.");
         } else {

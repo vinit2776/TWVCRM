@@ -18,6 +18,7 @@ import { Loader2, CheckCircle, Upload, Plus, X, Send, FileCheck, Ban, RotateCcw,
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { computeSettlement } from "@/lib/settlement";
 import { BillingLifecycleStatus } from "@/components/billing/billing-lifecycle-status";
@@ -410,12 +411,13 @@ export function ViewStatementDialog({
       if (res.ok && json.standby) {
         toast.warning("Nothing was sent — GST invoicing is on standby.");
       } else if (res.ok) {
-        toast.success(
+        toastSendResult(
+          json.warnings,
           json.handedToAccounts
             ? "Handed to accounts — GST invoice will be issued from the Tally Inbox"
             : json.emailedTo ? `Proforma sent to ${json.emailedTo}` : "Proforma generated (no email on file)",
         );
-        if (!json.handedToAccounts && !json.commLogEntry) {
+        if (!json.handedToAccounts && !json.commLogEntry && !json.warnings?.length) {
           setReceipt({
             title: json.emailedTo ? `Proforma sent to ${json.emailedTo}.` : "Proforma made, but no email is on file.",
             detail: json.emailedTo
@@ -428,8 +430,11 @@ export function ViewStatementDialog({
         const refreshed = await fetch(`/api/billing-statements/${statementId}`);
         if (refreshed.ok) { const j = await refreshed.json(); setStatement(j.data || null); }
         if (json.commLogEntry) {
-          setSentEntry(json.commLogEntry);
-          setShowSentDialog(true);
+          // The "what was sent" window is only for an email that went.
+          if (json.emailedTo) {
+            setSentEntry(json.commLogEntry);
+            setShowSentDialog(true);
+          }
           setCommsRefreshKey((k) => k + 1);
         }
       } else {
@@ -861,7 +866,8 @@ export function ViewStatementDialog({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to re-issue payment link");
-      toast.success(
+      toastSendResult(
+        json.warnings,
         json.emailedTo
           ? `Fresh payment link sent to ${json.emailedTo}`
           : "Fresh payment link created (no email on file — copy the link manually)",

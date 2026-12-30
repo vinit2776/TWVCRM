@@ -251,6 +251,7 @@ export async function POST(
         emailedTo: null,
         emailSkipped: true,
         noContact: false,
+        warnings: [] as string[],
       }
     : isGstDirect
       ? await dispatchGstDirect(supabase, statement.id, dbUser.id, [])
@@ -305,6 +306,7 @@ export async function POST(
     razorpay_link_url: dispatchResult.razorpayLinkUrl,
     emailed_to: dispatchResult.emailedTo,
     no_contact: dispatchResult.noContact,
+    warnings: dispatchResult.warnings ?? [],
     routed_to_tally: handoff.skipLegacyDispatch,
     message: handoff.skipLegacyDispatch
       ? `Billing statement ${dispatchResult.proformaRef} created and routed to Tally Inbox — accounts will issue the signed GST invoice and it'll be sent to the customer on upload`

@@ -18,6 +18,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatCurrency } from "@/lib/utils";
 import { ActionFactsStrip } from "@/components/click-confidence/action-tip";
 import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
@@ -98,7 +99,7 @@ export function ReviewSendStatementDialog({
       if (noContact) {
         toast.error("Raised, but nothing was emailed — no email or phone on file for this customer.");
       } else {
-        toast.success(emailedTo ? `${target.contractNumber} sent to ${emailedTo}` : `${target.contractNumber} sent`);
+        toastSendResult(json.warnings, emailedTo ? `${target.contractNumber} sent to ${emailedTo}` : `${target.contractNumber} sent`);
       }
       onClose();
       await onSent();

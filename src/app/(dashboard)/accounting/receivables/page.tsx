@@ -38,6 +38,7 @@ import { todayIST } from "@/lib/accounts-queue";
 import { bestContact, buildContacts, type CustomerContacts, type PartyContact } from "@/lib/receivable-contacts";
 import { Loader2, Phone, Users, IndianRupee, ExternalLink, Send, FileDown, Search, Bell, History, Download, LayoutList, BarChart2, RotateCcw, AlertTriangle, BadgeIndianRupee, CheckCircle2, XCircle, Wallet, Ban } from "lucide-react";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import {
   ACCOUNTING_HEAD_LABELS, ACCOUNTING_HEAD_COLORS, type AccountingHead,
@@ -985,7 +986,7 @@ export default function AccountsReceivablePage() {
         const json = await res.json();
         if (!res.ok) throw new Error(json.error || "Failed");
         const sentTo = json.emailedTo || "";
-        toast.success(`Fresh payment link created and resent${sentTo ? ` to ${sentTo}` : ""}${ccList.length > 0 ? ` (CC: ${ccList.join(", ")})` : ""}`);
+        toastSendResult(json.warnings, `Fresh payment link created and resent${sentTo ? ` to ${sentTo}` : ""}${ccList.length > 0 ? ` (CC: ${ccList.join(", ")})` : ""}`);
         setResendRow(null);
         await load();
       } catch (e) {
@@ -1008,7 +1009,7 @@ export default function AccountsReceivablePage() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed");
       const sentTo = json.emailedTo || json.emailed_to || "";
-      toast.success(`${isGstRoute(resendRow) ? "GST invoice" : "Proforma"} resent${sentTo ? ` to ${sentTo}` : ""}${ccList.length > 0 ? ` (CC: ${ccList.join(", ")})` : ""}`);
+      toastSendResult(json.warnings, `${isGstRoute(resendRow) ? "GST invoice" : "Proforma"} resent${sentTo ? ` to ${sentTo}` : ""}${ccList.length > 0 ? ` (CC: ${ccList.join(", ")})` : ""}`);
       setResendRow(null);
       await load();
     } catch (e) {

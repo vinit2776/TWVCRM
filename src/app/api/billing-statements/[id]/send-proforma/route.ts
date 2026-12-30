@@ -123,6 +123,7 @@ export async function POST(
     emailedTo: result.emailedTo,
     emailSkipped: result.emailSkipped,
     noContact: result.noContact,
+    warnings: result.warnings ?? [],
     // Nothing was sent when GST invoicing is on standby or was routed to
     // Tally — callers must not report that as "sent".
     standby: result.standby ?? false,

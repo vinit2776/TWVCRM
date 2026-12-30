@@ -18,6 +18,7 @@ import { Loader2, ExternalLink, FileText, Receipt, FileCheck, Zap, AlertTriangle
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { unbilledMonths, backfillableRentMonths, type BillingMonth } from "@/lib/billing-months";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { StatementLifecycleBadge, StatementQuickActions } from "@/components/accounting/statement-lifecycle";
 import { WaiveRentMonthDialog } from "@/components/billing/waive-rent-month-dialog";
 import { InvoiceTypeHistory } from "@/components/billing/invoice-type-history";
@@ -491,7 +492,7 @@ export function ContractInvoicesSection({
           duration: 10000,
         });
       } else if ((json.rent_proformas?.generated ?? 0) > 0) {
-        toast.success("Proforma raised and sent to the client");
+        toastSendResult(json.rent_proformas?.send_warnings, "Proforma raised and sent to the client");
       } else {
         toast.info("Nothing was generated for this period");
       }

@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatCurrency } from "@/lib/utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
@@ -213,7 +214,8 @@ export function BillCustomerDialog({
         return;
       }
 
-      toast.success(
+      toastSendResult(
+        sendJson.warnings,
         sendJson.no_contact
           ? `Invoice ${json.data.statement_number} created, but the customer has no email/phone on file — send it manually.`
           : `Invoice ${json.data.statement_number} sent to the customer (${formatCurrency(sendJson.total_amount)}).`

@@ -109,6 +109,9 @@ function JobRow({ job, onRetry }: { job: DispatchJob; onRetry: (jobId: string) =
             {job.dispatched_to && job.status === "sent" && (
               <p className="text-xs text-muted-foreground mt-0.5">→ {job.dispatched_to}</p>
             )}
+            {job.error_suggestion && job.status === "sent" && (
+              <p className="text-xs text-amber-700 font-medium mt-1">{job.error_suggestion}</p>
+            )}
             {job.error_suggestion && isFailed && (
               <p className="text-xs text-red-700 font-medium mt-1">{job.error_suggestion}</p>
             )}

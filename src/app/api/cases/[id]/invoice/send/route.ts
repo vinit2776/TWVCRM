@@ -64,6 +64,7 @@ export async function POST(
     data: {
       emailed_to: result.emailedTo,
       no_contact: result.noContact,
+      warnings: result.warnings ?? [],
       razorpay_link_url: result.razorpayLinkUrl,
     },
   });
