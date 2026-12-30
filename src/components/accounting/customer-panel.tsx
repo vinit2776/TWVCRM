@@ -5,7 +5,7 @@
  * open, for one customer across all their contracts.
  */
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { FileDown, Loader2, Mail, MessageCircle, Phone, X } from "lucide-react";
 import { toast } from "sonner";
@@ -17,6 +17,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FollowUpComposer } from "@/components/accounting/follow-up-composer";
 import { CallLogForm } from "@/components/accounting/call-log-form";
 import { CallHistory } from "@/components/accounting/call-history";
+import { CustomerIssues } from "@/components/accounting/customer-issues";
+import type { IssueContext } from "@/lib/collection-issues";
 import type { FollowUpTemplate } from "@/lib/follow-up-email";
 import type { CallOutcome } from "@/lib/collection-calls";
 import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
@@ -126,6 +128,26 @@ function PanelBody({
 
   const { leadId, billingEmails, contacts, invoices } = customer;
   const call = bestContact(contacts);
+
+  const [issues, setIssues] = useState<IssueContext | null>(null);
+  const [issuesError, setIssuesError] = useState(false);
+  const statementQuery = invoices.slice(0, 50).map((i) => i.id).join(",");
+  const loadIssues = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/accounting/receivables/issues?statementIds=${statementQuery}`);
+      if (!res.ok) throw new Error();
+      const json: IssueContext = await res.json();
+      setIssues(json.available ? json : null);
+      setIssuesError(false);
+    } catch {
+      setIssuesError(true);
+    }
+  }, [statementQuery]);
+  useEffect(() => {
+    if (canLogCalls) void loadIssues();
+  }, [canLogCalls, loadIssues]);
+  const openIssues = issues?.issues.filter((i) => i.open).length ?? 0;
+  const showIssues = !!issues || issuesError;
   const total = invoices.reduce((s, i) => s + i.balance, 0);
 
   const formValid =
@@ -190,7 +212,7 @@ function PanelBody({
 
   async function onCallSaved(outcome: CallOutcome, draftEmail: boolean, promised?: { date: string; amount: number }) {
     setPromise(promised);
-    await onChanged();
+    await Promise.all([onChanged(), loadIssues()]);
     setLogged((n) => n + 1);
     if (draftEmail) {
       setTemplate(TEMPLATE_FOR[outcome] ?? "general");
@@ -270,10 +292,12 @@ function PanelBody({
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-        <TabsList className={`mx-4 mt-3 grid ${canLogCalls ? "grid-cols-4" : "grid-cols-2"}`}>
+        <TabsList className={`mx-4 mt-3 grid ${!canLogCalls ? "grid-cols-2" : showIssues ? "grid-cols-5" : "grid-cols-4"}`}>
           {canLogCalls && <TabsTrigger value="log" className="px-1 text-xs sm:text-sm">Log call</TabsTrigger>}
-          <TabsTrigger value="contacts" className="px-1 text-xs sm:text-sm">Contacts ({contacts.length})</TabsTrigger>
-          <TabsTrigger value="invoices" className="px-1 text-xs sm:text-sm">Invoices ({invoices.length})</TabsTrigger>
+          {showIssues && <TabsTrigger value="issues" className="px-1 text-xs sm:text-sm">Issues{openIssues > 0 ? ` (${openIssues})` : ""}</TabsTrigger>}
+          {/* Five tabs leave no room for these counts on a phone. */}
+          <TabsTrigger value="contacts" className="px-1 text-xs sm:text-sm">Contacts<span className={showIssues ? "hidden sm:inline" : ""}>&nbsp;({contacts.length})</span></TabsTrigger>
+          <TabsTrigger value="invoices" className="px-1 text-xs sm:text-sm">Invoices<span className={showIssues ? "hidden sm:inline" : ""}>&nbsp;({invoices.length})</span></TabsTrigger>
           {canLogCalls && <TabsTrigger value="history" className="px-1 text-xs sm:text-sm">History</TabsTrigger>}
         </TabsList>
 
@@ -281,12 +305,23 @@ function PanelBody({
           <>
             {/* Kept mounted so a half-typed note survives a look at another tab. */}
             <TabsContent value="log" forceMount className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 data-[state=inactive]:hidden">
-              <CallLogForm key={logged} customer={customer} defaultKey={(call ?? contacts[0])?.key} canEmail={canEmail} onSaved={onCallSaved} />
+              <CallLogForm key={logged} customer={customer} defaultKey={(call ?? contacts[0])?.key} canEmail={canEmail} issues={issues} onViewIssues={() => setTab("issues")} onSaved={onCallSaved} />
             </TabsContent>
             <TabsContent value="history" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
-              <CallHistory statementIds={invoices.map((i) => i.id)} />
+              <CallHistory statementIds={invoices.map((i) => i.id)} issues={issues?.issues ?? []} />
             </TabsContent>
           </>
+        )}
+
+        {showIssues && (
+          <TabsContent value="issues" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
+            {issuesError && (
+              <p className="mb-2 text-sm text-red-600">
+                Could not load the issues. <button type="button" onClick={() => void loadIssues()} className="font-semibold underline">Try again</button>
+              </p>
+            )}
+            {issues && <CustomerIssues issues={issues.issues} />}
+          </TabsContent>
         )}
 
         <TabsContent value="contacts" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 space-y-5">

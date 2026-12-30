@@ -19,6 +19,13 @@ function cleanNote(raw) {
   return { value };
 }
 
+// Nobody decides their own request. The main admin login has no employee profile, so
+// it can always decide.
+const OWN_REQUEST_MESSAGE = 'This is your own request. Another manager or the admin has to decide it.';
+function isOwnRequest(user, employeeId) {
+  return !!(user && user.employeeId) && user.employeeId === employeeId;
+}
+
 function ordinal(n) {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -101,5 +108,5 @@ function decisionNoteSuffix(note, decidedBy) {
 
 module.exports = {
   NOTE_MIN_LENGTH, NOTE_MAX_LENGTH, REQUEST_TABLES, REFILE_WAIVER_DAYS,
-  cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, REFILE_CLOSED_NOTE_DAYS, isDuplicateFollowUp,
+  cleanNote, isOwnRequest, OWN_REQUEST_MESSAGE, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, REFILE_CLOSED_NOTE_DAYS, isDuplicateFollowUp,
 };

@@ -31,14 +31,16 @@ export default function PettyCashPage() {
 function PettyCashContent() {
   const { user } = useCurrentUser();
   const requestedTab = useSearchParams().get("tab");
-  // Cash slips are behind a switch; until it is on, this page is exactly what it was.
+  // Cash slips are behind a switch. Off: the old per-person book screens. On: slips replace them
+  // (Analytics stays, so past spending can still be looked up).
   const slips = useFetch<{ enabled: boolean } | null>("/api/petty-cash/slips/settings", {
     initialData: null,
     select: (json) => json as unknown as { enabled: boolean },
   });
   const slipsOn = !!slips.data?.enabled;
   const fallback = slipsOn ? "my-cash" : "my-book";
-  const initialTab = requestedTab && TAB_VALUES.includes(requestedTab) ? requestedTab : fallback;
+  const tabs = slipsOn ? ["my-cash", "cash-desk", "analytics"] : TAB_VALUES.filter((t) => t !== "my-cash" && t !== "cash-desk");
+  const initialTab = requestedTab && tabs.includes(requestedTab) ? requestedTab : fallback;
   const userRole = user?.role ?? null;
 
   const canApprove = userRole && ["admin", "manager", "accounts"].includes(userRole);
@@ -49,7 +51,9 @@ function PettyCashContent() {
       <PageBreadcrumb resetTo={{ label: "Petty Cash" }} />
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Petty Cash</h1>
-        <p className="text-muted-foreground">Manage your petty cash book, requests, and expenses</p>
+        <p className="text-muted-foreground">
+          {slipsOn ? "Cash you have been given, and what you spent it on" : "Manage your petty cash book, requests, and expenses"}
+        </p>
       </div>
 
       {slips.loading ? <div className="h-32 animate-pulse rounded-lg bg-muted" /> : (
@@ -65,21 +69,27 @@ function PettyCashContent() {
               <HandCoins className="h-3.5 w-3.5" />Cash desk
             </TabsTrigger>
           )}
-          <TabsTrigger value="my-book" className="flex items-center gap-1.5">
-            <Wallet className="h-3.5 w-3.5" />My Book
-          </TabsTrigger>
-          <TabsTrigger value="requests" className="flex items-center gap-1.5">
-            <ArrowUpCircle className="h-3.5 w-3.5" />Requests
-          </TabsTrigger>
-          <TabsTrigger value="entries" className="flex items-center gap-1.5">
-            <ArrowDownCircle className="h-3.5 w-3.5" />Expenses
-          </TabsTrigger>
-          {canApprove && (
+          {!slipsOn && (
+            <TabsTrigger value="my-book" className="flex items-center gap-1.5">
+              <Wallet className="h-3.5 w-3.5" />My Book
+            </TabsTrigger>
+          )}
+          {!slipsOn && (
+            <TabsTrigger value="requests" className="flex items-center gap-1.5">
+              <ArrowUpCircle className="h-3.5 w-3.5" />Requests
+            </TabsTrigger>
+          )}
+          {!slipsOn && (
+            <TabsTrigger value="entries" className="flex items-center gap-1.5">
+              <ArrowDownCircle className="h-3.5 w-3.5" />Expenses
+            </TabsTrigger>
+          )}
+          {!slipsOn && canApprove && (
             <TabsTrigger value="approvals" className="flex items-center gap-1.5">
               <ClipboardCheck className="h-3.5 w-3.5" />Approvals
             </TabsTrigger>
           )}
-          {canViewAll && (
+          {!slipsOn && canViewAll && (
             <TabsTrigger value="all-books" className="flex items-center gap-1.5">
               <Users className="h-3.5 w-3.5" />All Books
             </TabsTrigger>
@@ -99,21 +109,27 @@ function PettyCashContent() {
             <CashDesk />
           </TabsContent>
         )}
-        <TabsContent value="my-book" className="mt-6">
-          <MyBookTab />
-        </TabsContent>
-        <TabsContent value="requests" className="mt-6">
-          <RequestsTab />
-        </TabsContent>
-        <TabsContent value="entries" className="mt-6">
-          <EntriesTab />
-        </TabsContent>
-        {canApprove && (
+        {!slipsOn && (
+          <TabsContent value="my-book" className="mt-6">
+            <MyBookTab />
+          </TabsContent>
+        )}
+        {!slipsOn && (
+          <TabsContent value="requests" className="mt-6">
+            <RequestsTab />
+          </TabsContent>
+        )}
+        {!slipsOn && (
+          <TabsContent value="entries" className="mt-6">
+            <EntriesTab />
+          </TabsContent>
+        )}
+        {!slipsOn && canApprove && (
           <TabsContent value="approvals" className="mt-6">
             <ApprovalsTab userRole={userRole!} />
           </TabsContent>
         )}
-        {canViewAll && (
+        {!slipsOn && canViewAll && (
           <TabsContent value="all-books" className="mt-6">
             <AllBooksTab />
           </TabsContent>

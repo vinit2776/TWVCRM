@@ -770,3 +770,15 @@ Once `tally_delivered_at` is set (by `inbox-send`), calling `inbox-send` again r
 ## Deposits tab: order and search
 
 The list shows the newest payment first (switchable to oldest first). Search matches company, contact person, contract number, proposal number and payment reference. `?tab=deposits&status=open|closed&q=<text>` opens the tab already searched; the ⌘K search (`GET /api/search`) links here.
+
+## Search across the inbox
+
+The box above the two tabs searches pending and closed invoices, booking invoices, pending and accounted deposits, and reported payments, and shows them in groups. Picking a result opens that list, filtered to it. It is the only search box on the page; a list narrowed by a result shows a "Showing only … · Clear" label.
+
+## Downloading a deposit receipt
+
+The uploaded Tally receipt is in the private `crm-documents` bucket. It downloads
+from the Accounted list and from the contract page ("Deposit receipts") through
+`GET /api/deposit-receipts/[kind]/[id]`, which signs a five-minute link. Admin,
+manager, accounts, office admin and sales reps can open it. Uploading or
+downloading sends nothing to the customer.

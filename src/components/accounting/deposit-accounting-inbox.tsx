@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import {
   Upload, Loader2, ExternalLink, RotateCcw, CheckCircle2, ShieldAlert,
-  Search, ChevronDown, ChevronRight, ArrowUpDown, Link2, Banknote, FileWarning,
+  ChevronDown, ChevronRight, ArrowUpDown, Link2, Banknote, FileWarning,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,9 +12,10 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate, formatCurrency } from "@/lib/utils";
+import { depositReceiptHref } from "@/lib/deposit-receipt-files";
+import { ShowingOnly } from "./showing-only";
 import { DEPOSIT_TOPUP_CATEGORY_LABELS, type DepositInboxRow } from "@/types";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
 import { InboxQueryButton } from "@/components/queries/inbox-query-button";
@@ -41,16 +42,10 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
   const [uploadTarget, setUploadTarget] = useState<DepositInboxRow | null>(null);
   const [reopenTarget, setReopenTarget] = useState<DepositInboxRow | null>(null);
   const [search, setSearch] = useState(initialSearch);
-  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
-  const [expanded, setExpanded] = useState<string | null>(null);
+    const [expanded, setExpanded] = useState<string | null>(null);
   // Separate from `expanded` so opening a query thread doesn't collapse the
   // verification details someone is reading while they type the question.
   const [queryOpen, setQueryOpen] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handle = setTimeout(() => setDebouncedSearch(search), 250);
-    return () => clearTimeout(handle);
-  }, [search]);
 
   const load = useCallback(async (tab: "open" | "closed", q: string) => {
     setLoading(true);
@@ -67,7 +62,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
     }
   }, [onOpenCountChange]);
 
-  useEffect(() => { load(subTab, debouncedSearch); }, [subTab, debouncedSearch, load]);
+  useEffect(() => { load(subTab, search); }, [subTab, search, load]);
 
   const isAdmin = currentUserRole === "admin";
 
@@ -97,15 +92,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
           <ArrowUpDown className="h-3.5 w-3.5" />
           {oldestFirst ? "Oldest first" : "Newest first"}
         </Button>
-        <div className="relative ml-auto min-w-[240px] flex-1 max-w-sm">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search company, person, contract #, proposal #, reference…"
-            className="pl-8 h-9"
-          />
-        </div>
+        {search && <ShowingOnly term={search} onClear={() => setSearch("")} />}
       </div>
 
       {loading && rows === null ? (
@@ -210,7 +197,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
                       <div className="flex items-center gap-1.5">
                         {row.proof_path && (
                           <Button size="sm" variant="ghost" className="h-8 gap-1" asChild>
-                            <a href={row.proof_path} target="_blank" rel="noopener noreferrer">
+                            <a href={depositReceiptHref(row.kind, row.id)}>
                               <ExternalLink className="h-3.5 w-3.5" /> Receipt
                             </a>
                           </Button>
@@ -235,7 +222,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
                       // A deposit row is a proposal; a top-up is its own table.
                       entityType={row.kind === "topup" ? "deposit_topup" : "proposal_deposit"}
                       entityId={row.kind === "part" ? (row.proposal_id as string) : row.id}
-                      onChanged={() => load(subTab, debouncedSearch)}
+                      onChanged={() => load(subTab, search)}
                     />
                   </div>
                 )}
@@ -249,14 +236,14 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
         <UploadReceiptDialog
           row={uploadTarget}
           onClose={() => setUploadTarget(null)}
-          onDone={() => { setUploadTarget(null); load(subTab, debouncedSearch); }}
+          onDone={() => { setUploadTarget(null); load(subTab, search); }}
         />
       )}
       {reopenTarget && (
         <ReopenDialog
           row={reopenTarget}
           onClose={() => setReopenTarget(null)}
-          onDone={() => { setReopenTarget(null); load(subTab, debouncedSearch); }}
+          onDone={() => { setReopenTarget(null); load(subTab, search); }}
         />
       )}
     </div>

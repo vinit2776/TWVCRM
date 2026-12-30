@@ -1,10 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { Wallet } from "lucide-react";
+import { Search, Wallet, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { TallyInboxClient } from "@/components/accounting/tally-inbox-client";
 import { DepositAccountingInbox } from "@/components/accounting/deposit-accounting-inbox";
+import { InboxSearchResultsList } from "@/components/accounting/inbox-search";
+import type { InboxTarget } from "@/lib/inbox-search";
 
 interface Props {
   flagEnabled: boolean;
@@ -26,12 +28,47 @@ type TopTab = "billing" | "deposits";
 export function InboxTabs({ flagEnabled, currentUserRole, initialTab = "billing", depositStatus, depositSearch }: Props) {
   const [tab, setTab] = useState<TopTab>(initialTab);
   const [depositOpenCount, setDepositOpenCount] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  // The search result last opened. The nonce remounts the list so the same result can be picked twice.
+  const [picked, setPicked] = useState<{ target: InboxTarget; nonce: number } | null>(null);
+  const searching = query.trim().length >= 2;
+
+  const open = (target: InboxTarget) => {
+    setPicked((p) => ({ target, nonce: (p?.nonce ?? 0) + 1 }));
+    setTab(target.tab);
+    setQuery("");
+  };
+  const billing = picked?.target.tab === "billing" ? picked.target : undefined;
+  const deposit = picked?.target.tab === "deposits" ? picked.target : undefined;
 
   return (
     <div>
+      <div className="relative mb-4">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+          placeholder="Search the whole Tally Inbox: name, company, phone, invoice, booking, proposal or contract number…"
+          aria-label="Search the whole Tally Inbox"
+          className="w-full rounded-lg border py-2 pl-9 pr-9 text-sm focus:outline-none focus:ring-2 focus:ring-ring/30"
+        />
+        {query && (
+          <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      {searching && (
+        <InboxSearchResultsList term={query.trim()} currentUserRole={currentUserRole} onPick={open} />
+      )}
+      {/* Hidden, not unmounted, so a half-filled upload form survives a search. */}
+      <div className={searching ? "hidden" : undefined}>
       <div className="flex items-center gap-2 mb-6 border-b">
         <button
-          onClick={() => setTab("billing")}
+          onClick={() => { setTab("billing"); setPicked(null); }}
           className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
             tab === "billing"
               ? "border-primary text-foreground"
@@ -41,7 +78,7 @@ export function InboxTabs({ flagEnabled, currentUserRole, initialTab = "billing"
           Billing Handoff
         </button>
         <button
-          onClick={() => setTab("deposits")}
+          onClick={() => { setTab("deposits"); setPicked(null); }}
           className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${
             tab === "deposits"
               ? "border-violet-500 text-violet-700"
@@ -71,16 +108,18 @@ export function InboxTabs({ flagEnabled, currentUserRole, initialTab = "billing"
             </p>
           </div>
         ) : (
-          <TallyInboxClient />
+          <TallyInboxClient key={billing ? picked!.nonce : "list"} start={billing} />
         )
       ) : (
         <DepositAccountingInbox
+          key={deposit ? picked!.nonce : "list"}
           currentUserRole={currentUserRole}
           onOpenCountChange={setDepositOpenCount}
-          initialTab={depositStatus}
-          initialSearch={depositSearch}
+          initialTab={deposit?.status ?? depositStatus}
+          initialSearch={deposit?.search ?? depositSearch}
         />
       )}
+      </div>
     </div>
   );
 }

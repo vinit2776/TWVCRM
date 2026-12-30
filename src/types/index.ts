@@ -1038,6 +1038,7 @@ export interface DepositInboxRow {
   party_name: string;
   /** The person on the lead, when the party is a company. */
   contact_name?: string | null;
+  contact_phone?: string | null;
   contract_number?: string | null;
   proposal_number?: string | null;
   category?: DepositTopupCategory | null;

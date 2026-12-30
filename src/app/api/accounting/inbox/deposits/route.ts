@@ -4,6 +4,7 @@ import { isInboxRole } from "@/lib/tally-handoff";
 import type { DepositInboxRow, DepositTopupCategory } from "@/types";
 import { requiredDeposit } from "@/lib/deposit-instalments";
 import { pickContractNumber } from "@/lib/global-search";
+import { inboxMatches } from "@/lib/inbox-search";
 
 /**
  * GET /api/accounting/inbox/deposits?tab=open|closed&q=<search>
@@ -18,6 +19,8 @@ export const dynamic = "force-dynamic";
 function personName(lead: { first_name?: string; last_name?: string } | null) {
   return [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || null;
 }
+
+const phoneOf = (lead: { phone?: string } | null | undefined) => lead?.phone ?? null;
 
 function partyName(lead: { first_name?: string; last_name?: string; company?: string } | null) {
   if (!lead) return "(unknown party)";
@@ -84,7 +87,7 @@ export async function GET(request: NextRequest) {
       deposit_payment_screenshot_url, deposit_razorpay_link_id, deposit_razorpay_link_url,
       deposit_settled_at, deposit_settlement_id, deposit_internal_notes,
       deposit_accounted, deposit_accounted_at, deposit_accounted_by, deposit_accounted_proof_path,
-      lead:leads!proposals_lead_id_fkey(first_name, last_name, company),
+      lead:leads!proposals_lead_id_fkey(first_name, last_name, company, phone),
       contract:contracts!contracts_proposal_id_fkey(contract_number, status)
     `)
     .eq("deposit_payment_status", "paid")
@@ -100,7 +103,7 @@ export async function GET(request: NextRequest) {
       accounted, accounted_at, accounted_by, accounted_proof_path,
       contract:contracts!deposit_topups_contract_id_fkey(
         contract_number,
-        lead:leads!contracts_lead_id_fkey(first_name, last_name, company)
+        lead:leads!contracts_lead_id_fkey(first_name, last_name, company, phone)
       )
     `)
     .eq("status", "paid")
@@ -128,7 +131,7 @@ export async function GET(request: NextRequest) {
     ? (await admin
         .from("proposals")
         .select(`id, proposal_number, security_deposit_amount, deposit_exception_amount, deposit_credit_amount, deposit_internal_notes,
-          lead:leads!proposals_lead_id_fkey(first_name, last_name, company),
+          lead:leads!proposals_lead_id_fkey(first_name, last_name, company, phone),
           contract:contracts!contracts_proposal_id_fkey(contract_number, status)`)
         .in("id", partProposalIds)).data || []
     : [];
@@ -153,6 +156,7 @@ export async function GET(request: NextRequest) {
         party_name: partyName(lead),
         contract_number: pickContractNumber(p.contract),
         contact_name: personName(lead),
+        contact_phone: phoneOf(lead),
         proposal_number: p.proposal_number,
         part_seq: partNo.get(r.id) ?? r.seq,
         parts_known: knownByProposal.get(r.proposal_id) ?? 1,
@@ -198,6 +202,7 @@ export async function GET(request: NextRequest) {
         party_name: partyName(lead),
         contract_number: pickContractNumber(d.contract),
         contact_name: personName(lead),
+        contact_phone: phoneOf(lead),
         proposal_number: d.proposal_number,
         amount: d.deposit_payment_amount == null ? null : Number(d.deposit_payment_amount),
         expected_amount: d.security_deposit_amount == null ? null : Math.max(0,
@@ -230,6 +235,7 @@ export async function GET(request: NextRequest) {
         kind: "topup",
         party_name: partyName(contract?.lead ?? null),
         contact_name: personName(contract?.lead ?? null),
+        contact_phone: phoneOf(contract?.lead),
         contract_number: contract?.contract_number ?? null,
         category: t.category as DepositTopupCategory,
         internal_note: t.category_note,
@@ -250,8 +256,7 @@ export async function GET(request: NextRequest) {
       };
     }),
   ]
-    .filter((r) => !q || [r.party_name, r.contact_name, r.contract_number, r.proposal_number, r.payment_reference]
-      .some((f) => f?.toLowerCase().includes(q)))
+    .filter((r) => inboxMatches([r.party_name, r.contact_name, r.contract_number, r.proposal_number, r.payment_reference, r.contact_phone], q))
     .sort((a, b) => {
       const aTime = new Date((tab === "closed" ? (a.accounted_at || a.paid_at) : a.paid_at) || 0).getTime();
       const bTime = new Date((tab === "closed" ? (b.accounted_at || b.paid_at) : b.paid_at) || 0).getTime();
