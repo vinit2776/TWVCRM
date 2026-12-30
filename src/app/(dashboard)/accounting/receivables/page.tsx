@@ -356,6 +356,7 @@ function panelCustomer(all: ReceivableRow[], key: string, saved: Record<string, 
         daysOverdue: r.days_overdue,
         balance: r.balance_due,
         pdfHref: pdfHrefOf(r),
+        chaseable: !r.cancellation_requested_at,
       };
     }),
   };
@@ -468,6 +469,7 @@ export default function AccountsReceivablePage() {
   const [avgDays, setAvgDays] = useState<Record<string, number>>({});
   const [savedContacts, setSavedContacts] = useState<Record<string, CustomerContacts>>({});
   const [panelKey, setPanelKey] = useState<string | null>(null);
+  const [canEmail, setCanEmail] = useState(false);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterKey>("all");
   const [search, setSearch] = useState("");
@@ -604,6 +606,7 @@ export default function AccountsReceivablePage() {
       .then((res) => res.json())
       .then((me) => {
         setCanRecordPayment(canRecordPayments(me.role));
+        setCanEmail(["admin", "manager", "accounts"].includes(me.role));
         setCanConvertPi(canOverridePiToGst(me.role));
         setCanCancel(canCancelInvoice(me.role));
       })
@@ -1661,7 +1664,7 @@ export default function AccountsReceivablePage() {
         />
       )}
 
-      <CustomerPanel customer={panel} onClose={() => setPanelKey(null)} onChanged={load} />
+      <CustomerPanel customer={panel} canEmail={canEmail} onClose={() => setPanelKey(null)} onChanged={load} />
 
       <Dialog open={!!resendRow} onOpenChange={(o) => !o && setResendRow(null)}>
         <DialogContent>

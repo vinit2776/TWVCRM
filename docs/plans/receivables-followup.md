@@ -5,7 +5,7 @@ Mock: `mock-receivables-followup.html` (sample data).
 
 ## Status
 
-Step 1 (contacts, billing emails, customer panel, ageing grouped by customer) is built on `feat/receivables-contacts`. Later steps are not built. The clickable mock is not in the repository.
+Step 1 (contacts, billing emails, customer panel, ageing grouped by customer) is built on `feat/receivables-contacts`. Step 2 (follow-up email from the customer panel, `POST /api/accounting/receivables/follow-up`) is built on `feat/receivables-followup-email`. It offers templates, recipients, editable text, invoice PDFs, an optional statement of account and a logged send; it does not yet have the call log, the per-invoice button or the draft-from-call-outcome tick box. Later steps are not built. The clickable mock is not in the repository.
 
 ## Problem
 

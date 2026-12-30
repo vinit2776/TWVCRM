@@ -21,6 +21,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { FOLLOW_UP_MARKER } from "@/lib/follow-up-email";
 import { resolveAttachmentUrls } from "@/lib/communications-log";
 import type { CommunicationLogEntry } from "@/types";
 
@@ -29,7 +30,7 @@ export const dynamic = "force-dynamic";
 interface CommEvent {
   kind: "proforma_sent" | "gst_invoice_sent" | "reminder_sent" | "payment_received"
     | "proposal_deposit_paid" | "proposal_prorata_paid"
-    | "statement_finalized" | "statement_voided" | "gst_invoice_uploaded"
+    | "follow_up_sent" | "statement_finalized" | "statement_voided" | "gst_invoice_uploaded"
     | "contract_payment_received";
   occurred_at: string;
   statement_id: string;
@@ -233,6 +234,8 @@ export async function GET(
     let bestDiff = Infinity;
     for (const entry of commsLogEntries) {
       if (entry.entity_id !== statementId) continue;
+      // A follow-up is its own event, not the content of an invoice send.
+      if (entry.body.startsWith(FOLLOW_UP_MARKER)) continue;
       const subjectIsProforma = (entry.subject || "").startsWith("Proforma Invoice");
       if (subjectIsProforma !== isProforma) continue;
       const diff = Math.abs(new Date(entry.created_at).getTime() - sentMs);
@@ -256,6 +259,22 @@ export async function GET(
       recipient: row.recipient,
       status: row.status as "sent" | "failed",
       commLogEntry: findMatchingCommLog(row.billing_statement_id, row.send_type, row.sent_at),
+    });
+  }
+
+  for (const entry of commsLogEntries) {
+    if (!entry.body.startsWith(FOLLOW_UP_MARKER)) continue;
+    const meta = statementMeta.get(entry.entity_id);
+    events.push({
+      kind: "follow_up_sent",
+      occurred_at: entry.created_at,
+      statement_id: entry.entity_id,
+      statement_number: meta?.statement_number ?? null,
+      contract_number: meta?.contract_number ?? null,
+      detail: `Follow-up email: ${entry.subject ?? ""}`,
+      recipient: entry.recipient,
+      status: entry.status as "sent" | "failed",
+      commLogEntry: entry,
     });
   }
 

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { FollowUpComposer } from "@/components/accounting/follow-up-composer";
 import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
 import { bestContact, whatsappUrl, type PartyContact } from "@/lib/receivable-contacts";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -28,6 +29,8 @@ export interface PanelInvoice {
   balance: number;
   /** Null when there is no document yet (GST invoice pending). */
   pdfHref: string | null;
+  /** False when it must not be chased, e.g. cancellation requested. */
+  chaseable: boolean;
 }
 
 export interface PanelCustomer {
@@ -62,10 +65,12 @@ async function send(url: string, method: "POST" | "PATCH", body: unknown) {
 
 export function CustomerPanel({
   customer,
+  canEmail,
   onClose,
   onChanged,
 }: {
   customer: PanelCustomer | null;
+  canEmail: boolean;
   onClose: () => void;
   onChanged: () => Promise<unknown> | void;
 }) {
@@ -77,7 +82,7 @@ export function CustomerPanel({
         className="flex w-full flex-col overflow-hidden p-0 sm:max-w-xl [&>button]:hidden"
       >
         {/* Keyed so half-typed input never carries over to another customer. */}
-        {customer && <PanelBody key={customer.key} customer={customer} onClose={onClose} onChanged={onChanged} />}
+        {customer && <PanelBody key={customer.key} customer={customer} canEmail={canEmail} onClose={onClose} onChanged={onChanged} />}
       </SheetContent>
     </Sheet>
   );
@@ -85,14 +90,17 @@ export function CustomerPanel({
 
 function PanelBody({
   customer,
+  canEmail,
   onClose,
   onChanged,
 }: {
   customer: PanelCustomer;
+  canEmail: boolean;
   onClose: () => void;
   onChanged: () => Promise<unknown> | void;
 }) {
   const [tab, setTab] = useState("contacts");
+  const [composing, setComposing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [billing, setBilling] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
@@ -164,6 +172,23 @@ function PanelBody({
     if (ok) setFixKey(null);
   }
 
+  if (composing) {
+    return (
+      <FollowUpComposer
+        customer={customer}
+        contactName={(call ?? contacts[0])?.name ?? ""}
+        onBack={() => setComposing(false)}
+        onSent={onChanged}
+      />
+    );
+  }
+
+  const emailButton = canEmail && invoices.some((i) => i.chaseable) && (
+    <Button variant="outline" className="flex-1 min-w-0 min-h-10 px-2" onClick={() => setComposing(true)}>
+      <Mail className="h-4 w-4 mr-1" /> Email
+    </Button>
+  );
+
   return (
     <>
       <div className="border-b px-4 pt-4">
@@ -193,15 +218,14 @@ function PanelBody({
                 <Button asChild variant="outline" className="flex-1 min-w-0 min-h-10 px-2">
                   <a href={whatsappUrl(call.phone)} target="_blank" rel="noreferrer"><MessageCircle className="h-4 w-4 mr-1" /> WhatsApp</a>
                 </Button>
-                {(call.email || customer.primaryEmail) && (
-                  <Button asChild variant="outline" className="flex-1 min-w-0 min-h-10 px-2">
-                    <a href={`mailto:${call.email || customer.primaryEmail}`}><Mail className="h-4 w-4 mr-1" /> Email</a>
-                  </Button>
-                )}
+                {emailButton}
               </div>
             </>
           ) : (
-            <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">No phone number on file</Badge>
+            <>
+              <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">No phone number on file</Badge>
+              {emailButton && <div className="mt-2 flex">{emailButton}</div>}
+            </>
           )}
           {leadId && (
             <div className="mt-2 border-t border-dashed border-teal-200 pt-2 text-xs break-words">

@@ -82,7 +82,10 @@ export function buildContacts(
   const out: PartyContact[] = [];
 
   if (main) {
-    const name = [clean(main.first_name), clean(main.last_name)].filter(Boolean).join(" ") || clean(main.company);
+    const first = clean(main.first_name);
+    const last = clean(main.last_name);
+    // Some leads hold the same word in both; "Dear Asha Asha" reads badly.
+    const name = [first, last.toLowerCase() === first.toLowerCase() ? "" : last].filter(Boolean).join(" ") || clean(main.company);
     const phone = clean(main.mobile) || clean(main.phone);
     const email = clean(main.email);
     if (name || phone || email) {
