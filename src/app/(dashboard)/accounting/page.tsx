@@ -9,9 +9,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
-import { PettyCashIssuance } from "@/components/accounting/petty-cash-issuance";
 import { PettyCashBoxPanel } from "@/components/accounting/petty-cash-box-panel";
-import { PettyCashRequestsPanel } from "@/components/accounting/petty-cash-requests-panel";
 import { StaffClaimsPanel } from "@/components/accounting/staff-claims-panel";
 import TdsPayablePage from "./tds/page";
 import {
@@ -647,7 +645,7 @@ export default function AccountingPage() {
           {
             number: 6,
             title: "Petty cash",
-            description: "Approved petty cash fund requests appear at the top of Vendor Payments. Pay them, enter the payment reference and confirm. The Petty Cash tab is for second approvals of large expenses.",
+            description: "The petty cash box is at the top of Vendor Payments: pay approved box top-ups and money owed to staff there.",
           },
         ]}
         tip="If a vendor's email is missing, a banner will prompt you to add it before recording payment — confirmations can't be sent without it."
@@ -663,9 +661,6 @@ export default function AccountingPage() {
                 {vendorBills.filter((b) => b.payment_status !== "paid").length}
               </span>
             )}
-          </TabsTrigger>
-          <TabsTrigger value="petty-cash">
-            <Banknote className="h-3.5 w-3.5 mr-1" />Petty Cash
           </TabsTrigger>
           <TabsTrigger value="tds">
             <FileText className="h-3.5 w-3.5 mr-1" />TDS Payable
@@ -685,7 +680,6 @@ export default function AccountingPage() {
         {/* ── Vendor Payments ──────────────────────────────────────────── */}
         <TabsContent value="vendor-payments" className="mt-4">
           <PettyCashBoxPanel role={currentUserRole} />
-          <PettyCashRequestsPanel role={currentUserRole} />
           <StaffClaimsPanel role={currentUserRole} />
           <ExitSettlementsPanel />
           <DepositRefundsPanel role={currentUserRole} />
@@ -1550,11 +1544,6 @@ export default function AccountingPage() {
               )}
             </div>
           )}
-        </TabsContent>
-
-        {/* ── Petty Cash ───────────────────────────────────────────────── */}
-        <TabsContent value="petty-cash" className="mt-4">
-          <PettyCashIssuance />
         </TabsContent>
 
         {/* ── TDS Payable ──────────────────────────────────────────────── */}

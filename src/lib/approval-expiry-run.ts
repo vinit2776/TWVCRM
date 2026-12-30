@@ -297,73 +297,6 @@ async function expireLeave(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
   return done();
 }
 
-/**
- * PATCH /api/petty-cash/requests/[id], reject. The route also writes a
- * petty_cash_approvals row, but its approver_id is NOT NULL and there is no
- * system user, so the expiry leaves that history row out.
- */
-async function expirePettyRequest(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
-  const r = await readOne(ctx.admin, "petty_cash_requests", "id, status, created_by, request_number", t.id);
-  if (!r) return skip("No longer exists");
-  if (r.status !== "pending") return ALREADY;
-  if (ctx.dryRun) return WOULD;
-
-  const res = await ctx.admin
-    .from("petty_cash_requests")
-    .update({ status: "rejected", approved_by: null, approved_at: ctx.now, rejection_note: EXPIRY_REASON })
-    .eq("id", t.id)
-    .eq("status", "pending")
-    .select("id");
-  if (!changed(res, "petty_cash_requests")) return ALREADY;
-
-  await audit(ctx, "pc_request", t.id, "update", { status: { old: "pending", new: "rejected" }, rejection_note: { old: null, new: EXPIRY_REASON } });
-  await tell({
-    requesterId: s(r.created_by) || null,
-    thing: "Petty cash fund request",
-    reference: s(r.request_number, "request"),
-    type: "petty_cash_request_rejected",
-    url: "/petty-cash?tab=requests",
-    entityType: "pc_request",
-    entityId: t.id,
-  });
-  return done("no approval-history row (needs a user)");
-}
-
-/**
- * PATCH /api/petty-cash/entries/[id], reject. The route goes through
- * pc_reject_entry, which also inserts a petty_cash_approvals row whose
- * approver_id is NOT NULL; with no system user the expiry makes the same status
- * change directly, guarded on the stage it read. A resubmit then restarts at the
- * manager stage (no recorded rejecting level).
- */
-async function expirePettyEntry(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
-  const r = await readOne(ctx.admin, "petty_cash_entries", "id, status, submitted_by, entry_number", t.id);
-  if (!r) return skip("No longer exists");
-  const stage = s(r.status);
-  if (stage !== "pending_manager" && stage !== "pending_admin") return ALREADY;
-  if (ctx.dryRun) return WOULD;
-
-  const res = await ctx.admin
-    .from("petty_cash_entries")
-    .update({ status: "rejected", rejection_note: EXPIRY_REASON })
-    .eq("id", t.id)
-    .eq("status", stage)
-    .select("id");
-  if (!changed(res, "petty_cash_entries")) return ALREADY;
-
-  await audit(ctx, "pc_entry", t.id, "update", { status: { old: stage, new: "rejected" } });
-  await tell({
-    requesterId: s(r.submitted_by) || null,
-    thing: "Petty cash expense",
-    reference: s(r.entry_number, "expense"),
-    type: "petty_cash_rejected",
-    url: "/petty-cash?tab=entries",
-    entityType: "pc_entry",
-    entityId: t.id,
-  });
-  return done("no approval-history row (needs a user)");
-}
-
 /** PATCH /api/refund-requests/[id]/reject: the payment is now kept, so the booking needs a GST invoice. */
 async function expireRefund(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
   const r = await readOne(ctx.admin, "refund_requests", "id, status, booking_id, requested_by, bookings(booking_number)", t.id);
@@ -600,8 +533,6 @@ const EXPIRE: Record<ExpirableKind, (ctx: Ctx, t: ExpiryTarget) => Promise<Expir
   stock_transfer: expireStockTransfer,
   electricity_bill: expireElectricityBill,
   leave: expireLeave,
-  petty_request: expirePettyRequest,
-  petty_entry: expirePettyEntry,
   refund: expireRefund,
   exit_settlement: expireExitSettlement,
   exit_claims: expireExitClaims,

@@ -10,7 +10,7 @@ import { AGING_ESCALATE_HOURS } from "@/lib/tally-handoff";
  * weeks out) never becomes an item at all.
  */
 
-export type QueueType = "inv" | "pay" | "qry" | "ven" | "pet" | "tds";
+export type QueueType = "inv" | "pay" | "qry" | "ven" | "tds";
 export type QueueUrgency = "overdue" | "today";
 
 export interface QueueItem {
@@ -32,14 +32,11 @@ export const QUEUE_TYPES: Record<QueueType, { label: string; color: string; acti
   pay: { label: "Payment to verify", color: "#1D9E75", action: "Verify" },
   qry: { label: "Query", color: "#639922", action: "Reply" },
   ven: { label: "Vendor bill", color: "#D4537E", action: "Pay" },
-  pet: { label: "Petty cash", color: "#888780", action: "Review" },
   tds: { label: "TDS", color: "#D8861E", action: "Open" },
 };
 
-export const QUEUE_TYPE_ORDER: QueueType[] = ["inv", "pay", "qry", "ven", "pet", "tds"];
+export const QUEUE_TYPE_ORDER: QueueType[] = ["inv", "pay", "qry", "ven", "tds"];
 
-/** Petty cash only records created_at, so age since creation stands in for time spent waiting. */
-export const PETTY_CASH_OVERDUE_DAYS = 2;
 /** A TDS month enters the queue this many days before its deposit date. */
 export const TDS_LEAD_DAYS = 7;
 

@@ -34,7 +34,6 @@ export interface PaidOptions {
   viewer_id: string;
   threshold: number;
   /** Cash slips on: company cash goes on the slip, so it cannot be recorded here. */
-  slips_on?: boolean;
 }
 
 export interface PaidRecord {
@@ -293,7 +292,7 @@ export function RecordPaidForm({
         {field("Whose money",
           <Select value={paidBy} onValueChange={setPaidBy}>
             <SelectTrigger className="w-full" aria-label="Whose money"><SelectValue /></SelectTrigger>
-            <SelectContent>{PAID_BY.filter((p) => !(options.slips_on && p === "petty_cash")).map((p) => <SelectItem key={p} value={p}>{PAID_BY_LABELS[p]}</SelectItem>)}</SelectContent>
+            <SelectContent>{PAID_BY.filter((p) => p !== "petty_cash").map((p) => <SelectItem key={p} value={p}>{PAID_BY_LABELS[p]}</SelectItem>)}</SelectContent>
           </Select>)}
         {paidBy === "staff" && field("Who paid (to be repaid)",
           <Select value={staffId} onValueChange={setStaffId}>

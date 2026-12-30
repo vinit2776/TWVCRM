@@ -10,7 +10,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ClaimForm } from "@/components/facility/task-spend-claim";
-import { PettyForm } from "@/components/facility/task-spend-petty";
 import { UseCashForm, type OpenSlip } from "@/components/facility/task-spend-cash";
 import { PaidDetails, RecordPaidForm, type PaidOptions, type PaidRecord } from "@/components/facility/task-spend-paid";
 import { PROCUREMENT_DEPARTMENT_LABELS } from "@/lib/constants";
@@ -43,7 +42,6 @@ interface SpendRequestView extends PaidRecord {
   po_numbers?: string[];
   bills?: SpendBill[];
   petty?: SpendPettyEntry[];
-  can_pay_petty?: boolean;
   can_use_cash?: boolean;
   petty_remaining?: number;
   state: SpendState;
@@ -308,14 +306,9 @@ function SpendItem({
                 </li>
               );
             }
-            const closed = e.status === "rejected";
             return (
               <li key={e.id}>
-                Petty cash <Link href="/petty-cash" className="font-mono underline">{e.entry_number}</Link> · {formatCurrency(e.amount)} ·{" "}
-                {e.withdrawn_at ? "withdrawn" : e.status === "approved" ? "approved, paid from petty cash" : e.status === "pending_admin" ? "waiting for second approval" : e.status === "rejected" ? "rejected" : "waiting for your manager"}
-                {closed && !e.withdrawn_at && e.rejection_note ? (
-                  <span className="text-red-700"> — {e.rejection_note}. <Link href="/petty-cash" className="underline">Fix and resubmit in Petty Cash → My Expenses</Link></span>
-                ) : null}
+                Old petty cash book <span className="font-mono">{e.entry_number}</span> · {formatCurrency(e.amount)} · paid
               </li>
             );
           })}
@@ -326,23 +319,6 @@ function SpendItem({
           onClick={() => send(`/api/facility/issues/${issueId}/spend/paid`, { action: "withdraw_claim", pr_id: r.id }, "Claim withdrawn")}>
           Withdraw this claim (entered by mistake)
         </Button>
-      )}
-      {r.can_pay_petty && !claiming && (
-        payingPetty ? (
-          <PettyForm
-            prId={r.id}
-            prNumber={r.pr_number}
-            remaining={Number(r.petty_remaining ?? r.total_estimated_amount)}
-            defaultDescription={title}
-            onClose={() => setPayingPetty(false)}
-            onSaved={async () => { setPayingPetty(false); await onChanged(); }}
-          />
-        ) : (
-          <div className="space-y-1">
-            <Button size="sm" variant="outline" onClick={() => setPayingPetty(true)}>Pay from petty cash</Button>
-            <p className="text-xs text-muted-foreground">Log it in your petty cash with the bill; your manager approves it there.</p>
-          </div>
-        )
       )}
       {r.can_use_cash && !claiming && (
         payingPetty ? (
