@@ -12,9 +12,8 @@ import { formatCurrency, formatDate } from "@/lib/utils";
  * and the people you can give to.
  */
 export async function GET(request: NextRequest) {
-  const ctx = await slipContext({ allowDisabled: true });
+  const ctx = await slipContext();
   if (ctx instanceof NextResponse) return ctx;
-  if (!ctx.settings.enabled) return NextResponse.json({ enabled: false });
 
   const all = new URL(request.url).searchParams.get("scope") === "all";
   if (all && !canHandleCash(ctx.user.role)) return NextResponse.json({ error: "Not allowed" }, { status: 403 });

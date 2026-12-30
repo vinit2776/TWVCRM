@@ -449,33 +449,6 @@ export async function loadWaitingForMe(
     ),
   );
 
-  // 10. Petty cash fund requests — admin, never your own.
-  if (isAdmin)
-    jobs.push(
-      kind(
-        "petty_request",
-        () =>
-          admin
-            .from("petty_cash_requests")
-            .select("id, submitted_at, request_number, amount_requested, purpose, created_by, created_at, creator:users!petty_cash_requests_created_by_fkey(full_name)")
-            .eq("status", "pending")
-            .order("created_at", { ascending: true })
-            .limit(100),
-        (rows) =>
-          rows
-            .filter((r) => r.created_by !== user.id)
-            .map((r) => mk("petty_request", "Petty cash fund", r.id, `${str(r.request_number, "Request")} — fund request`, inr(r.amount_requested), "/petty-cash?tab=approvals", r.created_at, false, {
-              approve: patch(`/api/petty-cash/requests/${r.id}`, { action: "approve" }),
-              reject: { request: patch(`/api/petty-cash/requests/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 1 },
-            }, undefined, {
-              ...clock(r),
-              purpose: join(r.purpose),
-              requested_by: nameOf(r.creator),
-              amount: num(r.amount_requested),
-            })),
-      ),
-    );
-
   // 10b. Petty cash slips past the monthly limit — admin, including ones they raised; never their own money.
   if (isAdmin)
     jobs.push(
@@ -590,33 +563,6 @@ export async function loadWaitingForMe(
           ),
       ),
     );
-
-  // 11. Petty cash expenses: managers take the first step, admin both. Never your own.
-  jobs.push(
-    kind(
-      "petty_entry",
-      () =>
-        admin
-          .from("petty_cash_entries")
-          .select("id, submitted_at, entry_number, amount, description, date, status, submitted_by, created_at, submitter:users!petty_cash_entries_submitted_by_fkey(full_name)")
-          .in("status", isAdmin ? ["pending_manager", "pending_admin"] : ["pending_manager"])
-          .order("created_at", { ascending: true })
-          .limit(100),
-      (rows) =>
-        rows
-          .filter((r) => r.submitted_by !== user.id)
-          .map((r) => mk("petty_entry", "Petty cash expense", r.id, `${str(r.entry_number, "Expense")} — approval needed`, inr(r.amount), "/petty-cash?tab=approvals", r.created_at, false, {
-            approve: patch(`/api/petty-cash/entries/${r.id}`, { action: "approve" }),
-            reject: { request: patch(`/api/petty-cash/entries/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 1 },
-          }, undefined, {
-            ...clock(r),
-            purpose: join(r.description),
-            requested_by: nameOf(r.submitter),
-            amount: num(r.amount),
-            facts: [...fact("Spent on", fmtDate(r.date)), ...fact("Step", r.status === "pending_admin" ? "Final approval" : "First approval")],
-          })),
-    ),
-  );
 
   // 12. Cancellation refunds.
   jobs.push(

@@ -35,11 +35,11 @@ export interface SpendBill {
   payment_batch_date?: string | null;
 }
 
-/** A petty cash expense that pays a task spend with no PO. */
+/** Company cash that pays a task spend with no PO: a cash slip line, or an approved expense from the closed old books. */
 export interface SpendPettyEntry {
   id: string;
   entry_number: string;
-  status: string; // pending_manager | pending_admin | approved | rejected
+  status: string; // approved | pending_slip (a slip line not yet accepted) | rejected
   amount: number;
   rejection_note?: string | null;
   withdrawn_at?: string | null;
@@ -287,22 +287,10 @@ export function spendState(
             contacts: ctx.people.filter((p) => p.role === "accounts"),
           });
         }
-        if (waiting.length > 0) {
-          const first = waiting.find((e) => e.status === "pending_admin") ?? waiting[0];
-          const second = first.status === "pending_admin";
-          return done({
-            bucket: "approved",
-            label: `${amount} · petty cash expense awaiting approval`,
-            tone: "blue",
-            waitingOn: second ? "Accounts or an admin" : "A manager or admin",
-            nextStep: `Approve petty cash expense ${first.entry_number} on the Petty Cash page${second ? " (second approval)" : ""}`,
-            contacts: ctx.people.filter((p) => (second ? p.role === "accounts" || p.role === "admin" : p.role === "manager" || p.role === "admin")),
-          });
-        }
         const paidOut = petty.reduce((n, e) => n + Number(e.amount), 0);
         return done({
           bucket: "paid",
-          label: `₹${paidOut.toLocaleString("en-IN")} of ${amount} · paid from ${petty.some((e) => e.slip) ? "company cash" : "petty cash"}`,
+          label: `₹${paidOut.toLocaleString("en-IN")} of ${amount} · paid from ${petty.some((e) => e.slip) ? "company cash" : "the old petty cash book"}`,
           tone: "green",
           waitingOn: null,
           nextStep: "Nothing to do",

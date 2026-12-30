@@ -192,12 +192,16 @@ const FEATURE_MATRIX: Array<{
     module: "Petty Cash",
     rows: [
       {
-        feature: "View & add petty cash entries",
-        access: { admin: "full", manager: "full", sales_rep: "none", floor_manager: "none", accounts: "none", fms: "none", office_admin: "none", it_team: "none" },
+        feature: "Own spends and claims",
+        access: { admin: "full", manager: "full", sales_rep: "full", floor_manager: "full", accounts: "full", fms: "full", office_admin: "full", it_team: "full" },
       },
       {
-        feature: "Approve entries",
-        access: { admin: "full", manager: "full", sales_rep: "none", floor_manager: "none", accounts: "none", fms: "none", office_admin: "none", it_team: "none" },
+        feature: "Cash desk: give and check cash",
+        access: { admin: "full", manager: "none", sales_rep: "none", floor_manager: "none", accounts: "full", fms: "none", office_admin: "none", it_team: "none" },
+      },
+      {
+        feature: "Approve past the monthly limit",
+        access: { admin: "full", manager: "none", sales_rep: "none", floor_manager: "none", accounts: "none", fms: "none", office_admin: "none", it_team: "none" },
       },
     ],
   },

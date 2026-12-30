@@ -5,7 +5,7 @@ import { slipContext } from "@/lib/petty-cash-slips-server";
 
 /** GET — whether cash slips are switched on (the page decides which tabs to show). */
 export async function GET() {
-  const ctx = await slipContext({ allowDisabled: true });
+  const ctx = await slipContext();
   if (ctx instanceof NextResponse) return ctx;
   return NextResponse.json(ctx.settings);
 }

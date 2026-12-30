@@ -907,8 +907,7 @@ export const ROUTE_GUIDES: RouteEntry[] = [
       flowName: "Petty Cash",
       step: 1,
       totalSteps: 1,
-      hint: "Record small cash expenses here. Each entry needs a receipt category and amount.",
-      roles: ["admin", "manager"],
+      hint: "Add what you spent from company cash, with a photo of the bill, then press Submit.",
     },
   },
 

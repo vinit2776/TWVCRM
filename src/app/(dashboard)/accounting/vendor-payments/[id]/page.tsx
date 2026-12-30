@@ -1,6 +1,5 @@
 "use client";
 
-import { useSlips } from "@/components/petty-cash/slips/shared";
 import { billPayableCeiling } from "@/lib/procurement/bill-deductions";
 import { RetiredAmcBanner } from "@/components/procurement/retired-amc-banner";
 import { ChainLockBanner, ChainStatusCard, useChainState } from "@/components/procurement/chain-lock";
@@ -65,12 +64,6 @@ function gstSlabWarning(gstAmount: number, baseAmount: number): string | null {
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 type KycDoc = { label: string; field: string; path: string; signedUrl: string | null };
-
-type PettyCashBook = {
-  id: string;
-  current_balance: number;
-  owner: { id: string; full_name: string; email: string } | null;
-};
 
 type AuditRow = {
   id: string;
@@ -346,25 +339,6 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
     else setSendConfirmation(true);
   }, [payMode]);
 
-  // Fetch petty cash books when cash mode is selected
-  useEffect(() => {
-    const canCash = userRole === "admin" || userRole === "office_admin" || userRole === "accounts";
-    if (payMode !== "cash" || !canCash) {
-      setPettyCashBooks([]);
-      setPettyCashBookId("");
-      return;
-    }
-    const canSeeAll = userRole === "admin" || userRole === "accounts";
-    fetch(`/api/petty-cash/books${canSeeAll ? "?all=true" : ""}`)
-      .then(r => r.json())
-      .then(d => {
-        if (d.data) {
-          setPettyCashBooks(d.data);
-          if (d.data.length === 1) setPettyCashBookId(d.data[0].id);
-        }
-      });
-  }, [payMode, userRole]);
-
   // Inline GST setter (for accounts role when GST wasn't set at approval)
   const [inlineGstAmount, setInlineGstAmount] = useState<string>("");
   const [savingGst, setSavingGst] = useState(false);
@@ -391,11 +365,6 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
   const [auditExpanded, setAuditExpanded] = useState(false);
   const AUDIT_PREVIEW_COUNT = 5;
   const [resendLoading, setResendLoading] = useState(false);
-
-  // Petty cash book selection (when payment mode = cash)
-  const [pettyCashBooks, setPettyCashBooks] = useState<PettyCashBook[]>([]);
-  const [pettyCashBookId, setPettyCashBookId] = useState("");
-  const slips = useSlips("mine");
 
   // Cheque signature flow
   const [signChequeLoading, setSignChequeLoading] = useState(false);
@@ -651,7 +620,6 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
           notes: payNote || null,
           partial_reason: partialReason || null,
           tds: tdsPayload,
-          petty_cash_book_id: payMode === "cash" ? pettyCashBookId || null : null,
         }),
       });
       const data = await res.json();
@@ -1864,25 +1832,10 @@ export default function VendorPaymentDetailPage({ params }: { params: Promise<{ 
                   </SelectContent>
                 </Select>
               </div>
-              {payMode === "cash" && slips.data?.enabled && (
+              {payMode === "cash" && (
                 <p className="col-span-full text-sm text-muted-foreground">
                   This cash comes out of the petty cash box. Do not also give it to someone on a slip.
                 </p>
-              )}
-              {payMode === "cash" && !slips.data?.enabled && pettyCashBooks.length > 0 && (
-                <div className="space-y-1 col-span-2">
-                  <Label>Petty Cash Book to Debit <span className="text-muted-foreground font-normal">(optional)</span></Label>
-                  <Select value={pettyCashBookId} onValueChange={setPettyCashBookId}>
-                    <SelectTrigger><SelectValue placeholder="Select book" /></SelectTrigger>
-                    <SelectContent>
-                      {pettyCashBooks.map(b => (
-                        <SelectItem key={b.id} value={b.id}>
-                          {b.owner?.full_name ?? "Unknown"} · {formatCurrency(b.current_balance)} balance
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
               )}
               <div className="space-y-1">
                 <Label>Reference / UTR / Cheque No.</Label>

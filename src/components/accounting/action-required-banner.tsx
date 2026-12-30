@@ -6,7 +6,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertCircle, Banknote, HandCoins, Receipt, ScrollText, ChevronDown, ChevronUp } from "lucide-react";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
-import type { PettyCashRequest, PettyCashEntry, PaginatedResponse } from "@/types";
 
 interface ContractSummary {
   contract: {
@@ -39,7 +38,7 @@ interface GstEntry {
 
 interface ActionItem {
   id: string;
-  type: "outstanding" | "cash_handover" | "gst_pending" | "pc_issuance" | "pc_expense";
+  type: "outstanding" | "cash_handover" | "gst_pending";
   label: string;
   description: string;
   amount: number;
@@ -54,26 +53,7 @@ interface Props {
 }
 
 export function ActionRequiredBanner({ contracts, cashHandovers, gstEntries, onSwitchTab }: Props) {
-  const [pcRequests, setPcRequests] = useState<PettyCashRequest[]>([]);
-  const [pcEntries, setPcEntries] = useState<PettyCashEntry[]>([]);
   const [expanded, setExpanded] = useState(true);
-
-  const fetchPettyCash = useCallback(async () => {
-    try {
-      const [reqRes, entRes] = await Promise.all([
-        fetch("/api/petty-cash/requests?status=approved&limit=50"),
-        fetch("/api/petty-cash/entries?status=pending_admin&limit=50"),
-      ]);
-      const reqJson: PaginatedResponse<PettyCashRequest> = await reqRes.json();
-      const entJson: PaginatedResponse<PettyCashEntry> = await entRes.json();
-      setPcRequests(reqJson.data || []);
-      setPcEntries(entJson.data || []);
-    } catch {
-      // silent
-    }
-  }, []);
-
-  useEffect(() => { fetchPettyCash(); }, [fetchPettyCash]);
 
   // Build unified action items
   const items: ActionItem[] = [];
@@ -121,48 +101,18 @@ export function ActionRequiredBanner({ contracts, cashHandovers, gstEntries, onS
     }
   }
 
-  // 4. Petty cash requests awaiting issuance
-  for (const r of pcRequests) {
-    const book = r.book as { owner?: { full_name: string } } | undefined;
-    items.push({
-      id: `pc-req-${r.id}`,
-      type: "pc_issuance",
-      label: "Pay Petty Cash",
-      description: `${r.request_number} — ${book?.owner?.full_name || "Unknown"}: ${r.purpose}`,
-      amount: Number(r.amount_requested),
-      tab: "vendor-payments",
-    });
-  }
-
-  // 5. Petty cash expenses pending admin approval
-  for (const e of pcEntries) {
-    const book = e.book as { owner?: { full_name: string } } | undefined;
-    items.push({
-      id: `pc-ent-${e.id}`,
-      type: "pc_expense",
-      label: "Approve Expense",
-      description: `${e.entry_number} — ${book?.owner?.full_name || e.submitter?.full_name || "Unknown"}: ${e.description}`,
-      amount: Number(e.amount),
-      tab: "petty-cash",
-    });
-  }
-
   if (items.length === 0) return null;
 
   const badgeStyles: Record<string, string> = {
     outstanding: "bg-red-50 text-red-700 border-red-200",
     cash_handover: "bg-amber-50 text-amber-700 border-amber-200",
     gst_pending: "bg-purple-50 text-purple-700 border-purple-200",
-    pc_issuance: "bg-orange-50 text-orange-700 border-orange-200",
-    pc_expense: "bg-blue-50 text-blue-700 border-blue-200",
   };
 
   const typeIcons: Record<string, React.ReactNode> = {
     outstanding: <ScrollText className="h-3.5 w-3.5" />,
     cash_handover: <HandCoins className="h-3.5 w-3.5" />,
     gst_pending: <Receipt className="h-3.5 w-3.5" />,
-    pc_issuance: <Banknote className="h-3.5 w-3.5" />,
-    pc_expense: <Banknote className="h-3.5 w-3.5" />,
   };
 
   return (
@@ -171,7 +121,7 @@ export function ActionRequiredBanner({ contracts, cashHandovers, gstEntries, onS
         <div className="flex items-center justify-between">
           <CardTitle className="text-base flex items-center gap-2">
             <AlertCircle className="h-4 w-4 text-orange-500" />
-            Action Required ({items.length}) <InfoTooltip text="Pending tasks: outstanding payments, cash handovers, GST invoices, petty cash. Click an item to go to the relevant tab." side="right" />
+            Action Required ({items.length}) <InfoTooltip text="Pending tasks: outstanding payments, cash handovers, GST invoices. Click an item to go to the relevant tab." side="right" />
           </CardTitle>
           <Button variant="ghost" size="sm" onClick={() => setExpanded(!expanded)}>
             {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}

@@ -12,14 +12,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { createClient } from "@/lib/supabase/client"; // still needed for handleSave
 import { getInitials } from "@/lib/utils";
 import { toast } from "sonner";
-import { User, Mail, Phone, Shield, CreditCard, DoorOpen, FolderOpen, ArrowRight, ShoppingCart, LayoutDashboard, Banknote, AlertTriangle, PieChart, FileText, Sparkles, PenLine, CalendarClock } from "lucide-react";
+import { User, Mail, Phone, Shield, CreditCard, DoorOpen, FolderOpen, ArrowRight, ShoppingCart, LayoutDashboard, AlertTriangle, PieChart, FileText, Sparkles, PenLine, CalendarClock } from "lucide-react";
 import { PaymentGatewaySettings } from "@/components/settings/payment-gateway-settings";
 import { FacilityClassifierSettings } from "@/components/settings/facility-classifier-settings";
 import { LeegalitySettings } from "@/components/settings/leegality-settings";
 import { VoRenewalSettings } from "@/components/settings/vo-renewal-settings";
 import { ProcurementSettings } from "@/components/settings/procurement-settings";
 import { DashboardSettings } from "@/components/settings/dashboard-settings";
-import { PettyCashSettings } from "@/components/settings/petty-cash-settings";
 import { ReorderSettings } from "@/components/settings/reorder-settings";
 import { ProcurementBudgetSettings } from "@/components/settings/procurement-budget-settings";
 import { EInvoiceSettings } from "@/components/settings/e-invoice-settings";
@@ -137,11 +136,6 @@ export default function SettingsPage() {
           {profile.role === "admin" && (
             <TabsTrigger value="dashboard-config" className="justify-start gap-2 px-3 py-2 text-sm">
               <LayoutDashboard className="h-4 w-4 shrink-0" />Dashboard
-            </TabsTrigger>
-          )}
-          {profile.role === "admin" && (
-            <TabsTrigger value="petty-cash" className="justify-start gap-2 px-3 py-2 text-sm">
-              <Banknote className="h-4 w-4 shrink-0" />Petty Cash
             </TabsTrigger>
           )}
           {["admin", "manager"].includes(profile.role) && (
@@ -338,12 +332,6 @@ export default function SettingsPage() {
         {profile.role === "admin" && (
           <TabsContent value="dashboard-config" className="mt-0">
             <DashboardSettings />
-          </TabsContent>
-        )}
-
-        {profile.role === "admin" && (
-          <TabsContent value="petty-cash" className="mt-0">
-            <PettyCashSettings />
           </TabsContent>
         )}
 
