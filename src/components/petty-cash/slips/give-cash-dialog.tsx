@@ -47,7 +47,11 @@ export function GiveCashDialog({
         reference: needsRef ? f.reference.trim() : undefined,
         due_date: f.due,
       });
-      if (slip.status === "waiting_admin") toast.warning(`${slip.slip_number} sent to admin. Do not hand over the money yet.`);
+      if (slip.status === "waiting_admin") {
+        toast.warning(data.viewer.role === "admin"
+          ? `${slip.slip_number} is past the limit. Approve it here or from the approvals icon before handing over the money.`
+          : `${slip.slip_number} sent to admin. Do not hand over the money yet.`);
+      }
       else toast.success(`${slip.slip_number} created.`);
       setF(fresh());
       onOpenChange(false);

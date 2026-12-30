@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
-import { SlipStatusChips, send, useSlips, type SlipsResponse } from "./shared";
+import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
 
 /** Who has company money, how much, since when — and giving more. */
@@ -75,7 +76,10 @@ function Budget({ data, onChanged }: { data: SlipsResponse; onChanged: () => voi
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <p className="text-sm font-medium">This month&apos;s spending limit <span className="font-normal text-muted-foreground">— an allowance, not money in hand</span></p>
-          <p className="text-xs text-muted-foreground">{formatCurrency(used)} of {formatCurrency(limit)} given this month, cash and transfers together</p>
+          <p className="text-xs text-muted-foreground">
+            {formatCurrency(used)} of {formatCurrency(limit)} given this month, cash and transfers together
+            {used > limit && limit > 0 && <strong className="text-amber-700"> · {formatCurrency(used - limit)} over the limit, approved by admin</strong>}
+          </p>
         </div>
         <p><span className="text-2xl font-bold">{formatCurrency(Math.max(0, limit - used))}</span> <span className="text-xs text-muted-foreground">left to give without admin</span></p>
       </div>
@@ -137,12 +141,10 @@ function Waiting({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespo
                     <Button size="sm" variant="outline" className="text-red-600" onClick={() => setRejecting(s)}>Reject</Button>
                   </>
                 ) : (
-                  <>
-                    <span className="max-w-[220px] text-right text-xs text-muted-foreground">{decision.reason}</span>
-                    {s.created_by === data.viewer.id && (
-                      <Button size="sm" variant="ghost" onClick={() => act(s, { action: "cancel" }, "Cancelled.")}>Cancel request</Button>
-                    )}
-                  </>
+                  <span className="max-w-[220px] text-right text-xs text-muted-foreground">{decision.reason}</span>
+                )}
+                {s.created_by === data.viewer.id && (
+                  <Button size="sm" variant="ghost" onClick={() => act(s, { action: "cancel" }, "Cancelled.")}>Cancel request</Button>
                 )}
               </div>
             </div>
@@ -226,6 +228,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       toSend: figures.reduce((t, f) => t + f.toSend, 0),
       sent: figures.reduce((t, f) => t + f.sent, 0),
       overdue: figures.some((f) => f.overdue),
+      lateAmount: figures.reduce((t, f) => t + (f.overdue ? f.toSend : 0), 0),
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
     };
   }).sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(b.toSend > 0) - Number(a.toSend > 0) || (a.since ?? "").localeCompare(b.since ?? ""));
@@ -262,7 +265,12 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 <span>Not sent: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
                 <span className="text-blue-700">To check: {r.sent ? formatCurrency(r.sent) : "—"}</span>
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
-                <span className="inline-flex flex-wrap gap-1">{r.slips.map((s) => <SlipStatusChips key={s.id} slip={s} today={data.today} />)}</span>
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  {r.overdue
+                    ? <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>
+                    : r.toSend > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">Waiting on staff</Badge>}
+                  <span className="text-xs text-muted-foreground">{r.slips.length} slip{r.slips.length === 1 ? "" : "s"}</span>
+                </span>
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}
               </div>
             </div>

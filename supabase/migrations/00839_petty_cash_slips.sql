@@ -131,14 +131,14 @@ BEGIN
     'status', CASE WHEN v_over > 0 THEN 'waiting_admin' ELSE 'with_person' END);
 END $$;
 
--- Admin decision on an over-budget slip. Never your own request or your own money.
+-- Admin decision on an over-budget slip. An admin may approve one they raised, never money for themselves.
 CREATE OR REPLACE FUNCTION pc_decide_slip(p_slip_id UUID, p_admin_id UUID, p_approve BOOLEAN, p_note TEXT)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE v petty_cash_slips%ROWTYPE;
 BEGIN
   SELECT * INTO v FROM petty_cash_slips WHERE id = p_slip_id FOR UPDATE;
   IF NOT FOUND OR v.status <> 'waiting_admin' THEN RAISE EXCEPTION 'SLIP_CHANGED'; END IF;
-  IF p_admin_id = v.created_by OR p_admin_id = v.person_id THEN RAISE EXCEPTION 'SELF_DECIDE'; END IF;
+  IF p_admin_id = v.person_id THEN RAISE EXCEPTION 'SELF_DECIDE'; END IF;
   UPDATE petty_cash_slips SET status = CASE WHEN p_approve THEN 'ready' ELSE 'rejected' END,
     decided_by = p_admin_id, decided_at = NOW(), decision_note = p_note WHERE id = p_slip_id;
 END $$;

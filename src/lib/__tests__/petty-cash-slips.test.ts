@@ -36,13 +36,12 @@ describe("canEditLines", () => {
 });
 
 describe("canDecideSlip", () => {
-  const s = { status: "waiting_admin" as const, created_by: "acc", person_id: "u1" };
-  it("is admin only", () => {
+  const s = { status: "waiting_admin" as const, person_id: "u1" };
+  it("is admin only, including the admin who raised it", () => {
     expect(canDecideSlip("admin", "a", s).ok).toBe(true);
     expect(canDecideSlip("accounts", "acc2", s).ok).toBe(false);
   });
-  it("refuses your own request or your own money", () => {
-    expect(canDecideSlip("admin", "acc", s).ok).toBe(false);
+  it("refuses money that is for yourself", () => {
     expect(canDecideSlip("admin", "u1", s).ok).toBe(false);
   });
 });

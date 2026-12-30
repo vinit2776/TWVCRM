@@ -42,7 +42,7 @@ Slip statuses: `Waiting admin` → `Ready to give` → `With person` → `Sent f
 | Anyone who took cash | **My cash**: what I must account for, every slip and line, add bills |
 | Admin | **Approvals** (only over-budget issues), budget, everything accounts sees |
 
-Nobody gives cash to themselves, checks their own lines or approves their own over-budget slip.
+Nobody gives cash to themselves, checks their own lines or approves money meant for themselves. An admin may approve an over-limit slip they raised (decided 2026-12-30), and these appear in the top-bar approvals list, which is the one place for all approvals.
 
 ## 3a. Cash or transfer
 

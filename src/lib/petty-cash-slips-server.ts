@@ -81,7 +81,7 @@ export async function usersWithRole(admin: SupabaseClient, roles: string[]): Pro
 
 const RPC_ERRORS: Record<string, [number, string]> = {
   SELF_GIVE: [403, "You cannot give petty cash to yourself. Ask another person in Accounts."],
-  SELF_DECIDE: [403, "You cannot approve your own request or your own money."],
+  SELF_DECIDE: [403, "You cannot approve money that is for yourself."],
   SLIP_CHANGED: [409, "Someone else just changed this slip. Refresh to see where it is."],
   REFERENCE_REQUIRED: [400, "Enter the transaction reference for a UPI or bank transfer."],
 };

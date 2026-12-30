@@ -96,11 +96,10 @@ export function canEditLines(role: string, userId: string, s: { person_id: strin
 export function canDecideSlip(
   role: string,
   userId: string,
-  s: { status: PcSlipStatus; created_by: string; person_id: string | null },
+  s: { status: PcSlipStatus; person_id: string | null },
 ): Decision {
   if (s.status !== "waiting_admin") return { ok: false, reason: "This slip is no longer waiting for a decision." };
   if (role !== "admin") return { ok: false, reason: "Only an admin can approve an amount past the monthly limit." };
-  if (s.created_by === userId) return { ok: false, reason: "You raised this slip, so another admin must approve it." };
   if (s.person_id === userId) return { ok: false, reason: "This money is for you, so another admin must approve it." };
   return { ok: true };
 }
