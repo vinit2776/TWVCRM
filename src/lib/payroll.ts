@@ -146,6 +146,14 @@ export interface SlipResult {
   net_payable: number;
 }
 
+/**
+ * Deductions taken from gross payable. Loss of pay is not one of them: gross
+ * payable is already net of it, and adding it here took it off twice.
+ */
+export function sumDeductions(d: { pt: number; tds: number; pf: number; esi: number; other: number }): number {
+  return round2(d.pt + d.tds + d.pf + d.esi + d.other);
+}
+
 export function computeSlip(input: SlipInput): SlipResult {
   const { employee, salaryDef, workingDays, daysPresent, clDays, slDays, ltaThisMonth, otherDeductions } = input;
 
@@ -179,7 +187,13 @@ export function computeSlip(input: SlipInput): SlipResult {
     ? round2(grossMonthly * 0.0075)
     : 0;
 
-  const totalDeductions = round2(lopDeduction + ptDeduction + tdsDeduction + pfEmployee + esiEmployee + otherDeductions);
+  const totalDeductions = sumDeductions({
+    pt: ptDeduction,
+    tds: tdsDeduction,
+    pf: pfEmployee,
+    esi: esiEmployee,
+    other: otherDeductions,
+  });
   const netPayable = round2(grossPayable - totalDeductions);
 
   return {
