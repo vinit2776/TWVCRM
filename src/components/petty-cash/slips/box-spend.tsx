@@ -90,7 +90,7 @@ const STATE: Partial<Record<PcSlip["status"], [string, string]>> = {
   cancelled: ["Cancelled", "bg-gray-100 text-gray-600"],
 };
 
-export function BoxSpends({ slips, onChanged }: { slips: PcSlip[]; onChanged: () => void }) {
+export function BoxSpends({ slips, onChanged, emptyText }: { slips: PcSlip[]; onChanged: () => void; emptyText?: string }) {
   const [cancelling, setCancelling] = useState<PcSlip | null>(null);
   const [reason, setReason] = useState("");
   const [proofOf, setProofOf] = useState<{ line: PcSlipLine; locked: boolean } | null>(null);
@@ -112,7 +112,7 @@ export function BoxSpends({ slips, onChanged }: { slips: PcSlip[]; onChanged: ()
   return (
     <Card>
       <CardContent className="divide-y pt-4">
-        {spends.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Nothing has been spent straight from the box. Use Spend from box above.</p>}
+        {spends.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{emptyText ?? "Nothing has been spent straight from the box. Use Spend from box above."}</p>}
         {spends.map((s) => {
           const line = s.lines[0];
           const dead = s.status === "cancelled" || s.status === "rejected";

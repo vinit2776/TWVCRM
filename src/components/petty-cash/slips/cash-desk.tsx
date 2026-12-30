@@ -14,8 +14,9 @@ import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type P
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
-import { BoxSpendDialog, BoxSpends } from "./box-spend";
-import { Accounted, CheckQueue, Heads, PostTally, postable } from "./checking";
+import { BoxSpendDialog } from "./box-spend";
+import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
+import { CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
 import { CancelHandover } from "./corrections";
@@ -46,6 +47,7 @@ export function CashDesk() {
         <Button variant="outline" onClick={() => setSpending(true)}>Spend from box</Button>
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
+      <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
       <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
@@ -65,10 +67,10 @@ export function CashDesk() {
           <TabsTrigger value="heads">Accounting heads</TabsTrigger>
         </TabsList>
         <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="spends" className="mt-3"><BoxSpends slips={data.slips} onChanged={refetch} /></TabsContent>
+        <TabsContent value="spends" className="mt-3"><BoxSpendHistory version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="done" className="mt-3"><Accounted data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="done" className="mt-3"><AccountedHistory viewer={data.viewer} version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
       </Tabs>
       <BoxSpendDialog open={spending} onOpenChange={setSpending} onDone={refetch}

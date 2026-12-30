@@ -21,6 +21,18 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reject_payback"), note: z.string().trim().min(3, "Say why").max(500) }),
 ]);
 
+/** GET — one slip with its lines, for opening a search result. */
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const ctx = await slipContext();
+  if (ctx instanceof NextResponse) return ctx;
+  const slip = await loadSlip(ctx, id);
+  if (!slip || (slip.person_id !== ctx.user.id && !canHandleCash(ctx.user.role))) {
+    return NextResponse.json({ error: "Slip not found" }, { status: 404 });
+  }
+  return NextResponse.json({ data: slip, viewer: ctx.user, today: todayIST() });
+}
+
 /** PATCH /api/petty-cash/slips/[id] — approve, reject, hand over, cancel, confirm, remind, pay back. */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
