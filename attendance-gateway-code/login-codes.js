@@ -30,6 +30,11 @@ const LOOKUPS_PER_NETWORK_HOUR = 200;
 const VERIFY_LINK_TTL_MS = 7 * 24 * HOUR_MS;
 const VERIFY_LINK_MAX_TRIES = 5;
 const VERIFY_LINKS_PER_ADDRESS_HOUR = 5;
+// Links to an address typed on the login page. Anyone can ask for one, to anybody's inbox,
+// so these are far fewer: the daily limit covers the whole app, and is what stops a
+// stranger using up the email allowance that login codes need.
+const TYPED_LINKS_PER_NETWORK_HOUR = 10;
+const TYPED_LINKS_PER_DAY = 40;
 
 // Only logins with no employee profile (the main admin) have a password.
 const MIN_PASSWORD_LENGTH = 8;
@@ -54,6 +59,15 @@ function canRequestLoginCode(recent, ip, networkLastHour, now) {
   return recent.length < LOGIN_CODES_PER_DAY
     && recent.filter(r => r.ip === ip && r.created_at > now - HOUR_MS).length < LOGIN_CODES_PER_HOUR
     && networkLastHour < LOGIN_CODES_PER_NETWORK_HOUR;
+}
+
+// The same for a link to an address typed on the login page. `recent` is the last day's for
+// this ID, from any network. The daily limit doesn't stop a network's first request, so
+// strangers elsewhere can't use it to keep the real employee out.
+function canRequestTypedLink(recent, ip, now) {
+  const mine = recent.filter(r => r.ip === ip);
+  return mine.length === 0
+    || (recent.length < LOGIN_CODES_PER_DAY && mine.filter(r => r.created_at > now - HOUR_MS).length < LOGIN_CODES_PER_HOUR);
 }
 
 // The ID as it's stored, for what people type: "EMP-015", "emp15", "15". Anything else (the
@@ -176,7 +190,8 @@ module.exports = {
   HOUR_MS, CODE_TTL_MS, CODE_MAX_TRIES, MANAGER_CODE_TTL_MS,
   EMAIL_CODES_PER_HOUR, LOGIN_CODES_PER_HOUR, LOGIN_CODES_PER_DAY, LOGIN_CODES_PER_NETWORK_HOUR,
   LOOKUPS_PER_NETWORK_HOUR, VERIFY_LINK_TTL_MS, VERIFY_LINK_MAX_TRIES, VERIFY_LINKS_PER_ADDRESS_HOUR,
+  TYPED_LINKS_PER_NETWORK_HOUR, TYPED_LINKS_PER_DAY,
   generateCode, generateRequestToken, hashRequestToken,
-  canRequestLoginCode, loginIdFrom, maskEmail, vouchedEmail, loginStep, cleanCode, newPasswordProblem, emailState,
+  canRequestLoginCode, canRequestTypedLink, loginIdFrom, maskEmail, vouchedEmail, loginStep, cleanCode, newPasswordProblem, emailState,
   loginCodeEmail, confirmEmailEmail, verifyLinkEmail, emailApprovedEmail, emailChangedEmail,
 };

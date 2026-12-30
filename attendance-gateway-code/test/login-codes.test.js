@@ -190,6 +190,7 @@ test('an unknown ID is said to be unknown, and one network can only look up so m
   const b = browser('10.0.12.2');
   for (const id of ['EMP-002', 'EMP-999']) assert.match((await b.ask(id)).html, /Too many tries from this network/);
   assert.equal(mail.length, 0);
+  assert.match((await b.ask('admin')).html, /type="password"/, 'the main admin is not locked out');
   assert.match((await b.enter('2', await managerCode('EMP-002'))).url, /^\/email-setup/, "a manager's code still works");
   await db.execute("UPDATE employees SET confirmed_email = email WHERE id = 'EMP-002'");
 });
@@ -296,9 +297,11 @@ test('the language switch only returns to a page on this site', async () => {
 });
 
 // --- Verifying an email with a link ---
-const linkIn = (m) => new URL(m.text.match(/https?:\S+\/verify-email\?token=\w+/)[0]);
-const pathOf = (url) => url.pathname + url.search;
-const verify = (b, link, username) => b.post('/verify-email', { token: link.searchParams.get('token'), username });
+const linkIn = (m) => new URL(m.text.match(/https?:\S+\/verify-email#token=\w+/)[0]);
+const tokenIn = (link) => new URLSearchParams(link.hash.slice(1)).get('token');
+const verify = (b, link, username) => b.post('/verify-email', { token: tokenIn(link), username });
+// Opening a link: the page it lands on posts the token, as its script does.
+const openLink = (b, link) => b.post('/verify-email', { token: tokenIn(link) });
 const employee = (id) => one('SELECT * FROM employees WHERE id = ?', [id]);
 const reset = (id, email = null, unvouched = 0) => db.batch([
   { sql: 'UPDATE employees SET email = ?, confirmed_email = NULL, email_unvouched = ? WHERE id = ?', args: [email, unvouched, id] },
@@ -339,13 +342,13 @@ test('enrolling with an email sends a link; no code until it is verified; then c
   assert.match((await phone.post('/login/verify-email', { username: 'EMP-077' })).html, /Verification email sent to se•••••@example\.com/);
   assert.equal(mail.length, 2);
 
-  assert.match((await phone.get(pathOf(link))).html, /Enter your employee ID to finish/);
+  assert.match((await openLink(phone, link)).html, /Enter your employee ID to finish/);
   assert.equal((await employee('EMP-077')).confirmed_email, null, 'opening the link is not enough: mail scanners do that');
   assert.match((await verify(phone, link, 'EMP-001')).html, /doesn't match this email/);
   assert.match((await verify(phone, link, 'emp 77')).html, /Your login codes will now be sent to this email/);
   assert.equal((await employee('EMP-077')).confirmed_email, 'seven@example.com');
-  assert.match((await phone.get(pathOf(link))).html, /Email verified/, 'tapping it again is not an error');
-  assert.match((await phone.get(pathOf(linkIn(mail[1])))).html, /no longer works/);
+  assert.match((await openLink(phone, link)).html, /Email verified/, 'tapping it again is not an error');
+  assert.match((await openLink(phone, linkIn(mail[1]))).html, /no longer works/);
 
   mail = [];
   await phone.ask('77');
@@ -400,7 +403,7 @@ test('a link dies after five wrong IDs, a week, a corrected address, or a manage
   assert.deepEqual(mail[0].to, ['right@example.com']);
   assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/, 'the address was corrected');
   assert.match((await verify(b, linkIn(mail[0]), 'EMP-004')).html, /Your login codes will now/);
-  assert.match((await verify(b, new URL('http://x/verify-email?token=nope'), 'EMP-004')).html, /no longer works/);
+  assert.match((await verify(b, new URL('http://x/verify-email#token=nope'), 'EMP-004')).html, /no longer works/);
 });
 
 test('no email: they add one, verify it, and it does nothing until a manager approves', async () => {
@@ -496,6 +499,48 @@ test('verification emails are limited per network, and per address', async () =>
   await browser('10.1.8.8').post('/login/add-email', { username: 'EMP-005', email: 'victim@example.com' });
   assert.match((await browser('10.1.8.9').post('/login/add-email', { username: 'EMP-005', email: 'VICTIM@example.com' })).html, /Too many emails sent/);
   assert.equal(mail.length, 10);
+});
+
+test('links to typed addresses are few per network, even at once, and per day for everyone', async () => {
+  await db.execute('DELETE FROM email_verifications');
+  await db.execute("UPDATE employees SET email = NULL, confirmed_email = NULL WHERE id IN ('EMP-003', 'EMP-004', 'EMP-005')");
+  const add = (ip, id, email) => browser(ip).post('/login/add-email', { username: id, email });
+  mail = [];
+  await Promise.all(Array.from({ length: 24 }, (_, i) => add('10.1.10.1', `EMP-00${3 + i % 3}`, `s${i}@example.com`)));
+  assert.equal(mail.length, R.TYPED_LINKS_PER_NETWORK_HOUR);
+  // Strangers have used up this ID's day; the employee's own network still gets one.
+  const { user_id } = await one("SELECT id AS user_id FROM users WHERE employee_id = 'EMP-003'");
+  const fill = (n) => db.batch(Array.from({ length: n }, (_, i) => ({
+    sql: "INSERT INTO email_verifications (user_id, email, own, token_hash, ip, created_at, expires_at) VALUES (?, 'x@example.com', 1, ?, '10.1.10.2', ?, 1)",
+    args: [user_id, `fill-${n}-${i}`, Date.now() - 2 * R.HOUR_MS],
+  })));
+  await fill(R.LOGIN_CODES_PER_DAY);
+  assert.match((await add('10.1.10.3', 'EMP-003', 'owner@example.com')).html, /Verification email sent/);
+  assert.match((await add('10.1.10.3', 'EMP-003', 'owner@example.com')).html, /Too many emails sent/);
+  await fill(R.TYPED_LINKS_PER_DAY - R.LOGIN_CODES_PER_DAY - R.TYPED_LINKS_PER_NETWORK_HOUR - 1);
+  mail = [];
+  assert.match((await add('10.1.10.4', 'EMP-005', 'late@example.com')).html, /Too many emails sent/);
+  assert.equal(mail.length, 0);
+  // Addresses a manager put on file don't share that limit.
+  await db.execute("UPDATE employees SET email = 'four@example.com' WHERE id = 'EMP-004'");
+  assert.match((await browser('10.1.10.5').post('/login/verify-email', { username: 'EMP-004' })).html, /Verification email sent/);
+  await db.execute('DELETE FROM email_verifications');
+});
+
+test("a link's token never reaches the server log, and opening it uses up no tries", async () => {
+  await reset('EMP-004', 'four@example.com');
+  mail = [];
+  const b = browser('10.1.11.1'), logged = [], real = console.log;
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    await b.post('/login/verify-email', { username: 'EMP-004' });
+    const link = linkIn(mail[0]);
+    assert.equal(link.search, '');
+    assert.match((await b.get(link.pathname)).html, /location\.hash/);
+    for (let i = 0; i < 6; i++) assert.match((await openLink(b, link)).html, /Enter your employee ID to finish/);
+    assert.match((await verify(b, link, 'EMP-004')).html, /Your login codes will now/);
+    assert.ok(logged.length > 0 && !logged.some(l => l.includes(tokenIn(link))));
+  } finally { console.log = real; }
 });
 
 test('the waiting pages come in Tamil', async () => {

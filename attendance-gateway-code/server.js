@@ -1183,22 +1183,30 @@ async function ownVerification(userId, requestToken) {
 const closeVerifications = (userId) => ({ sql: 'UPDATE email_verifications SET closed_at = ? WHERE user_id = ? AND closed_at IS NULL', args: [Date.now(), userId] });
 // Emails a link that verifies `email`. `request` ({ ip, token }) is given when it was asked
 // for on the login page, where it is rate-limited. Returns an i18n error key or null.
+// The token goes after a #, which browsers never send, so it stays out of request logs.
 async function sendVerifyLink(req, { account, employee, email, own = false, request = null, lang = langOf(account) }) {
   const now = Date.now();
   const ip = request ? request.ip : '';
+  const limited = () => { logSecurityEvent('verify_link_rate_limited', { ip }); return 'auth.error_verify_limit'; };
+  const hourAgo = now - LOGIN_CODES.HOUR_MS, dayAgo = now - 24 * LOGIN_CODES.HOUR_MS;
   if (request) {
-    const recent = await db.prepare("SELECT ip, created_at FROM email_verifications WHERE user_id = ? AND ip <> '' AND created_at > ?").all(account.id, now - 24 * LOGIN_CODES.HOUR_MS);
-    const network = await db.prepare('SELECT COUNT(*) AS c FROM email_verifications WHERE ip = ? AND created_at > ?').get(ip, now - LOGIN_CODES.HOUR_MS);
-    const address = await db.prepare('SELECT COUNT(*) AS c FROM email_verifications WHERE lower(email) = lower(?) AND created_at > ?').get(email, now - LOGIN_CODES.HOUR_MS);
-    if (!LOGIN_CODES.canRequestLoginCode(recent, ip, network.c, now) || address.c >= LOGIN_CODES.VERIFY_LINKS_PER_ADDRESS_HOUR) {
-      logSecurityEvent('verify_link_rate_limited', { ip });
-      return 'auth.error_verify_limit';
-    }
+    const recent = await db.prepare("SELECT ip, created_at FROM email_verifications WHERE user_id = ? AND own = ? AND ip <> '' AND created_at > ?").all(account.id, own ? 1 : 0, dayAgo);
+    const network = await db.prepare('SELECT COUNT(*) AS c FROM email_verifications WHERE ip = ? AND created_at > ?').get(ip, hourAgo);
+    if (!(own ? LOGIN_CODES.canRequestTypedLink(recent, ip, now) : LOGIN_CODES.canRequestLoginCode(recent, ip, network.c, now))) return limited();
   }
   const token = LOGIN_CODES.generateRequestToken();
-  const row = await db.prepare('INSERT INTO email_verifications (user_id, email, own, token_hash, request_hash, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(account.id, email, own ? 1 : 0, LOGIN_CODES.hashRequestToken(token), own ? LOGIN_CODES.hashRequestToken(request.token) : '', ip, now, now + LOGIN_CODES.VERIFY_LINK_TTL_MS);
-  if (await sendAccountEmail(email, LOGIN_CODES.verifyLinkEmail(lang, { url: `${siteUrl(req)}/verify-email?token=${token}` }), employee.id)) return null;
+  // The limits that protect other people are checked in the statement that adds the row, so
+  // requests sent at the same moment can't all slip under them.
+  const row = await db.prepare(`INSERT INTO email_verifications (user_id, email, own, token_hash, request_hash, ip, created_at, expires_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ? = 0 OR (
+      (SELECT COUNT(*) FROM email_verifications WHERE lower(email) = lower(?) AND created_at > ?) < ?
+      AND (? = 0 OR ((SELECT COUNT(*) FROM email_verifications WHERE own = 1 AND ip = ? AND created_at > ?) < ?
+        AND (SELECT COUNT(*) FROM email_verifications WHERE own = 1 AND created_at > ?) < ?)))`)
+    .run(account.id, email, own ? 1 : 0, LOGIN_CODES.hashRequestToken(token), own ? LOGIN_CODES.hashRequestToken(request.token) : '', ip, now, now + LOGIN_CODES.VERIFY_LINK_TTL_MS,
+      request ? 1 : 0, email, hourAgo, LOGIN_CODES.VERIFY_LINKS_PER_ADDRESS_HOUR,
+      own ? 1 : 0, ip, hourAgo, LOGIN_CODES.TYPED_LINKS_PER_NETWORK_HOUR, dayAgo, LOGIN_CODES.TYPED_LINKS_PER_DAY);
+  if (!row.changes) return limited();
+  if (await sendAccountEmail(email, LOGIN_CODES.verifyLinkEmail(lang, { url: `${siteUrl(req)}/verify-email#token=${token}` }), employee.id)) return null;
   await db.prepare('UPDATE email_verifications SET closed_at = ? WHERE id = ?').run(now, row.lastInsertRowid);
   return 'auth.error_send';
 }
@@ -3624,10 +3632,28 @@ function renderLoginStatus(lang, { step, username, employee, own }, { notice = '
       ${mine ? `<a class="link" href="/login/status?change=1">${t(lang, 'auth.setup_other')}</a>` : ''}`,
   { success: notice === 'sent' && !error ? t(lang, 'auth.verify_sent', { email }) : null });
 }
-// What a link in a verification email opens. It asks for the ID so that a stranger who got
+// Where that link lands. Only the browser can read the token (it's after the #), so this
+// posts it straight on, and the page below is the answer.
+function renderVerifyLanding(lang) {
+  return authPage({
+    title: t(lang, 'auth.setup_heading'), lang,
+    body: `<form method="POST" action="/verify-email" id="open"><input type="hidden" name="token"></form>
+      <div id="dead" hidden><p>${t(lang, 'auth.link_dead')}</p><a class="link" href="/login">${t(lang, 'auth.to_login')}</a></div>
+      <noscript><p>${t(lang, 'auth.link_dead')}</p></noscript>
+      <script>
+        (function () {
+          const form = document.getElementById('open'), token = new URLSearchParams(location.hash.slice(1)).get('token');
+          if (!token) { document.getElementById('dead').hidden = false; return; }
+          form.elements.token.value = token;
+          form.submit();
+        })();
+      </script>`,
+  });
+}
+// What it opens. It asks for the ID so that a stranger who got
 // the email by a typo can't verify it, and so that a mail scanner opening links does nothing.
 function renderVerifyLink(lang, token, { state, row, account, error = null }) {
-  const links = langLinksFor('/verify-email', `&token=${encodeURIComponent(token)}`);
+  const links = langLinksFor('/verify-email', `#token=${encodeURIComponent(token)}`);
   const page = (title, body, success = null) => authPage({ title: t(lang, title), lang, langLinks: links, error, success, body });
   if (state === 'dead') {
     return page('auth.link_dead_heading', `<p>${t(lang, 'auth.link_dead')}</p><a class="link" href="/login">${t(lang, 'auth.to_login')}</a>`);
@@ -7502,9 +7528,10 @@ async function handleRequest(req, res) {
       await logLoginEvent('login_failed', username, account);
       return sendHtml(res, renderPasswordLogin(pageLang, username, t(pageLang, 'auth.error_login')));
     }
+    // Before the lookup limit, or a busy office network would lock the main admin out.
+    if (usesPassword(await accountByUsername(username))) return sendHtml(res, renderPasswordLogin(pageLang, username));
     const requestToken = parseCookies(req).login_req || LOGIN_CODES.generateRequestToken();
     const found = await lookUpLogin(username, loginIp, requestToken);
-    if (usesPassword(found.account)) return sendHtml(res, renderPasswordLogin(pageLang, found.username));
     if (found.step === 'verified') {
       const problem = await requestLoginCode(found.account, found.employee, loginIp, requestToken);
       rememberLogin(found.username, requestToken);
@@ -7564,13 +7591,14 @@ async function handleRequest(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     if (req.method === 'GET') {
-      const token = parsed.searchParams.get('token') || '';
       rememberLang(res, parsed);
-      return sendHtml(res, renderVerifyLink(pageLang, token, await verifyLinkState(token)));
+      return sendHtml(res, renderVerifyLanding(pageLang));
     }
     const form = await readFormBody(req);
     const token = form.token || '';
-    const result = await useVerifyLink(token, (form.username || '').trim().slice(0, 60));
+    const username = (form.username || '').trim().slice(0, 60);
+    // Without an ID it has only been opened, which doesn't use up a try.
+    const result = username ? await useVerifyLink(token, username) : await verifyLinkState(token);
     return sendHtml(res, renderVerifyLink(pageLang, token, { ...result, error: result.error ? t(pageLang, result.error) : null }));
   }
 
