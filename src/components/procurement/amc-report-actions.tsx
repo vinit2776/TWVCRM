@@ -28,6 +28,7 @@ export interface ReportRow {
   opening_cycles?: number;
   amc_visits_covered: number | null;
   amc_visits_used: number;
+  opening_visits?: number | null;
   service_reports: Array<{ id: string; cycle_number: number; service_date: string | null; period_to: string | null; report_file_url: string | null }>;
   report_state: AmcReportState | null;
   /** Breakdowns still needing someone; covered and closed ones are left out. */
@@ -167,7 +168,7 @@ export function AmcReportActions({ row, canRecord, showCallButton, assets, defau
           visitsUsed={row.amc_visits_used}
           defaultAssetId={defaultAssetId}
           poAssets={assets}
-          perAssetUsed={countedVisitsByAsset(events, assets.map((a) => a.id))}
+          perAssetUsed={countedVisitsByAsset(events, assets.map((a) => a.id), row.opening_visits ?? 0)}
           onSuccess={onChanged}
         />
       )}
