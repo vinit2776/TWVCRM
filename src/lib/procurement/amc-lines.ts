@@ -48,7 +48,7 @@ export function combinedPerCycleCost(lines: AmcRequestLine[]): number {
 /**
  * Counted visits (preventive / annual service) per asset: those done before the contract was
  * entered (every asset had them) plus those logged here. A voided visit never happened.
- * void_amc_event (00843) counts the same way.
+ * void_amc_event (00845) counts the same way.
  */
 export function countedVisitsByAsset(
   events: Array<{ asset_id?: string | null; event_type: string; voided_at?: string | null }>,
