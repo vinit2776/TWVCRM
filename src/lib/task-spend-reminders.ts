@@ -106,7 +106,7 @@ export function stuckItem(
   } else if (bills.length > 0) {
     stage = "bill_to_pay";
     since = bills.map((b) => b.payment_batch_date ?? b.approved_at).filter(Boolean).sort()[0];
-  } else if (livePettyEntries(request.petty).some((e) => e.status !== "approved")) {
+  } else if (livePettyEntries(request.petty).some((e) => e.status !== "approved" && !e.slip)) {
     stage = "petty_to_approve";
     since = livePettyEntries(request.petty).filter((e) => e.status !== "approved").map((e) => e.created_at).filter(Boolean).sort()[0];
   } else if (request.spend_po_required && (request.po_numbers?.length ?? 0) === 0) {

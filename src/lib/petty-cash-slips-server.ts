@@ -24,6 +24,14 @@ export async function getSlipSettings(admin: SupabaseClient): Promise<SlipSettin
   };
 }
 
+/** Once cash slips are on, nothing new may enter the old books: it would bypass the cash box. */
+export async function oldPettyCashBlocked(): Promise<NextResponse | null> {
+  const { enabled } = await getSlipSettings(createAdminClient());
+  return enabled
+    ? NextResponse.json({ error: "Petty cash has moved to cash slips. Use Petty Cash → My spends." }, { status: 409 })
+    : null;
+}
+
 /** Signed-in user plus settings. Refuses while the feature is switched off, unless told not to. */
 export async function slipContext(opts: { allowDisabled?: boolean } = {}): Promise<SlipContext | NextResponse> {
   const supabase = await createClient();

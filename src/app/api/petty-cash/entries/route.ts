@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { createAdminClient } from "@/lib/supabase/server";
 import { pettySpendBlockReason } from "@/lib/task-spend-server";
 import { spendContext } from "@/lib/task-spend-access";
+import { oldPettyCashBlocked } from "@/lib/petty-cash-slips-server";
 
 const createEntrySchema = z.object({
   date: z.string().min(1, "Date is required"),
@@ -91,6 +92,9 @@ export async function POST(request: NextRequest) {
   const { data: dbUser } = await supabase
     .from("users").select("id").eq("auth_id", user.id).single();
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
+
+  const blocked = await oldPettyCashBlocked();
+  if (blocked) return blocked;
 
   const body = await request.json();
   const parsed = createEntrySchema.safeParse(body);
