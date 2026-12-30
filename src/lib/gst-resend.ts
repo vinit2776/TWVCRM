@@ -20,14 +20,11 @@ export function gstResendSource(s: {
   return s.gst_invoice_path ? "crm" : null;
 }
 
-/** Who each route lets send. A sales rep can't read Tally uploads, and the Tally route refuses managers. */
-const ROLES: Record<GstResendSource, readonly string[]> = {
-  tally: ["admin", "accounts"],
-  crm: ["admin", "manager", "accounts", "sales_rep"],
-};
+/** Who may email a GST invoice again. Owner decision 31 Dec 2026: managers and sales reps too, Tally uploads included. */
+const GST_RESEND_ROLES: readonly string[] = ["admin", "manager", "accounts", "sales_rep"];
 
-export function canResendGst(source: GstResendSource | null | undefined, role: string | null | undefined): source is GstResendSource {
-  return !!source && !!role && ROLES[source].includes(role);
+export function canResendGst(role: string | null | undefined): boolean {
+  return !!role && GST_RESEND_ROLES.includes(role);
 }
 
 /** The route and body for a resend, shared by the preview and the send so they can't differ. */

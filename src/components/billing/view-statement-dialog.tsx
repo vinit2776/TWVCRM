@@ -830,7 +830,7 @@ export function ViewStatementDialog({
     }
   };
 
-  const gstResend = statement?.lead?.email && canResendGst(statement.gst_resend_source, userRole)
+  const gstResend = statement?.lead?.email && statement.gst_resend_source && canResendGst(userRole)
     ? gstResendRequest(statement.id, statement.gst_resend_source, statement.lead.email)
     : null;
 

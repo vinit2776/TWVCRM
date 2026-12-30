@@ -20,13 +20,9 @@ describe("gstResendSource", () => {
   });
 });
 
-it("shows the button only to roles the route accepts", () => {
-  expect(canResendGst("tally", "accounts")).toBe(true);
-  expect(canResendGst("tally", "manager")).toBe(false);
-  expect(canResendGst("tally", "sales_rep")).toBe(false);
-  expect(canResendGst("crm", "sales_rep")).toBe(true);
-  expect(canResendGst("crm", "fms")).toBe(false);
-  expect(canResendGst(null, "admin")).toBe(false);
+it("lets admin, manager, accounts and sales reps resend, and nobody else", () => {
+  for (const role of ["admin", "manager", "accounts", "sales_rep"]) expect(canResendGst(role)).toBe(true);
+  for (const role of ["office_admin", "fms", "it_manager", null]) expect(canResendGst(role)).toBe(false);
 });
 
 it("sends each kind through its own route", () => {
