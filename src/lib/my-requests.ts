@@ -131,22 +131,6 @@ export const REQUEST_KINDS: RequestKind[] = [
     show: (r) => ({ title: `${str(r.proposal_number, "Proposal")} zero deposit`, subtitle: `${inr(r.total_amount)}/mo`, link: `/proposals/${r.id}` }),
   },
   {
-    kind: "petty_request", label: "Petty cash fund", table: "petty_cash_requests", requester: "created_by", clock: "submitted_at",
-    select: "id, request_number, amount_requested, purpose, created_at, submitted_at",
-    eq: { status: "pending" }, waitingOn: ADMIN,
-    show: (r) => ({ title: str(r.request_number, "Fund request"), subtitle: inr(r.amount_requested), link: "/petty-cash", amount: num(r.amount_requested), purpose: str(r.purpose) || null }),
-  },
-  {
-    kind: "petty_entry", label: "Petty cash expense", table: "petty_cash_entries", requester: "submitted_by", clock: "submitted_at",
-    select: "id, entry_number, amount, description, status, created_at, submitted_at",
-    inList: ["status", ["pending_manager", "pending_admin"]], waitingOn: ADMIN_OR_MANAGER,
-    show: (r) => ({
-      title: str(r.entry_number, "Expense"), subtitle: inr(r.amount), link: "/petty-cash", amount: num(r.amount), purpose: str(r.description) || null,
-      waiting_on: r.status === "pending_admin" ? ADMIN : "A manager",
-      status: r.status === "pending_admin" ? "Waiting for final approval" : "Waiting for first approval",
-    }),
-  },
-  {
     kind: "refund", label: "Cancellation refund", table: "refund_requests", requester: "requested_by", clock: "submitted_at",
     select: "id, amount_requested, reason, details, requested_at, created_at, submitted_at, bookings(booking_number)",
     eq: { status: "pending_approval" }, waitingOn: ADMIN_OR_MANAGER,

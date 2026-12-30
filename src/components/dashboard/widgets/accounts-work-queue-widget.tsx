@@ -11,7 +11,6 @@ import type { QueryListItem } from "@/lib/queries/types";
 import {
   QUEUE_TYPES,
   QUEUE_TYPE_ORDER,
-  ageDaysUrgency,
   countUrgency,
   dueDateUrgency,
   inboxUrgency,
@@ -19,7 +18,6 @@ import {
   tdsDueDate,
   tdsUrgency,
   todayIST,
-  PETTY_CASH_OVERDUE_DAYS,
   type QueueItem,
   type QueueType,
 } from "@/lib/accounts-queue";
@@ -35,13 +33,12 @@ import { PRE_APPROVED_LABEL } from "@/components/procurement/pre-approved-badge"
  * the desk still works. A source this role can't use is left out, not failed.
  */
 
-type Source = "inbox" | "queries" | "bills" | "petty" | "tds";
+type Source = "inbox" | "queries" | "bills" | "tds";
 const SOURCE_OF: Record<QueueType, Source> = {
   inv: "inbox",
   pay: "queries",
   qry: "queries",
   ven: "bills",
-  pet: "petty",
   tds: "tds",
 };
 
@@ -171,24 +168,6 @@ async function loadBills(today: string): Promise<SourceResult> {
   return { items: { ven: items } };
 }
 
-async function loadPetty(today: string): Promise<SourceResult> {
-  const json = await getJson<{
-    data: { id: string; entry_number: string; amount: number; description: string; created_at: string }[];
-  }>("/api/petty-cash/entries?status=pending_admin&limit=50");
-  return {
-    items: {
-      pet: json.data.map((e) => ({
-        key: e.id,
-        type: "pet" as const,
-        title: e.description,
-        subtitle: `${e.entry_number} · ${formatCurrency(e.amount)} · needs second approval`,
-        href: "/petty-cash",
-        ...ageDaysUrgency(e.created_at, today, PETTY_CASH_OVERDUE_DAYS),
-      })),
-    },
-  };
-}
-
 async function loadTds(today: string): Promise<SourceResult> {
   const json = await getJson<{ data: { period_month: number; period_year: number; tds_amount: number }[] }>(
     "/api/tds/payable?status=pending",
@@ -254,8 +233,6 @@ export function AccountsWorkQueueWidget() {
               ? await loadQueries(role, today)
               : source === "bills"
                 ? await loadBills(today)
-                : source === "petty"
-                  ? await loadPetty(today)
                   : await loadTds(today);
         setData((prev) => ({ ...prev, ...result.items }));
         if (result.more) setMore((prev) => new Set([...prev, ...result.more!]));
@@ -274,7 +251,7 @@ export function AccountsWorkQueueWidget() {
 
   useEffect(() => {
     if (!role) return;
-    const sources: Source[] = ["inbox", "queries", "bills", "petty", "tds"];
+    const sources: Source[] = ["inbox", "queries", "bills", "tds"];
     setPending(true);
     void Promise.all(sources.map(loadSource)).finally(() => setPending(false));
   }, [role, loadSource]);

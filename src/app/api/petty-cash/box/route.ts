@@ -12,10 +12,9 @@ const name = (v: Named) => (Array.isArray(v) ? v[0]?.full_name : v?.full_name) ?
 
 /** GET /api/petty-cash/box — cash in the box, its requests and its history. Accounts and Admin only. */
 export async function GET() {
-  const ctx = await slipContext({ allowDisabled: true });
+  const ctx = await slipContext();
   if (ctx instanceof NextResponse) return ctx;
   if (!canHandleCash(ctx.user.role)) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
-  if (!ctx.settings.enabled) return NextResponse.json({ enabled: false });
 
   const [requests, entries, counts] = await Promise.all([
     ctx.admin.from("petty_cash_box_requests")

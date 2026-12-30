@@ -10,30 +10,21 @@ export interface SlipContext {
   settings: SlipSettings;
 }
 
-export interface SlipSettings { enabled: boolean; budget: number; dueDays: number }
+export interface SlipSettings { budget: number; dueDays: number }
 
-/** Read directly (no cache): switching the feature on or changing the limit must apply at once. */
+/** Read directly (no cache): changing the limit must apply at once. */
 export async function getSlipSettings(admin: SupabaseClient): Promise<SlipSettings> {
   const { data } = await admin.from("app_settings").select("key, value")
-    .in("key", ["petty_cash_slips_enabled", "petty_cash_monthly_budget", "petty_cash_due_days"]);
+    .in("key", ["petty_cash_monthly_budget", "petty_cash_due_days"]);
   const v = Object.fromEntries((data ?? []).map((r) => [r.key, r.value]));
   return {
-    enabled: v.petty_cash_slips_enabled === "true",
     budget: Number(v.petty_cash_monthly_budget) || 0,
     dueDays: Number(v.petty_cash_due_days) || 7,
   };
 }
 
-/** Once cash slips are on, nothing new may enter the old books: it would bypass the cash box. */
-export async function oldPettyCashBlocked(): Promise<NextResponse | null> {
-  const { enabled } = await getSlipSettings(createAdminClient());
-  return enabled
-    ? NextResponse.json({ error: "Petty cash has moved to cash slips. Use Petty Cash → My spends." }, { status: 409 })
-    : null;
-}
-
-/** Signed-in user plus settings. Refuses while the feature is switched off, unless told not to. */
-export async function slipContext(opts: { allowDisabled?: boolean } = {}): Promise<SlipContext | NextResponse> {
+/** Signed-in user plus settings. */
+export async function slipContext(): Promise<SlipContext | NextResponse> {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -41,9 +32,6 @@ export async function slipContext(opts: { allowDisabled?: boolean } = {}): Promi
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 403 });
   const admin = createAdminClient();
   const settings = await getSlipSettings(admin);
-  if (!settings.enabled && !opts.allowDisabled) {
-    return NextResponse.json({ error: "Cash slips are not switched on yet." }, { status: 404 });
-  }
   return { supabase, admin, user: dbUser, settings };
 }
 

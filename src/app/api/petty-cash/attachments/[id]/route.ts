@@ -7,7 +7,8 @@ type Params = { params: Promise<{ id: string }> };
 
 /**
  * DELETE /api/petty-cash/attachments/[id]
- * Accounts/admin any time; the uploader while the expense/request is still open.
+ * Accounts/admin any time; the uploader until the line is sent to Accounts.
+ * Only files on cash-slip lines: proofs from the closed cash books are kept as they are.
  */
 export async function DELETE(_request: NextRequest, { params }: Params) {
   const { id } = await params;
@@ -19,27 +20,16 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
 
   const { data: att } = await supabase
     .from("petty_cash_attachments")
-    .select("id, entry_id, request_id, slip_line_id, storage_path, file_name, uploaded_by")
+    .select("id, slip_line_id, storage_path, file_name, uploaded_by")
     .eq("id", id).single();
-  if (!att) return NextResponse.json({ error: "File not found" }, { status: 404 });
+  if (!att?.slip_line_id) return NextResponse.json({ error: "File not found" }, { status: 404 });
 
-  let locked = false;
-  let slipId: string | null = null;
-  if (att.slip_line_id) {
-    const { data: l } = await createAdminClient().from("petty_cash_slip_lines").select("slip_id, status").eq("id", att.slip_line_id).single();
-    locked = l?.status === "sent" || l?.status === "accepted";
-    slipId = l?.slip_id ?? null;
-  } else if (att.entry_id) {
-    const { data: e } = await supabase.from("petty_cash_entries").select("status").eq("id", att.entry_id).single();
-    locked = e?.status === "approved";
-  } else if (att.request_id) {
-    const { data: r } = await supabase.from("petty_cash_requests").select("status").eq("id", att.request_id).single();
-    locked = r?.status === "issued";
-  }
+  const { data: line } = await createAdminClient().from("petty_cash_slip_lines").select("slip_id, status").eq("id", att.slip_line_id).single();
+  const locked = line?.status === "sent" || line?.status === "accepted";
 
   if (!canRemoveAttachment(dbUser.role, dbUser.id, att, locked)) {
     return NextResponse.json({
-      error: locked ? "This record is already approved. Ask Accounts to remove the file." : "You can only remove files you added.",
+      error: locked ? "This line has been sent to Accounts. Ask them to remove the file." : "You can only remove files you added.",
     }, { status: 403 });
   }
 
@@ -49,8 +39,8 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
   await admin.storage.from("crm-documents").remove([att.storage_path]);
 
   logAudit(supabase, {
-    entityType: slipId ? "pc_slip" : att.entry_id ? "pc_entry" : "pc_request",
-    entityId: (slipId ?? att.entry_id ?? att.request_id)!,
+    entityType: "pc_slip",
+    entityId: line?.slip_id ?? att.slip_line_id,
     action: "update",
     performedBy: dbUser.id,
     changes: { attachment_removed: { old: att.file_name, new: null } },
