@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
     contractIds.length > 0
       ? adminSupabase
           .from("billing_statements")
-          .select("id, contract_id, status, total_amount, gst_invoice_number, gst_invoice_path, emailed_at, emailed_to, billing_payments(amount, tds_amount)")
+          .select("id, contract_id, status, total_amount, gst_invoice_number, gst_invoice_path, gst_invoice_sent_at, gst_invoice_sent_to, emailed_at, emailed_to, billing_payments(amount, tds_amount)")
           .in("contract_id", contractIds)
           .gte("period_start", periodStart)
           .lte("period_end", periodEnd)
@@ -69,6 +69,19 @@ export async function GET(request: NextRequest) {
 
   const payments = paymentsResult.data || [];
   const statements = statementsResult.data || [];
+
+  // Statements whose official invoice is a PDF uploaded from Tally. It wins over
+  // an older CRM-made PDF on the same statement.
+  const { data: uploads, error: uploadsError } = statements.length > 0
+    ? await adminSupabase
+        .from("gst_invoice_uploads")
+        .select("billing_statement_id")
+        .in("billing_statement_id", statements.map((s) => s.id))
+        .is("superseded_by", null)
+    : { data: [], error: null };
+  // Without this list the older copy would be offered for sending, so stop instead.
+  if (uploadsError) return NextResponse.json({ error: uploadsError.message }, { status: 500 });
+  const tallyUploaded = new Set((uploads ?? []).map((u) => u.billing_statement_id));
 
   // Group by contract_id (O(n+m))
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -118,11 +131,12 @@ export async function GET(request: NextRequest) {
     const gstInvoicePath = stmtHasGst
       ? stmt.gst_invoice_path
       : gstPayment?.gst_invoice_path || null;
+    const stmtSentAt = stmt?.gst_invoice_sent_at ?? stmt?.emailed_at ?? null;
     const gstInvoiceStatus = stmtHasGst
-      ? (stmt.emailed_at ? "sent" : stmt.gst_invoice_number ? "invoiced" : null)
+      ? (stmtSentAt ? "sent" : stmt.gst_invoice_number ? "invoiced" : null)
       : gstPayment?.gst_invoice_status || null;
-    const gstInvoiceSentAt = stmtHasGst ? stmt.emailed_at : gstPayment?.gst_invoice_sent_at || null;
-    const gstInvoiceSentTo = stmtHasGst ? stmt.emailed_to : gstPayment?.gst_invoice_sent_to || null;
+    const gstInvoiceSentAt = stmtHasGst ? stmtSentAt : gstPayment?.gst_invoice_sent_at || null;
+    const gstInvoiceSentTo = stmtHasGst ? (stmt.gst_invoice_sent_to ?? stmt.emailed_to) : gstPayment?.gst_invoice_sent_to || null;
 
     return {
       contract_id: contract.id,
@@ -142,6 +156,7 @@ export async function GET(request: NextRequest) {
       gst_source: gstSource,
       gst_invoice_number: gstInvoiceNumber,
       gst_invoice_path: gstInvoicePath,
+      tally_uploaded: stmtHasGst && tallyUploaded.has(stmt.id),
       gst_invoice_status: gstInvoiceStatus,
       gst_invoice_sent_at: gstInvoiceSentAt,
       gst_invoice_sent_to: gstInvoiceSentTo,

@@ -10,6 +10,7 @@ import { GstInvoiceEmailDialog } from "./gst-invoice-email-dialog";
 import { SendPreviewConfirmDialog } from "@/components/shared/send-preview-confirm-dialog";
 import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
 import { toastGstGenerateResult } from "@/lib/toast-send-result";
+import { canResendGst } from "@/lib/gst-resend";
 
 interface GstEntry {
   contract_id: string;
@@ -29,6 +30,8 @@ interface GstEntry {
   gst_source: "statement" | "payment" | null;
   gst_invoice_number: string | null;
   gst_invoice_path: string | null;
+  /** The official invoice is a PDF uploaded from Tally. */
+  tally_uploaded?: boolean;
   gst_invoice_status: string | null;
   gst_invoice_sent_at: string | null;
   gst_invoice_sent_to: string | null;
@@ -36,10 +39,11 @@ interface GstEntry {
 
 interface GstInvoiceEntryProps {
   entries: GstEntry[];
+  userRole: string | null;
   onRefresh: () => void;
 }
 
-export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
+export function GstInvoiceEntry({ entries, userRole, onRefresh }: GstInvoiceEntryProps) {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [generating, setGenerating] = useState<string | null>(null);
   const [generateEntry, setGenerateEntry] = useState<GstEntry | null>(null);
@@ -172,7 +176,10 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
                 !!entry.billing_statement_id &&
                 entry.billing_statement_status !== "draft" &&
                 entry.billing_statement_status !== null;
-              const hasPdf = !!entry.gst_invoice_path;
+              // A Tally upload replaces any older CRM copy, and only some roles may open or send it.
+              const canUseTally = !!entry.tally_uploaded && canResendGst(userRole);
+              const canDownload = !!entry.gst_invoice_path || canUseTally;
+              const canEmail = entry.tally_uploaded ? canUseTally : !!entry.gst_invoice_path;
 
               return (
                 <tr key={entry.contract_id} className="hover:bg-accent/50">
@@ -211,8 +218,8 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
                         </Button>
                       )}
 
-                      {/* Download PDF — available when a system-generated PDF exists */}
-                      {hasPdf && (
+                      {/* Download PDF — available when a PDF exists */}
+                      {canDownload && (
                         <Button
                           variant="ghost"
                           size="icon"
@@ -230,7 +237,7 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
                       )}
 
                       {/* Re-send email — only when a PDF exists */}
-                      {hasPdf && (entry.payment_id || entry.billing_statement_id) && (
+                      {canEmail && (entry.payment_id || entry.billing_statement_id) && (
                         <Button
                           variant="ghost"
                           size="icon"
@@ -243,7 +250,7 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
                       )}
 
                       {/* Nothing yet */}
-                      {!canGenerate && !hasPdf && (
+                      {!canGenerate && !canDownload && !canEmail && (
                         <span className="text-xs text-muted-foreground px-1">—</span>
                       )}
                     </div>
@@ -272,6 +279,7 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
           open={!!emailDialogEntry}
           onOpenChange={(open) => !open && setEmailDialogEntry(null)}
           statementId={emailDialogEntry.gst_source === "statement" ? emailDialogEntry.billing_statement_id : null}
+          tallyUploaded={!!emailDialogEntry.tally_uploaded}
           paymentId={emailDialogEntry.gst_source !== "statement" ? emailDialogEntry.payment_id : null}
           contractNumber={emailDialogEntry.contract_number}
           company={emailDialogEntry.company}

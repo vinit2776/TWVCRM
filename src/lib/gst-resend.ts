@@ -33,3 +33,9 @@ export function gstResendRequest(statementId: string, source: GstResendSource, l
     ? { url: `/api/billing-statements/${statementId}/resend-gst-invoice`, body: {} }
     : { url: `/api/billing-statements/${statementId}/gst-invoice-email`, body: { recipients: [leadEmail] } };
 }
+
+/** The same, when staff pick the recipients and may add WhatsApp (Billing, GST tab). */
+export function gstResendToRequest(statementId: string, source: GstResendSource, recipients: string[], whatsApp: boolean): { url: string; body: Record<string, unknown> } {
+  const { url } = gstResendRequest(statementId, source, "");
+  return { url, body: { [source === "tally" ? "to" : "recipients"]: recipients, send_via_whatsapp: whatsApp } };
+}

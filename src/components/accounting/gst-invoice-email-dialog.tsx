@@ -18,6 +18,7 @@ import { readPreviewResponse, sendChannelsLabel, type SendPreview } from "@/lib/
 import { toastSendResult } from "@/lib/toast-send-result";
 import { CommunicationSentDialog } from "@/components/communications/communication-sent-dialog";
 import type { CommunicationLogEntry } from "@/types";
+import { gstResendToRequest } from "@/lib/gst-resend";
 
 interface GstInvoiceEmailDialogProps {
   open: boolean;
@@ -25,6 +26,8 @@ interface GstInvoiceEmailDialogProps {
   /** Exactly one of paymentId or statementId must be provided */
   paymentId?: string | null;
   statementId?: string | null;
+  /** The statement's invoice is a PDF uploaded from Tally: send that, not an older CRM copy. */
+  tallyUploaded?: boolean;
   contractNumber: string;
   company: string;
   leadEmail?: string;
@@ -39,6 +42,7 @@ export function GstInvoiceEmailDialog({
   onOpenChange,
   paymentId,
   statementId,
+  tallyUploaded = false,
   contractNumber,
   company,
   leadEmail,
@@ -56,14 +60,14 @@ export function GstInvoiceEmailDialog({
 
   const availableEmails = [leadEmail, leadSecondaryEmail].filter(Boolean) as string[];
 
-  const emailUrl = statementId
-    ? `/api/billing-statements/${statementId}/gst-invoice-email`
-    : `/api/accounting/gst-invoices/${paymentId}/email`;
+  const recipients = Array.from(selectedEmails);
+  const whatsApp = sendWhatsApp && !!leadPhone;
+  const request = statementId
+    ? gstResendToRequest(statementId, tallyUploaded ? "tally" : "crm", recipients, whatsApp)
+    : { url: `/api/accounting/gst-invoices/${paymentId}/email`, body: { recipients, send_via_whatsapp: whatsApp } };
+  const emailUrl = request.url;
   // One body for the preview and the send, so they can't differ.
-  const sendBody = JSON.stringify({
-    recipients: Array.from(selectedEmails),
-    send_via_whatsapp: sendWhatsApp && !!leadPhone,
-  });
+  const sendBody = JSON.stringify(request.body);
   const nobodySelected = selectedEmails.size === 0;
 
   const [preview, setPreview] = useState<SendPreview | null>(null);

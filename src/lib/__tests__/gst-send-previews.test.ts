@@ -148,13 +148,16 @@ describe("a failed send is reported", () => {
     expect(tables.billing_statements[0].gst_invoice_number).toBe(r.json.invoiceNumber);
   });
 
-  it("WhatsApp: previews the values it sends, and warns when MSG91 refuses", async () => {
+  it.each([
+    ["CRM copy", gstEmail, { recipients: ["zz@example.com"] }],
+    ["Tally upload", resendGst, { to: ["zz@example.com"] }],
+  ])("WhatsApp, %s: previews the values it sends, and warns when MSG91 refuses", async (_name, route, who) => {
     world({ gst_invoice_number: "TWV/77", gst_invoice_path: "x.pdf" });
-    const body = { recipients: ["zz@example.com"], send_via_whatsapp: true };
-    const p = await call(gstEmail, { ...body, preview: true });
+    const body = { ...who, send_via_whatsapp: true };
+    const p = await call(route, { ...body, preview: true });
     expect(invoiceDocument).not.toHaveBeenCalled();
     invoiceDocument.mockResolvedValue({ success: false, error: "bad number" });
-    const r = await call(gstEmail, body);
+    const r = await call(route, body);
     expect(p.json.preview.whatsapp.text).toBe(invoiceDocument.mock.calls[0].slice(1, 5).join("|"));
     expect(p.json.preview.whatsapp.text).toContain("1,180");
     expect(r.json.warnings[0]).toContain("bad number");
