@@ -56,6 +56,7 @@ import { ContractBillingSection } from "@/components/accounting/contract-billing
 import { EscalationApprovalActions } from "@/components/contracts/escalation-approval-actions";
 import { ContractMoratoriumSection } from "@/components/contracts/contract-moratorium-section";
 import { ContractDepositSection } from "@/components/contracts/contract-deposit-section";
+import { ContractDepositReceipts } from "@/components/contracts/contract-deposit-receipts";
 import { partialDepositState, partialDepositWarning } from "@/lib/deposit-activation";
 import { canAcceptProrataShortfall, prorataShortfallWarning, PRORATA_SHORTFALL_REASON_MIN_LENGTH } from "@/lib/prorata-shortfall";
 import type { ProrataShortfall } from "@/lib/prorata-shortfall-server";
@@ -2052,6 +2053,8 @@ export default function ContractDetailPage({
               depositShortfall={effectiveDepositShortfall}
             />
           )}
+
+          <ContractDepositReceipts key={`receipts-${depositTick}`} contractId={id} />
 
           {/* Deposit Top-ups — collect additional deposit, incl. renewal-escalation shortfall */}
           <div id="section-deposit-topups" className="scroll-mt-4">

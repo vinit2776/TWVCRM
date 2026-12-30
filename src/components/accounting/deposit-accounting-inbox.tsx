@@ -14,6 +14,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate, formatCurrency } from "@/lib/utils";
+import { depositReceiptHref } from "@/lib/deposit-receipt-files";
 import { ShowingOnly } from "./showing-only";
 import { DEPOSIT_TOPUP_CATEGORY_LABELS, type DepositInboxRow } from "@/types";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
@@ -196,7 +197,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
                       <div className="flex items-center gap-1.5">
                         {row.proof_path && (
                           <Button size="sm" variant="ghost" className="h-8 gap-1" asChild>
-                            <a href={row.proof_path} target="_blank" rel="noopener noreferrer">
+                            <a href={depositReceiptHref(row.kind, row.id)}>
                               <ExternalLink className="h-3.5 w-3.5" /> Receipt
                             </a>
                           </Button>
