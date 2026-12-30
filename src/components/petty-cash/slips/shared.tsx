@@ -60,6 +60,13 @@ const LINE_STATUS_TONE: Record<PcSlipLine["status"], string> = {
   sent_back: "bg-red-100 text-red-800",
 };
 
+const LINE_ROW_TONE: Record<PcSlipLine["status"], string> = {
+  draft: "bg-orange-50 border-l-orange-500",
+  sent: "bg-blue-50 border-l-blue-500",
+  accepted: "bg-green-50 border-l-green-600",
+  sent_back: "bg-red-50 border-l-red-500",
+};
+
 export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }) {
   const f = slipFigures(slip, today);
   const chip = (text: string, tone: string) => <Badge variant="secondary" className={`text-xs ${tone}`}>{text}</Badge>;
@@ -142,9 +149,9 @@ export function SlipLines({
 
   if (!slip.lines.length) return <p className="text-sm text-muted-foreground">Nothing added yet.</p>;
   return (
-    <ul className="divide-y">
+    <ul className="space-y-2">
       {slip.lines.map((l) => (
-        <li key={l.id} className="flex flex-wrap items-start justify-between gap-2 py-2 text-sm">
+        <li key={l.id} className={`flex flex-wrap items-start justify-between gap-2 rounded-md border-l-4 px-3 py-2 text-sm ${LINE_ROW_TONE[l.status]}`}>
           <div className="min-w-0">
             <p>
               {l.description} <Badge variant="secondary" className={`text-xs ${KIND_TONE[l.kind]}`}>{PC_LINE_KIND_LABELS[l.kind]}</Badge>
