@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { z } from "zod";
 import { zodErrorResponse } from "@/lib/validations";
+import { sumDeductions } from "@/lib/payroll";
 
 const patchSchema = z.object({
   lta_this_month:   z.number().min(0).optional(),
@@ -54,10 +55,13 @@ export async function PATCH(
   const otherDeductions = parsed.data.other_deductions ?? slip.other_deductions;
 
   // Recompute totals
-  const totalDeductions = round2(
-    slip.lop_deduction + slip.pt_deduction + slip.tds_deduction +
-    slip.pf_employee + slip.esi_employee + otherDeductions
-  );
+  const totalDeductions = sumDeductions({
+    pt: slip.pt_deduction,
+    tds: slip.tds_deduction,
+    pf: slip.pf_employee,
+    esi: slip.esi_employee,
+    other: otherDeductions,
+  });
   const grossPayable = round2(slip.gross_payable - slip.lta_this_month + ltaThisMonth);
   const netPayable   = round2(grossPayable - totalDeductions);
 
