@@ -32,6 +32,9 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { CustomerPanel, type PanelCustomer } from "@/components/accounting/customer-panel";
+import { CallStatusBadge, LastContactLine } from "@/components/accounting/call-status";
+import { CALL_CHIPS, callStatus, type CallChip, type CallStatus, type CustomerCallState } from "@/lib/collection-calls";
+import { todayIST } from "@/lib/accounts-queue";
 import { bestContact, buildContacts, type CustomerContacts, type PartyContact } from "@/lib/receivable-contacts";
 import { Loader2, Phone, Users, IndianRupee, ExternalLink, Send, FileDown, Search, Bell, History, Download, LayoutList, BarChart2, RotateCcw, AlertTriangle, BadgeIndianRupee, CheckCircle2, XCircle, Wallet, Ban } from "lucide-react";
 import { toast } from "sonner";
@@ -368,6 +371,9 @@ interface AgingRow {
   references: string[];
   customerName: string;
   call?: PartyContact;
+  status: CallStatus;
+  last: CustomerCallState["last"];
+  reminderAt: string | null;
   avgKey: string;
   invoiceCount: number;
   notDue: number;     // days_overdue < 0
@@ -564,6 +570,8 @@ export default function AccountsReceivablePage() {
       setOtherRows(json.other_rows || []);
       setOtherSummary(json.other_summary || null);
       setSavedContacts(json.contacts_by_lead || {});
+      setCallStates(json.call_states || {});
+      setCanLogCalls(!!json.call_log_available);
       setAvgDays(json.avgDays || {});
 
       // Non-fatal: an AR page without the advisory banner is still a working
@@ -773,9 +781,15 @@ export default function AccountsReceivablePage() {
   // accounts record the payment, instead of sending them to the Queries page.
   const [reviewing, setReviewing] = useState<PendingPaymentReport | null>(null);
 
+  const [callStates, setCallStates] = useState<Record<string, CustomerCallState>>({});
+  const [canLogCalls, setCanLogCalls] = useState(false);
+  const [callChip, setCallChip] = useState<CallChip>("all");
+  const [ageingSort, setAgeingSort] = useState<"owed" | "quiet">("owed");
+
   // ── Ageing view: group filtered statements by customer ──────────────────
   const agingRows = useMemo((): AgingRow[] => {
     const byCustomer = new Map<string, AgingRow>();
+    const overdue = new Set<string>();
     for (const r of filtered) {
       const party = partyOf(r);
       const key = customerKeyOf(r);
@@ -785,6 +799,9 @@ export default function AccountsReceivablePage() {
           references: [],
           customerName: customerName(party.lead),
           call: bestContact(contactsOf(r, savedContacts)),
+          status: { key: "none" },
+          last: callStates[key]?.last ?? null,
+          reminderAt: null,
           avgKey: party.lead?.id ?? party.id,
           invoiceCount: 0,
           notDue: 0, d1_15: 0, d16_30: 0, d31_45: 0, d45plus: 0, total: 0,
@@ -793,6 +810,8 @@ export default function AccountsReceivablePage() {
       const row = byCustomer.get(key)!;
       if (!row.references.includes(party.number)) row.references.push(party.number);
       row.invoiceCount += 1;
+      if ((r.days_overdue ?? 0) > 0) overdue.add(key);
+      if (r.last_reminder_sent_at && (!row.reminderAt || r.last_reminder_sent_at > row.reminderAt)) row.reminderAt = r.last_reminder_sent_at;
       const d = r.days_overdue ?? -1;
       if (d < 0)        row.notDue  += r.balance_due;
       else if (d <= 15) row.d1_15   += r.balance_due;
@@ -801,13 +820,27 @@ export default function AccountsReceivablePage() {
       else              row.d45plus += r.balance_due;
       row.total += r.balance_due;
     }
-    // Sort: worst bucket first (>45d), then 31-45, etc.
+    const today = todayIST();
+    for (const row of byCustomer.values()) {
+      row.status = callStatus(callStates[row.key], { today, hasPhone: !!row.call, overdue: overdue.has(row.key) });
+    }
+    // Sort: worst bucket first (>45d), then 31-45, etc. "Not contacted longest"
+    // puts never-contacted customers first.
     return Array.from(byCustomer.values()).sort((a, b) => {
+      if (ageingSort === "quiet") {
+        const gap = (a.last ? Date.parse(a.last.at) : 0) - (b.last ? Date.parse(b.last.at) : 0);
+        if (gap !== 0) return gap;
+      }
       if (b.d45plus !== a.d45plus) return b.d45plus - a.d45plus;
       if (b.d31_45 !== a.d31_45)  return b.d31_45 - a.d31_45;
       return b.total - a.total;
     });
-  }, [filtered, savedContacts]);
+  }, [filtered, savedContacts, callStates, ageingSort]);
+
+  const shownAgingRows = useMemo(
+    () => (callChip === "all" ? agingRows : agingRows.filter((r) => r.status.key === callChip)),
+    [agingRows, callChip],
+  );
 
   // Built from every open row, not the filtered ones: a call covers all of it.
   const panel = useMemo(
@@ -1104,11 +1137,36 @@ export default function AccountsReceivablePage() {
           ) : viewMode === "ageing" ? (
             /* ── Ageing view ── */
             <div className="overflow-x-auto">
+              {canLogCalls && (
+                <div className="sticky left-0 flex flex-wrap items-center gap-1.5 border-b px-4 py-2">
+                  {CALL_CHIPS.map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      aria-pressed={callChip === c.key}
+                      onClick={() => setCallChip(c.key)}
+                      className={`min-h-9 rounded-full border px-3 text-xs font-semibold ${callChip === c.key ? "border-teal-700 bg-teal-700 text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+                    >
+                      {c.label} <span className="opacity-70">{c.key === "all" ? agingRows.length : agingRows.filter((r) => r.status.key === c.key).length}</span>
+                    </button>
+                  ))}
+                  <select
+                    aria-label="Sort customers"
+                    value={ageingSort}
+                    onChange={(e) => setAgeingSort(e.target.value as "owed" | "quiet")}
+                    className="ml-auto h-9 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="owed">Sort: oldest dues first</option>
+                    <option value="quiet">Sort: not contacted longest</option>
+                  </select>
+                </div>
+              )}
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 text-xs uppercase text-gray-600 border-b">
                   <tr>
                     <th className="px-4 py-3 text-left">Customer</th>
                     <th className="px-4 py-3 text-left">Who to call</th>
+                    {canLogCalls && <th className="px-4 py-3 text-left">Last contact</th>}
                     <th className="px-4 py-3 text-right text-emerald-700">Not due</th>
                     <th className="px-4 py-3 text-right text-yellow-700">1–15 days</th>
                     <th className="px-4 py-3 text-right text-orange-700">16–30 days</th>
@@ -1118,7 +1176,7 @@ export default function AccountsReceivablePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {agingRows.map((r) => {
+                  {shownAgingRows.map((r) => {
                     const avg = avgDays[r.avgKey];
                     return (
                       <tr key={r.key} className="hover:bg-gray-50 cursor-pointer" onClick={() => setPanelKey(r.key)}>
@@ -1147,6 +1205,12 @@ export default function AccountsReceivablePage() {
                             <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">No phone number</Badge>
                           )}
                         </td>
+                        {canLogCalls && (
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <CallStatusBadge status={r.status} />
+                            <LastContactLine last={r.last} reminderAt={r.reminderAt} />
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-right whitespace-nowrap text-emerald-700">{r.notDue > 0 ? formatCurrency(r.notDue) : <span className="text-gray-300">—</span>}</td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           {ageingHeatCell(r.d1_15, agingMaxes.d1_15, "d1_15")}
@@ -1167,10 +1231,10 @@ export default function AccountsReceivablePage() {
                 </tbody>
                 <tfoot className="bg-gray-50 border-t font-semibold text-xs">
                   <tr>
-                    <td colSpan={2} className="px-4 py-2 text-muted-foreground">Totals ({agingRows.length} customers)</td>
+                    <td colSpan={canLogCalls ? 3 : 2} className="px-4 py-2 text-muted-foreground">Totals ({shownAgingRows.length} customers)</td>
                     {(["notDue","d1_15","d16_30","d31_45","d45plus","total"] as const).map((k) => (
                       <td key={k} className="px-4 py-2 text-right">
-                        {formatCurrency(agingRows.reduce((s, r) => s + r[k], 0))}
+                        {formatCurrency(shownAgingRows.reduce((s, r) => s + r[k], 0))}
                       </td>
                     ))}
                   </tr>
@@ -1321,6 +1385,9 @@ export default function AccountsReceivablePage() {
                                   <Users className="h-3 w-3" /> Contacts
                                 </button>
                               </div>
+                              {canLogCalls && (
+                                <div className="mt-1"><LastContactLine last={callStates[customerKeyOf(r)]?.last} /></div>
+                              )}
 
                               {(r.invoice?.primary_head || r.invoice?.attributed_contract) && (
                                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
@@ -1664,7 +1731,7 @@ export default function AccountsReceivablePage() {
         />
       )}
 
-      <CustomerPanel customer={panel} canEmail={canEmail} onClose={() => setPanelKey(null)} onChanged={load} />
+      <CustomerPanel customer={panel} canEmail={canEmail} canLogCalls={canLogCalls} onClose={() => setPanelKey(null)} onChanged={load} />
 
       <Dialog open={!!resendRow} onOpenChange={(o) => !o && setResendRow(null)}>
         <DialogContent>
