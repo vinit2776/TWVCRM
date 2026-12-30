@@ -504,21 +504,23 @@ export default function AccountsReceivablePage() {
   // All addresses on file (primary contact email + lead billing_emails) default
   // checked; user can uncheck one-off for a specific send.
   const [resendRecipients, setResendRecipients] = useState<Set<string>>(new Set());
-  // The proforma email as this resend will build it, from the send route's
-  // own preview mode. GST invoice resends get theirs in a later change.
+  // The proforma or GST invoice email as this resend will build it, from the
+  // send route's own preview mode.
   const [resendPreview, setResendPreview] = useState<SendPreview | null>(null);
   const [resendPreviewError, setResendPreviewError] = useState<string | null>(null);
   const [resendPreviewLoading, setResendPreviewLoading] = useState(false);
   const resendPreviewKey = JSON.stringify([resendRow?.id, Array.from(resendRecipients), resendCc, resendNewLink]);
   useEffect(() => {
-    if (!resendRow || resendRow.gst_invoice_number || resendRecipients.size === 0) return;
+    if (!resendRow || resendRecipients.size === 0) return;
+    // Same choice of route as submitResend.
+    const route = resendRow.gst_invoice_number ? "resend-gst-invoice" : resendNewLink ? "reissue-payment-link" : "send-proforma";
     let cancelled = false;
     const timer = setTimeout(async () => {
       setResendPreviewLoading(true);
       try {
         const cc = resendCc.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
         const res = await fetch(
-          `/api/billing-statements/${resendRow.id}/${resendNewLink ? "reissue-payment-link" : "send-proforma"}`,
+          `/api/billing-statements/${resendRow.id}/${route}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1811,7 +1813,7 @@ export default function AccountsReceivablePage() {
                 />
                 <p className="text-xs text-muted-foreground mt-1">Separate multiple addresses with commas</p>
               </div>
-              {!resendRow.gst_invoice_number && resendRecipients.size > 0 && (
+              {resendRecipients.size > 0 && (
                 <SendPreviewPanel preview={resendPreview} loading={resendPreviewLoading} error={resendPreviewError} />
               )}
             </div>

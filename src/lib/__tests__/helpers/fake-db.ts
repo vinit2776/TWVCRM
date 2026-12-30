@@ -45,6 +45,7 @@ export function fakeDb(tables: Tables, opts: { unique?: Record<string, string[]>
     b.in = (c: string, vs: unknown[]) => { filters.push((r) => vs.includes(r[c])); return b; };
     b.is = (c: string, v: unknown) => { filters.push((r) => (r[c] ?? null) === v); return b; };
     b.not = (c: string, op: string, v: unknown) => { filters.push((r) => (op === "is" ? (r[c] ?? null) !== v : r[c] !== v)); return b; };
+    b.like = (c: string, v: string) => { const start = v.replace(/%$/, ""); filters.push((r) => String(r[c] ?? "").startsWith(start)); return b; }; // prefix% only
     b.gte = (c: string, v: unknown) => { filters.push((r) => (r[c] as string) >= (v as string)); return b; };
     b.order = (col: string, o?: { ascending?: boolean }) => { orderBy = { col, asc: o?.ascending ?? true }; return b; };
     b.limit = (n: number) => { max = n; return b; };

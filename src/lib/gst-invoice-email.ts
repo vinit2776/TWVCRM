@@ -134,3 +134,42 @@ export function buildUploadEmail(i: UploadEmailInput): { subject: string; html: 
       `;
   return { subject: `Tax Invoice ${i.invoiceNumber} — ${i.contractNumber} — The WorkVilla`, html };
 }
+
+// ── Email sent when the CRM itself issues the invoice after payment (generate-gst-invoice route) ─
+export interface PaidGstInvoiceEmailInput {
+  customerName: string;
+  periodLabel: string;
+  invoiceNumber: string;
+  contractNumber: string;
+  totalAmount: number;
+}
+
+export function buildPaidGstInvoiceEmail(i: PaidGstInvoiceEmailInput): { subject: string; html: string } {
+  const html = `
+    <div style="font-family:sans-serif;max-width:640px;margin:0 auto;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
+      <div style="background:#015E65;padding:24px 32px;">
+        <h1 style="color:white;margin:0;font-size:20px;">The WorkVilla</h1>
+        <p style="color:#00AE6C;margin:4px 0 0;font-size:12px;">Tax Invoice</p>
+      </div>
+      <div style="padding:32px;">
+        <p style="color:#333;font-size:14px;">Dear ${escapeHtml(i.customerName)},</p>
+        <p style="color:#333;font-size:14px;">Thank you for your payment. Please find your GST tax invoice for <strong>${i.periodLabel}</strong> attached.</p>
+        <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
+          <tr><td style="padding:6px 0;color:#666;">Invoice No.</td><td style="padding:6px 0;font-weight:600;">${i.invoiceNumber}</td></tr>
+          <tr><td style="padding:6px 0;color:#666;">Contract</td><td style="padding:6px 0;">${i.contractNumber}</td></tr>
+          <tr><td style="padding:6px 0;color:#666;">Amount</td><td style="padding:6px 0;font-weight:600;color:#015E65;font-size:16px;">Rs. ${i.totalAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td></tr>
+        </table>
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:10px 16px;margin:16px 0;font-size:13px;color:#166534;">
+          ✓ Payment received. This is your official tax invoice for records and ITC claim purposes.
+        </div>
+        <p style="color:#666;font-size:13px;margin-top:16px;">Bank details for reference:<br/>${COMPANY_BANK_DETAILS.accountName} · ${COMPANY_BANK_DETAILS.bank} · A/C: ${COMPANY_BANK_DETAILS.accountNumber} · IFSC: ${COMPANY_BANK_DETAILS.ifscCode}</p>
+        <p style="color:#333;font-size:14px;margin-top:24px;">Warm regards,<br/><strong>The WorkVilla</strong></p>
+      </div>
+      <div style="background:#015E65;padding:12px 32px;text-align:center;">
+        <p style="color:#fff;margin:0;font-size:10px;">SREE DESIGN INFRASTRUCTURE PVT LTD</p>
+        <p style="color:rgba(255,255,255,0.6);margin:4px 0 0;font-size:9px;">Prakash Presidium, 110, MG Road, Nungambakkam, Chennai - 600034 | GSTIN: 33AAACU4245J1ZF</p>
+      </div>
+    </div>
+  `;
+  return { subject: `Tax Invoice ${i.invoiceNumber} — ${i.contractNumber} — The WorkVilla`, html };
+}

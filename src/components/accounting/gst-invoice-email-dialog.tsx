@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -13,6 +13,9 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, Mail, MessageCircle } from "lucide-react";
 import { toast } from "sonner";
+import { SendPreviewPanel } from "@/components/shared/send-preview-panel";
+import { sendChannelsLabel, type SendPreview } from "@/lib/send-preview";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { CommunicationSentDialog } from "@/components/communications/communication-sent-dialog";
 import type { CommunicationLogEntry } from "@/types";
 
@@ -53,6 +56,43 @@ export function GstInvoiceEmailDialog({
 
   const availableEmails = [leadEmail, leadSecondaryEmail].filter(Boolean) as string[];
 
+  const emailUrl = statementId
+    ? `/api/billing-statements/${statementId}/gst-invoice-email`
+    : `/api/accounting/gst-invoices/${paymentId}/email`;
+  // One body for the preview and the send, so they can't differ.
+  const sendBody = JSON.stringify({
+    recipients: Array.from(selectedEmails),
+    send_via_whatsapp: sendWhatsApp && !!leadPhone,
+  });
+  const nobodySelected = selectedEmails.size === 0;
+
+  const [preview, setPreview] = useState<SendPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  useEffect(() => {
+    if (!open || nobodySelected) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setPreviewLoading(true);
+      try {
+        const res = await fetch(emailUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...JSON.parse(sendBody), preview: true }),
+        });
+        const json = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && json?.preview) { setPreview(json.preview); setPreviewError(null); }
+        else setPreviewError(json?.error || `HTTP ${res.status}`);
+      } catch {
+        if (!cancelled) setPreviewError("network error");
+      } finally {
+        if (!cancelled) setPreviewLoading(false);
+      }
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [open, nobodySelected, emailUrl, sendBody]);
+
   const toggleEmail = (email: string) => {
     setSelectedEmails((prev) => {
       const next = new Set(prev);
@@ -73,17 +113,10 @@ export function GstInvoiceEmailDialog({
 
     setSending(true);
     try {
-      const emailUrl = statementId
-        ? `/api/billing-statements/${statementId}/gst-invoice-email`
-        : `/api/accounting/gst-invoices/${paymentId}/email`;
-
       const res = await fetch(emailUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          recipients: Array.from(selectedEmails),
-          send_via_whatsapp: sendWhatsApp && !!leadPhone,
-        }),
+        body: sendBody,
       });
 
       const json = await res.json();
@@ -92,7 +125,7 @@ export function GstInvoiceEmailDialog({
         return;
       }
 
-      toast.success("GST invoice emailed successfully");
+      toastSendResult(json.warnings, sendWhatsApp && leadPhone ? "GST invoice sent by email and WhatsApp" : "GST invoice emailed");
       onSuccess();
       onOpenChange(false);
       if (json.commLogEntry) {
@@ -109,7 +142,7 @@ export function GstInvoiceEmailDialog({
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Email GST Invoice</DialogTitle>
         </DialogHeader>
@@ -164,6 +197,8 @@ export function GstInvoiceEmailDialog({
           </div>
         )}
 
+        {!nobodySelected && <SendPreviewPanel preview={preview} loading={previewLoading} error={previewError} />}
+
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
@@ -177,7 +212,7 @@ export function GstInvoiceEmailDialog({
             ) : (
               <Mail className="mr-2 h-4 w-4" />
             )}
-            Send Invoice
+            {preview && !nobodySelected ? sendChannelsLabel(preview) : "Send Invoice"}
           </Button>
         </DialogFooter>
       </DialogContent>

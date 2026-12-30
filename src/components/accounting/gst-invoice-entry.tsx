@@ -7,6 +7,9 @@ import { Download, Mail, Loader2, Check, AlertCircle, FileCheck } from "lucide-r
 import { toast } from "sonner";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GstInvoiceEmailDialog } from "./gst-invoice-email-dialog";
+import { SendPreviewConfirmDialog } from "@/components/shared/send-preview-confirm-dialog";
+import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
+import { toastGstGenerateResult } from "@/lib/toast-send-result";
 
 interface GstEntry {
   contract_id: string;
@@ -39,6 +42,7 @@ interface GstInvoiceEntryProps {
 export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [generating, setGenerating] = useState<string | null>(null);
+  const [generateEntry, setGenerateEntry] = useState<GstEntry | null>(null);
   const [emailDialogEntry, setEmailDialogEntry] = useState<GstEntry | null>(null);
 
   // Download uses different endpoints depending on where the PDF is stored.
@@ -78,11 +82,7 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success(
-          json.emailedTo
-            ? `GST invoice ${json.invoiceNumber} generated & sent to ${json.emailedTo}`
-            : `GST invoice ${json.invoiceNumber} generated`
-        );
+        toastGstGenerateResult(json);
         onRefresh();
       } else {
         toast.error(json.error || "Failed to generate GST invoice");
@@ -199,7 +199,7 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
                           size="sm"
                           className="h-7 text-xs gap-1"
                           title="Generate & send GST invoice"
-                          onClick={() => handleGenerate(entry)}
+                          onClick={() => setGenerateEntry(entry)}
                           disabled={generating === entry.contract_id}
                         >
                           {generating === entry.contract_id ? (
@@ -254,6 +254,18 @@ export function GstInvoiceEntry({ entries, onRefresh }: GstInvoiceEntryProps) {
           </tbody>
         </table>
       </div>
+
+      {generateEntry?.billing_statement_id && (
+        <SendPreviewConfirmDialog
+          open
+          onOpenChange={(o) => { if (!o) setGenerateEntry(null); }}
+          title="Generate and send the GST invoice"
+          subtitle={`${generateEntry.contract_number} · ${generateEntry.company}`}
+          facts={BILLING_ACTIONS.generateGst}
+          previewUrl={`/api/billing-statements/${generateEntry.billing_statement_id}/generate-gst-invoice`}
+          onConfirm={() => handleGenerate(generateEntry)}
+        />
+      )}
 
       {emailDialogEntry && (
         <GstInvoiceEmailDialog

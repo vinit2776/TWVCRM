@@ -4,9 +4,11 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { generateGstInvoicePDF, type GstInvoiceData } from "@/lib/gst-invoice-generator";
 import { annexureFromSections } from "@/lib/electricity-annexure";
-import { COMPANY_BANK_DETAILS } from "@/lib/constants";
+import { buildPaidGstInvoiceEmail } from "@/lib/gst-invoice-email";
+import { sendWarnings } from "@/lib/send-warnings";
+import type { SendPreview } from "@/lib/send-preview";
 import { logAudit } from "@/lib/audit";
-import { routeGstGenerationToTally, isCrmGstEnabled } from "@/lib/tally/enqueue";
+import { routeGstGenerationToTally, isCrmGstEnabled, isTallyIssuanceActive } from "@/lib/tally/enqueue";
 import { resolveHsnCode } from "@/lib/e-invoice/sac-codes";
 import { resolveLineItemQty, resolveLineItemRate, withProrationBreakdown } from "@/lib/billing-pdf-utils";
 import { computeGstAndRounding } from "@/lib/gst-math";
@@ -25,6 +27,9 @@ export const maxDuration = 30;
  *
  * If called with { skipAuth: true } in the body it bypasses session auth (webhook use).
  * If called from the browser, normal session auth + role check applies.
+ *
+ * With { preview: true } it returns the email it would send and does nothing
+ * else: no invoice number, PDF, email, status change or Tally job.
  */
 export async function POST(
   request: NextRequest,
@@ -34,6 +39,7 @@ export async function POST(
   const piBlock = await rejectIfBookingPiStatement(id);
   if (piBlock) return piBlock;
   const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+  const isPreview = body.preview === true;
   const adminSupabase = await createAdminClient();
 
   // Auth: skip for internal webhook calls (skipAuth + secret header), else require session
@@ -87,6 +93,9 @@ export async function POST(
   // fire-and-forget and only logs failures, and a manual click should read as
   // "deferred", not "broken".
   if (statement.held_at) {
+    if (isPreview) {
+      return NextResponse.json({ preview: { blocked: `This bill is on hold: ${statement.hold_reason}. Nothing will be made or sent until the hold is released.` } satisfies SendPreview });
+    }
     return NextResponse.json({
       success: true,
       held: true,
@@ -113,12 +122,23 @@ export async function POST(
     return NextResponse.json({ error: "No contract linked to this statement" }, { status: 400 });
   }
 
+  if (isPreview) {
+    // Read-only versions of the two gates below: routeGstGenerationToTally()
+    // queues a job, so a preview must never call it.
+    if (await isTallyIssuanceActive(adminSupabase)) {
+      return NextResponse.json({ preview: null, previewUnavailable: "Tally makes this invoice and it is emailed once Tally returns it, so there is no email to show yet" });
+    }
+    if (!(await isCrmGstEnabled(adminSupabase))) {
+      return NextResponse.json({ preview: { blocked: "GST invoices are issued from the Tally Inbox at the moment, not from here. Nothing will be made or sent." } satisfies SendPreview });
+    }
+  }
+
   // ── Tally routing gate (surgical swap point #2: PI → GST after payment) ────
   // When Tally GST issuance is active, hand the invoice to Tally instead of
   // minting a CRM number + emailing here. The bridge mints the number and
   // dispatchTallyInvoice (ack path) sends the PDF. Returning here means the
   // webhook / manual trigger does NOT double-issue.
-  if (await routeGstGenerationToTally(id)) {
+  if (!isPreview && await routeGstGenerationToTally(id)) {
     return NextResponse.json({
       success: true,
       routedToTally: true,
@@ -170,6 +190,28 @@ export async function POST(
   // Place of supply is always Tamil Nadu — service rendered at TWV premises (always CGST+SGST)
   const isInterstate = false;
   const { cgst, sgst, igst, taxAmount, totalAmount } = computeGstAndRounding(subtotal, taxPercentage);
+
+  const customerEmail = lead?.email;
+  const customerName = lead ? `${lead.first_name || ""} ${lead.last_name || ""}`.trim() : "Customer";
+  const periodLabel = new Date(statement.period_start + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" });
+  const { data: ccUsers } = await adminSupabase.from("users").select("email").in("role", ["admin", "accounts"]).eq("is_active", true);
+  const ccEmails = (ccUsers || []).map((u) => u.email).filter(Boolean);
+
+  if (isPreview) {
+    // The number is only taken when the invoice is really made.
+    const pending = "(number given when you send)";
+    const preview: SendPreview = customerEmail
+      ? {
+          email: {
+            to: customerEmail,
+            cc: ccEmails,
+            ...buildPaidGstInvoiceEmail({ customerName, periodLabel, invoiceNumber: pending, contractNumber: contract.contract_number, totalAmount }),
+            attachments: ["GST invoice PDF, named after its number"],
+          },
+        }
+      : {};
+    return NextResponse.json({ preview });
+  }
 
   // Fetch UPI ID for PDF
   let upiId: string | undefined;
@@ -249,57 +291,31 @@ export async function POST(
   if (uploadErr) console.error("[generate-gst-invoice] PDF upload failed:", uploadErr);
 
   // Email to customer
-  const customerEmail = lead?.email;
-  const customerName = lead ? `${lead.first_name || ""} ${lead.last_name || ""}`.trim() : "Customer";
-  const periodLabel = new Date(statement.period_start + "T00:00:00").toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" });
-
-  const { data: ccUsers } = await adminSupabase.from("users").select("email").in("role", ["admin", "accounts"]).eq("is_active", true);
-  const ccEmails = (ccUsers || []).map((u) => u.email).filter(Boolean);
-
-  const emailHtml = `
-    <div style="font-family:sans-serif;max-width:640px;margin:0 auto;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-      <div style="background:#015E65;padding:24px 32px;">
-        <h1 style="color:white;margin:0;font-size:20px;">The WorkVilla</h1>
-        <p style="color:#00AE6C;margin:4px 0 0;font-size:12px;">Tax Invoice</p>
-      </div>
-      <div style="padding:32px;">
-        <p style="color:#333;font-size:14px;">Dear ${customerName},</p>
-        <p style="color:#333;font-size:14px;">Thank you for your payment. Please find your GST tax invoice for <strong>${periodLabel}</strong> attached.</p>
-        <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
-          <tr><td style="padding:6px 0;color:#666;">Invoice No.</td><td style="padding:6px 0;font-weight:600;">${invoiceNumber}</td></tr>
-          <tr><td style="padding:6px 0;color:#666;">Contract</td><td style="padding:6px 0;">${contract.contract_number}</td></tr>
-          <tr><td style="padding:6px 0;color:#666;">Amount</td><td style="padding:6px 0;font-weight:600;color:#015E65;font-size:16px;">Rs. ${totalAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td></tr>
-        </table>
-        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:10px 16px;margin:16px 0;font-size:13px;color:#166534;">
-          ✓ Payment received. This is your official tax invoice for records and ITC claim purposes.
-        </div>
-        <p style="color:#666;font-size:13px;margin-top:16px;">Bank details for reference:<br/>${COMPANY_BANK_DETAILS.accountName} · ${COMPANY_BANK_DETAILS.bank} · A/C: ${COMPANY_BANK_DETAILS.accountNumber} · IFSC: ${COMPANY_BANK_DETAILS.ifscCode}</p>
-        <p style="color:#333;font-size:14px;margin-top:24px;">Warm regards,<br/><strong>The WorkVilla</strong></p>
-      </div>
-      <div style="background:#015E65;padding:12px 32px;text-align:center;">
-        <p style="color:#fff;margin:0;font-size:10px;">SREE DESIGN INFRASTRUCTURE PVT LTD</p>
-        <p style="color:rgba(255,255,255,0.6);margin:4px 0 0;font-size:9px;">Prakash Presidium, 110, MG Road, Nungambakkam, Chennai - 600034 | GSTIN: 33AAACU4245J1ZF</p>
-      </div>
-    </div>
-  `;
+  const { subject: emailSubject, html: emailHtml } = buildPaidGstInvoiceEmail({
+    customerName, periodLabel, invoiceNumber, contractNumber: contract.contract_number, totalAmount,
+  });
 
   const now = new Date().toISOString();
   let emailedSuccessfully = false;
+  let emailError: string | null = null;
 
   if (customerEmail) {
     try {
-      await resend.emails.send({
+      const sent = await resend.emails.send({
         from: EMAIL_FROM,
         replyTo: EMAIL_REPLY_TO,
         to: [customerEmail],
         cc: ccEmails.length > 0 ? ccEmails : undefined,
-        subject: `Tax Invoice ${invoiceNumber} — ${contract.contract_number} — The WorkVilla`,
+        subject: emailSubject,
         html: emailHtml,
         attachments: !uploadErr ? [{ filename: `${invoiceNumber.replace(/\//g, "-")}.pdf`, content: pdfBuffer, contentType: "application/pdf" }] : undefined,
       });
+      // The mailer reports a failed send in `error`; it does not throw.
+      if (sent.error) throw new Error(sent.error.message);
       emailedSuccessfully = true;
     } catch (err) {
       console.error("[generate-gst-invoice] Email failed:", err);
+      emailError = err instanceof Error ? err.message : "Email send failed";
     }
   }
 
@@ -339,13 +355,22 @@ export async function POST(
       changes: {
         gst_invoice_number: { old: null, new: invoiceNumber },
         status: { old: statement.status, new: "exported" },
-        emailed_to: { old: null, new: customerEmail || null },
+        emailed_to: { old: null, new: emailedSuccessfully ? customerEmail : null },
+        ...(emailError ? { email_error: { old: null, new: emailError } } : {}),
       },
     });
   }
 
+  const warnings = sendWarnings({ emailAttempted: !!customerEmail, emailError, linkError: null, linkMadeNow: false });
+  if (uploadErr) {
+    warnings.push(emailedSuccessfully
+      ? "The invoice PDF could not be saved, so the email went without it."
+      : "The invoice PDF could not be saved.");
+  }
+
   return NextResponse.json({
     success: true,
+    warnings,
     invoiceNumber,
     totalAmount,
     emailedTo: emailedSuccessfully ? customerEmail : null,

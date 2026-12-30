@@ -75,7 +75,7 @@ export function SendPreviewConfirmDialog({
     }
   };
 
-  const nothingToSend = !!preview && !preview.email && !preview.whatsapp;
+  const nothingToSend = !!preview && !preview.blocked && !preview.email && !preview.whatsapp;
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!sending) onOpenChange(o); }}>
@@ -87,11 +87,11 @@ export function SendPreviewConfirmDialog({
         {facts && <ActionFactsStrip action={facts} />}
         <SendPreviewPanel preview={preview} loading={loading} error={error} />
         {nothingToSend && (
-          <p className="text-xs text-amber-800">No email is on file, so nothing will be emailed. Add one on the lead first, or share the payment link yourself.</p>
+          <p className="text-xs text-amber-800">No email is on file, so nothing will be emailed. {preview.razorpay ? "Add one on the lead first, or share the payment link yourself." : "Add one on the lead first."}</p>
         )}
         <DialogFooter className="gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={sending}>Not now</Button>
-          <Button onClick={send} disabled={sending || loading}>
+          <Button onClick={send} disabled={sending || loading || !!preview?.blocked}>
             {sending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {sending ? "Sending…" : preview ? sendChannelsLabel(preview) : "Send"}
           </Button>

@@ -15,7 +15,9 @@ export type BillingActionKey =
   | "finalize"
   | "revertToDraft"
   | "recordPayment"
-  | "voidReissue";
+  | "voidReissue"
+  | "generateGst"
+  | "resendGst";
 
 /** Roles that may finalize a statement. Finalizing texts the customer, so it matches the other billing sends. */
 export const STATEMENT_FINALIZE_ROLES = ["admin", "manager", "accounts", "sales_rep"] as const;
@@ -36,6 +38,26 @@ export const BILLING_ACTIONS: Record<BillingActionKey, ClickAction> = {
     undo: "An email can't be called back. An admin or manager can revert it to draft; after that, an admin can void it.",
     next: "Wait for the payment.",
     finishes: FINISHES_PAID,
+  },
+  generateGst: {
+    key: "billing.generate-gst",
+    button: "Generate & Send GST Invoice",
+    size: "final",
+    does: "Makes the official GST tax invoice with the next invoice number and emails it to the customer. The bill is marked exported.",
+    whoIsTold: "The customer by email, with a copy to every admin and accounts user.",
+    undo: "It can't be undone here. A tax invoice is corrected with a credit note.",
+    next: "Nothing. The bill is already paid.",
+    finishes: "The invoice reaches the customer.",
+  },
+  resendGst: {
+    key: "billing.resend-gst",
+    button: "Resend Email",
+    size: "tells",
+    does: "Emails the same GST invoice again. Nothing else changes.",
+    whoIsTold: "The customer, at the main email on the lead.",
+    undo: "An email can't be called back.",
+    next: "Nothing.",
+    finishes: "The email goes out.",
   },
   sendProforma: {
     key: "billing.send-proforma",

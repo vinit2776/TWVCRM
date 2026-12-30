@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logAudit, logEmailActivity } from "@/lib/audit";
-import { messaging } from "@/lib/whatsapp";
+import { gstInvoiceWhatsAppPreview, sendGstInvoiceWhatsApp } from "@/lib/gst-invoice-whatsapp";
+import type { SendPreview } from "@/lib/send-preview";
 
-// POST — Email GST invoice PDF to selected recipients
+// POST — Email GST invoice PDF to selected recipients.
+// With { preview: true } it returns what it would send and does nothing else.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -23,7 +25,7 @@ export async function POST(
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
   const body = await request.json();
-  const { recipients, send_via_whatsapp } = body as { recipients: string[]; send_via_whatsapp?: boolean };
+  const { recipients, send_via_whatsapp, preview: isPreview } = body as { recipients: string[]; send_via_whatsapp?: boolean; preview?: boolean };
 
   if (!recipients || recipients.length === 0) {
     return NextResponse.json({ error: "At least one recipient email is required" }, { status: 400 });
@@ -71,13 +73,8 @@ export async function POST(
   const lead = paymentData.contract?.lead;
   const customerName = lead?.company || `${lead?.first_name || ""} ${lead?.last_name || ""}`.trim() || "Client";
 
-  try {
-    const { data: emailResult, error: emailError } = await resend.emails.send({
-      from: EMAIL_FROM,
-      replyTo: EMAIL_REPLY_TO,
-      to: recipients,
-      subject: `GST Invoice ${paymentData.gst_invoice_number || ""} — ${paymentData.contract?.contract_number || "Contract"}`,
-      html: `
+  const emailSubject = `GST Invoice ${paymentData.gst_invoice_number || ""} — ${paymentData.contract?.contract_number || "Contract"}`;
+  const emailHtml = `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
           <div style="background-color: #015E65; padding: 24px 32px;">
             <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: bold;">The WorkVilla</h1>
@@ -103,7 +100,32 @@ export async function POST(
             <p style="color: #00AE6C; margin: 4px 0 0; font-size: 10px;">www.theworkvilla.com</p>
           </div>
         </div>
-      `,
+      `;
+  const customerPhone = lead?.phone || lead?.mobile;
+  const whatsApp = send_via_whatsapp && customerPhone
+    ? {
+        to: customerPhone as string,
+        customerName,
+        invoiceNumber: (paymentData.gst_invoice_number || paymentData.contract?.contract_number || "Invoice") as string,
+        amount: Number(paymentData.amount || 0),
+      }
+    : null;
+
+  if (isPreview === true) {
+    const preview: SendPreview = {
+      email: { to: recipients.join(", "), cc: [], subject: emailSubject, html: emailHtml, attachments: [fileName] },
+      ...(whatsApp ? { whatsapp: await gstInvoiceWhatsAppPreview(whatsApp) } : {}),
+    };
+    return NextResponse.json({ preview });
+  }
+
+  try {
+    const { data: emailResult, error: emailError } = await resend.emails.send({
+      from: EMAIL_FROM,
+      replyTo: EMAIL_REPLY_TO,
+      to: recipients,
+      subject: emailSubject,
+      html: emailHtml,
       attachments: [
         {
           filename: fileName,
@@ -156,31 +178,13 @@ export async function POST(
     }
 
     // ── WhatsApp document (PDF) — only when explicitly requested ──────────────
-    const customerPhone = lead?.phone || lead?.mobile;
-    if (send_via_whatsapp && customerPhone && paymentData.gst_invoice_path) {
-      // Get a signed URL for the PDF (valid 1 hour — long enough for WA delivery)
-      supabase.storage
-        .from("crm-documents")
-        .createSignedUrl(paymentData.gst_invoice_path, 3600)
-        .then(({ data: signed }) => {
-          if (!signed?.signedUrl) return;
-          messaging
-            .invoiceDocument(
-              customerPhone,
-              customerName,
-              paymentData.gst_invoice_number || paymentData.contract?.contract_number || "Invoice",
-              Number(paymentData.amount).toLocaleString("en-IN"),
-              "https://theworkvilla.com",
-              signed.signedUrl,
-              // [id] is a contract_payments row — see the fetch above.
-              { type: "contract_payment", id },
-            )
-            .catch((e: unknown) => console.error("[messaging] GST invoice WA doc failed:", e));
-        })
-        .catch((e: unknown) => console.error("[messaging] GST invoice WA signed URL failed:", e));
+    const warnings: string[] = [];
+    if (whatsApp) {
+      const waError = await sendGstInvoiceWhatsApp(supabase, whatsApp, paymentData.gst_invoice_path, { type: "contract_payment", id });
+      if (waError) warnings.push(waError);
     }
 
-    return NextResponse.json({ message: "GST invoice emailed successfully" });
+    return NextResponse.json({ message: "GST invoice emailed successfully", warnings });
   } catch (error) {
     console.error("GST invoice email error:", error);
     return NextResponse.json(

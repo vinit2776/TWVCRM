@@ -5,6 +5,7 @@ import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
 import { buildGstInvoiceEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
 import { logCommunication } from "@/lib/communications-log";
+import type { SendPreview } from "@/lib/send-preview";
 
 /**
  * POST /api/billing-statements/[id]/resend-gst-invoice
@@ -13,6 +14,8 @@ import { logCommunication } from "@/lib/communications-log";
  * Available to accounts + admin + sales_rep. Does not gate on tally_delivered_at —
  * explicit resend is intentional. Logs every attempt (success or failure)
  * to audit_trail.
+ *
+ * With { preview: true } it returns the email it would send and does nothing else.
  */
 export const dynamic = "force-dynamic";
 
@@ -137,6 +140,11 @@ export async function POST(
   const { subject, html } = buildGstInvoiceEmail({
     partyName, invoiceNumber, totalDisplay, contractNumber, isReceipt, isReplacement: replacement,
   });
+
+  if (body.preview === true) {
+    const preview: SendPreview = { email: { to: toList.join(", "), cc: additionalCc, subject, html, attachments: [filename] } };
+    return NextResponse.json({ preview });
+  }
 
   const nowIso = new Date().toISOString();
   const sendResult = await resend.emails.send({
