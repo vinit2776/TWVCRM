@@ -31,7 +31,7 @@ test('nextEmployeeNumber is one past the highest EMP number, ignoring gaps and o
 function setup() {
   const db = new DatabaseSync(':memory:');
   db.exec(`
-    CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, reports_to TEXT, device_pin TEXT);
+    CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, reports_to TEXT, device_pin TEXT, handover_to TEXT);
     CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, role TEXT NOT NULL, employee_id TEXT);
     CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, employee_id TEXT);
     CREATE TABLE punches (id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id TEXT NOT NULL, marked_by TEXT DEFAULT '');
@@ -83,7 +83,7 @@ const EMPLOYEE_TABLES = [
 test('renaming moves every record and the login to the new id, leaving nothing behind', () => {
   const db = setup();
   db.exec(`
-    INSERT INTO employees VALUES ('EMP-001', 'Noorul Hutha J', NULL, '7'), ('EMP-002', 'Vignesh V', 'EMP-001', NULL);
+    INSERT INTO employees VALUES ('EMP-001', 'Noorul Hutha J', NULL, '7', NULL), ('EMP-002', 'Vignesh V', 'EMP-001', NULL, 'EMP-001');
     INSERT INTO users (username, role, employee_id) VALUES ('EMP-001', 'manager', 'EMP-001'), ('EMP-002', 'employee', 'EMP-002');
     INSERT INTO sessions VALUES ('t1', 'EMP-001', 'EMP-001');
     INSERT INTO leave_balances VALUES ('EMP-001', 'casual', 6), ('EMP-001', 'sick', 6);
@@ -103,6 +103,7 @@ test('renaming moves every record and the login to the new id, leaving nothing b
   assert.equal(employee.name, 'Noorul Hutha J');
   assert.equal(employee.device_pin, '7');
   assert.equal(db.prepare("SELECT reports_to FROM employees WHERE id = 'EMP-002'").get().reports_to, 'EMP-027');
+  assert.equal(db.prepare("SELECT handover_to FROM employees WHERE id = 'EMP-002'").get().handover_to, 'EMP-027');
   const login = db.prepare("SELECT * FROM users WHERE employee_id = 'EMP-027'").get();
   assert.equal(login.username, 'EMP-027');
   assert.equal(login.role, 'manager');
@@ -142,7 +143,7 @@ test('renaming moves every record and the login to the new id, leaving nothing b
 test('a rename onto an id that is already taken changes nothing', () => {
   const db = setup();
   db.exec(`
-    INSERT INTO employees VALUES ('EMP-001', 'Aruna P.V', NULL, NULL), ('EMP-002', 'Karan A', NULL, NULL);
+    INSERT INTO employees (id, name, reports_to, device_pin) VALUES ('EMP-001', 'Aruna P.V', NULL, NULL), ('EMP-002', 'Karan A', NULL, NULL);
     INSERT INTO users (username, role, employee_id) VALUES ('EMP-001', 'employee', 'EMP-001'), ('EMP-002', 'employee', 'EMP-002');
     INSERT INTO punches (employee_id) VALUES ('EMP-001');
   `);
