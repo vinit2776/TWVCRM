@@ -2,6 +2,7 @@ import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { releaseBookingAccess } from "@/lib/booking-release-access";
 import { maybeCreateBookingGstTask } from "@/lib/booking-gst-task";
 import { executeBookingCancellationSideEffects } from "@/lib/booking-cancel";
 import { recordDeviation } from "@/lib/process-deviations";
@@ -170,6 +171,7 @@ export async function POST(
       endTime: booking.end_time,
     }, { skipWaitlistOffer: true, prepaid: { trigger: "no_show", actorId: dbUser.id } });
   } else {
+    if (booking.status === "checked_in") releaseBookingAccess(admin, booking);
     // A paid booking goes straight to the Tally Inbox. An unpaid one waits:
     // the same helper runs again when its payment is verified.
     await maybeCreateBookingGstTask(admin, id);

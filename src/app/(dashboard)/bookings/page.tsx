@@ -38,7 +38,7 @@ import { CustomerSegments } from "@/components/bookings/customer-segments";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
 import type { PendingExtras } from "@/app/api/bookings/pending-extras/route";
-import { closeOutDecision } from "@/lib/process-registry";
+import { daysPastBooking } from "@/lib/process-registry";
 import { PendingCloseCard, type PendingCloseRow } from "@/components/bookings/pending-close-card";
 
 // Recharts is ~200 KB gzipped. Lazy-load the two chart-heavy components so the
@@ -383,7 +383,7 @@ function BookingTable({
                               </DropdownMenuItem>
                             </>
                           )}
-                          {b.status === "checked_in" && (
+                          {b.status === "checked_in" && daysPastBooking(b.booking_date, new Date()) < 1 && (
                             <DropdownMenuItem onClick={() => onStatusAction(b.id, "check_out")}>
                               <LogOut className="mr-2 h-4 w-4" />Check Out
                             </DropdownMenuItem>
@@ -529,15 +529,6 @@ export default function BookingsPage() {
     if (action === "check_out") body.status = "checked_out";
     if (action === "cancel") body.status = "cancelled";
     if (action === "no_show") body.status = "no_show";
-
-    // A booking from an earlier day: show how Close out differs before checking out.
-    if (action === "check_out") {
-      const target = [...allBookings, ...allBookingsList].find((b) => b.id === bookingId);
-      if (target && closeOutDecision(target, new Date()).allowed) {
-        router.push(`/bookings/${bookingId}?compare=1`);
-        return;
-      }
-    }
 
     const res = await fetch(`/api/bookings/${bookingId}`, {
       method: "PATCH",
@@ -954,7 +945,7 @@ export default function BookingsPage() {
                                       </DropdownMenuItem>
                                     </>
                                   )}
-                                  {b.status === "checked_in" && (
+                                  {b.status === "checked_in" && daysPastBooking(b.booking_date, new Date()) < 1 && (
                                     <DropdownMenuItem onClick={() => handleStatusAction(b.id, "check_out")}>
                                       <LogOut className="mr-2 h-4 w-4" />Check Out
                                     </DropdownMenuItem>
