@@ -44,7 +44,7 @@ export function MyCash() {
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
       {notSubmitted > 0 && (
         <p role="alert" className="rounded-md border-2 border-orange-500 bg-orange-50 px-3 py-2 text-sm text-orange-900">
-          <strong>{formatCurrency(notSubmitted)} is added but not submitted.</strong> Press Submit on the slip below, or Accounts will not check it.
+          <strong>{formatCurrency(notSubmitted)} is pending to send.</strong> Press Submit on the slip below, or Accounts will not check it.
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -53,7 +53,7 @@ export function MyCash() {
           <p className="text-3xl font-bold">{formatCurrency(toSend)}</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">
-          <p className="text-sm text-muted-foreground">Submitted, waiting for Accounts</p>
+          <p className="text-sm text-muted-foreground">Sent to Accounts</p>
           <p className="text-3xl font-bold text-blue-700">{formatCurrency(withAccounts)}</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">

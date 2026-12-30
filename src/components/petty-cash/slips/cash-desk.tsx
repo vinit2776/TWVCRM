@@ -38,7 +38,7 @@ export function CashDesk() {
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Not submitted yet. Chase these." />
+        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
         <Stat label="Overdue from staff" value={overdue.reduce((t, x) => t + x.f.toSend, 0)} note={`${overdue.length} slip${overdue.length === 1 ? "" : "s"} past the date`} tone="text-red-600" />
       </div>
@@ -282,7 +282,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 {openKey === r.key ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{r.name}
               </button>
               <div className="flex flex-wrap items-center gap-4 text-sm">
-                <span>Not submitted: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
+                <span>Pending to send: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
                 <span className="text-blue-700">To check: {r.sent ? formatCurrency(r.sent) : "—"}</span>
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">

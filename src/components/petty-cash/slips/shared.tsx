@@ -52,6 +52,14 @@ const KIND_TONE: Record<PcLineKind, string> = {
   return: "bg-gray-100 text-gray-700",
 };
 
+// Same colours as the slip's own chips: orange = yours to submit, blue = sent to Accounts.
+const LINE_STATUS_TONE: Record<PcSlipLine["status"], string> = {
+  draft: "bg-orange-100 text-orange-800",
+  sent: "bg-blue-100 text-blue-800",
+  accepted: "bg-green-100 text-green-800",
+  sent_back: "bg-red-100 text-red-800",
+};
+
 export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }) {
   const f = slipFigures(slip, today);
   const chip = (text: string, tone: string) => <Badge variant="secondary" className={`text-xs ${tone}`}>{text}</Badge>;
@@ -61,14 +69,14 @@ export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }
   if (slip.status === "cancelled") return chip("Cancelled", "bg-gray-100 text-gray-600");
   if (slip.status === "cleared") return chip("Cleared", "bg-green-100 text-green-800");
   if (slip.status === "to_repay") return chip(`We owe ${formatCurrency(amountOwed(slip))}`, "bg-blue-100 text-blue-800");
-  if (slip.kind === "claim" && f.sent === 0 && f.draft === 0) return chip("Claim not submitted yet", "bg-gray-100 text-gray-700");
+  if (slip.kind === "claim" && f.sent === 0 && f.draft === 0) return chip("Claim pending to send", "bg-gray-100 text-gray-700");
   return (
     <span className="inline-flex flex-wrap gap-1">
-      {f.draft > 0 && chip(`Not submitted ${formatCurrency(f.draft)}`, "bg-orange-100 text-orange-800")}
+      {f.draft > 0 && chip(`Pending to send ${formatCurrency(f.draft)}`, "bg-orange-100 text-orange-800")}
       {f.overdue
         ? chip(`Overdue: ${formatCurrency(f.toSend)}`, "bg-red-100 text-red-800")
         : f.toSend > 0 && chip("Waiting on staff", "bg-amber-100 text-amber-800")}
-      {f.sent > 0 && chip(`With Accounts ${formatCurrency(f.sent)}`, "bg-blue-100 text-blue-800")}
+      {f.sent > 0 && chip(`Sent to Accounts ${formatCurrency(f.sent)}`, "bg-blue-100 text-blue-800")}
     </span>
   );
 }
@@ -81,8 +89,8 @@ export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string
       <p className="text-xs text-muted-foreground">
         {you ? "You paid this from your own money" : "Paid from their own money"}
         {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
-        {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
-        {f.draft > 0 && ` · added, not submitted ${formatCurrency(f.draft)}`}
+        {f.sent > 0 && ` · sent to Accounts ${formatCurrency(f.sent)}`}
+        {f.draft > 0 && ` · pending to send ${formatCurrency(f.draft)}`}
       </p>
     );
   }
@@ -95,8 +103,8 @@ export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string
       <p className="text-xs text-muted-foreground">
         Given {formatCurrency(slip.amount)}
         {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
-        {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
-        {f.draft > 0 && ` · added, not submitted ${formatCurrency(f.draft)}`}
+        {f.sent > 0 && ` · sent to Accounts ${formatCurrency(f.sent)}`}
+        {f.draft > 0 && ` · pending to send ${formatCurrency(f.draft)}`}
         {" · "}
         <strong className="text-foreground">
           {f.toSend > 0 ? `${you ? "you still need to submit bills for" : "staff still to submit"} ${formatCurrency(f.toSend)}` : "nothing more to submit"}
@@ -161,7 +169,7 @@ export function SlipLines({
           </div>
           <div className="text-right">
             <p className="font-semibold">{formatCurrency(l.amount)}</p>
-            <p className="text-xs text-muted-foreground">{PC_LINE_STATUS_LABELS[l.status]}</p>
+            <Badge variant="secondary" className={`text-xs ${LINE_STATUS_TONE[l.status]}`}>{PC_LINE_STATUS_LABELS[l.status]}</Badge>
             {open(l) && (
               <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => remove(l)}>Remove</button>
             )}

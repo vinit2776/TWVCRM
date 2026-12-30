@@ -79,7 +79,7 @@ export function SlipCard({
         {editable && !adding && unsent.length > 0 && (
           <div className="sticky bottom-0 z-10 rounded-md border-2 border-orange-500 bg-orange-50 p-3 space-y-2 shadow-md">
             <p className="text-sm text-orange-900">
-              <strong>Not submitted yet.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
+              <strong>Pending to send.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
             </p>
             <Button className="w-full" disabled={busy}
               onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}/send`, "POST"), "Submitted to Accounts.")}>
