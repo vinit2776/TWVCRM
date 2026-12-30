@@ -6,9 +6,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { prepareUpload } from "@/lib/uploads/upload-gate";
+import { compressImageClient } from "@/lib/uploads/compress-image-client";
 import {
   PC_ATTACHMENT_MAX_BYTES,
   PC_ATTACHMENT_MAX_FILES,
+  PC_IMAGE_MAX_DIMENSION,
+  PC_IMAGE_QUALITY,
   type PcAttachmentKind,
 } from "@/lib/petty-cash-attachments";
 
@@ -33,7 +36,10 @@ export async function uploadAttachments(files: File[], target: AttachmentTarget,
   let failed = 0;
   for (const original of files) {
     try {
-      const prepared = await prepareUpload(original);
+      // Shrink photos on the phone first, so they upload quickly on mobile data.
+      const prepared = original.type.startsWith("image/")
+        ? await compressImageClient(original, { maxDimension: PC_IMAGE_MAX_DIMENSION, quality: PC_IMAGE_QUALITY / 100 })
+        : await prepareUpload(original);
       if (!prepared) { failed++; continue; }
       const fd = new FormData();
       fd.append("file", prepared);

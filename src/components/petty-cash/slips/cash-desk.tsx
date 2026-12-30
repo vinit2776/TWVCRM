@@ -8,9 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
+import { Accounted, CheckQueue, Heads, PayBacks, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
 
@@ -26,6 +28,9 @@ export function CashDesk() {
   const overdue = open.filter((x) => x.f.overdue);
   const waiting = data.slips.filter((s) => s.status === "waiting_admin");
   const ready = data.slips.filter((s) => s.status === "ready");
+  const toCheck = data.slips.reduce((n, s) => n + s.lines.filter((l) => l.status === "sent").length, 0);
+  const toPost = postable(data.slips).length;
+  const owed = data.slips.filter((s) => s.status === "to_repay");
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
@@ -33,14 +38,29 @@ export function CashDesk() {
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Not sent yet. Chase these." />
+        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
         <Stat label="Overdue from staff" value={overdue.reduce((t, x) => t + x.f.toSend, 0)} note={`${overdue.length} slip${overdue.length === 1 ? "" : "s"} past the date`} tone="text-red-600" />
       </div>
       <Budget data={data} onChanged={refetch} />
       {waiting.length > 0 && <Waiting slips={waiting} data={data} onChanged={refetch} />}
       {ready.length > 0 && <Ready slips={ready} data={data} onChanged={refetch} />}
-      <Holders data={data} onChanged={refetch} />
+      <Tabs defaultValue="who">
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="who">Who has money</TabsTrigger>
+          <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
+          <TabsTrigger value="payback">To pay back ({owed.length})</TabsTrigger>
+          <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
+          <TabsTrigger value="done">Accounted</TabsTrigger>
+          <TabsTrigger value="heads">Accounting heads</TabsTrigger>
+        </TabsList>
+        <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="payback" className="mt-3"><PayBacks data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="done" className="mt-3"><Accounted data={data} /></TabsContent>
+        <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
+      </Tabs>
       <GiveCashDialog data={data} open={giving} onOpenChange={setGiving} onDone={refetch} />
     </div>
   );
@@ -238,7 +258,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       for (const s of row.owing) await send(`/api/petty-cash/slips/${s.id}`, "PATCH", { action: "remind" });
       setReminder({
         name: row.name, phone: row.phone,
-        text: `Hi ${row.name.split(" ")[0]}, please send bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash.`,
+        text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash.`,
       });
       onChanged();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not send the reminder"); }
@@ -262,7 +282,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 {openKey === r.key ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{r.name}
               </button>
               <div className="flex flex-wrap items-center gap-4 text-sm">
-                <span>Not sent: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
+                <span>Pending to send: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
                 <span className="text-blue-700">To check: {r.sent ? formatCurrency(r.sent) : "—"}</span>
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">

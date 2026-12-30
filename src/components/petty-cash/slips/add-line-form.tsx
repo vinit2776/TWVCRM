@@ -46,7 +46,7 @@ export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: (
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
       if (failed) toast.warning("Line saved, but the photo did not upload. Press \"Add photo\" on the line to try again.");
-      else toast.success("Added. It is not sent to Accounts yet.");
+      else toast.success("Added. Now press Submit to send it to Accounts.");
       onDone();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not add");
@@ -58,7 +58,7 @@ export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: (
   return (
     <div className="rounded-lg bg-muted/50 p-3 space-y-3">
       <div className="flex flex-wrap gap-2">
-        {CHOICES.map((c) => (
+        {CHOICES.filter((c) => slip.kind !== "claim" || c.kind !== "return").map((c) => (
           <Button key={c.kind} type="button" size="sm" variant={kind === c.kind ? "default" : "outline"} onClick={() => { setKind(c.kind); setFiles([]); }}>
             {c.label}
           </Button>
