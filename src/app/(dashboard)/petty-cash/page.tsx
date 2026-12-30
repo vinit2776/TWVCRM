@@ -38,8 +38,18 @@ function PettyCashContent() {
     select: (json) => json as unknown as { enabled: boolean },
   });
   const slipsOn = !!slips.data?.enabled;
-  const fallback = slipsOn ? "my-cash" : "my-book";
-  const tabs = slipsOn ? ["my-cash", "cash-desk", "analytics"] : TAB_VALUES.filter((t) => t !== "my-cash" && t !== "cash-desk");
+  // Accounts work from the Cash desk; their own page appears only when they hold company money
+  // (or follow the claim link to it).
+  const isAccounts = user?.role === "accounts";
+  const mine = useFetch<{ slips?: { status: string }[] } | null>("/api/petty-cash/slips", {
+    params: { scope: "mine" },
+    initialData: null,
+    select: (json) => json as unknown as { slips?: { status: string }[] },
+  });
+  const holdsSomething = !!mine.data?.slips?.some((s) => !["cleared", "cancelled", "rejected"].includes(s.status));
+  const showMine = !isAccounts || holdsSomething || requestedTab === "my-cash";
+  const fallback = slipsOn ? (showMine ? "my-cash" : "cash-desk") : "my-book";
+  const tabs = slipsOn ? [...(showMine ? ["my-cash"] : []), "cash-desk", "analytics"] : TAB_VALUES.filter((t) => t !== "my-cash" && t !== "cash-desk");
   const initialTab = requestedTab && tabs.includes(requestedTab) ? requestedTab : fallback;
   const userRole = user?.role ?? null;
 
@@ -52,16 +62,18 @@ function PettyCashContent() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Petty Cash</h1>
         <p className="text-muted-foreground">
-          {slipsOn ? "Cash you have been given, and what you spent it on" : "Manage your petty cash book, requests, and expenses"}
+          {slipsOn ? (userRole && canHandleCash(userRole)
+            ? "Company cash: what is in the box, who has some, and what was spent"
+            : "Cash you have been given, and what you spent it on") : "Manage your petty cash book, requests, and expenses"}
         </p>
       </div>
 
-      {slips.loading ? <div className="h-32 animate-pulse rounded-lg bg-muted" /> : (
+      {slips.loading || !user || (isAccounts && mine.loading) ? <div className="h-32 animate-pulse rounded-lg bg-muted" /> : (
       <Tabs defaultValue={initialTab}>
         <TabsList className="flex-wrap">
-          {slipsOn && (
+          {slipsOn && showMine && (
             <TabsTrigger value="my-cash" className="flex items-center gap-1.5">
-              <ReceiptText className="h-3.5 w-3.5" />My cash
+              <ReceiptText className="h-3.5 w-3.5" />My spends
             </TabsTrigger>
           )}
           {slipsOn && userRole && canHandleCash(userRole) && (
@@ -99,7 +111,7 @@ function PettyCashContent() {
           </TabsTrigger>
         </TabsList>
 
-        {slipsOn && (
+        {slipsOn && showMine && (
           <TabsContent value="my-cash" className="mt-6">
             <MyCash />
           </TabsContent>

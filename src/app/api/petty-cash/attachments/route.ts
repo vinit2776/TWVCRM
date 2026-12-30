@@ -28,10 +28,10 @@ const targetSchema = z.object({
 /** The slip line a file hangs on, with who holds the slip. */
 async function slipLine(id: string) {
   const { data } = await createAdminClient().from("petty_cash_slip_lines")
-    .select("id, status, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(id, person_id, status)")
+    .select("id, status, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(id, person_id, status, kind)")
     .eq("id", id).maybeSingle();
   if (!data) return null;
-  const slip = (Array.isArray(data.slip) ? data.slip[0] : data.slip) as { id: string; person_id: string | null; status: PcSlipStatus };
+  const slip = (Array.isArray(data.slip) ? data.slip[0] : data.slip) as { id: string; person_id: string | null; status: PcSlipStatus; kind: string };
   return { status: data.status as string, slip };
 }
 
@@ -120,12 +120,16 @@ export async function POST(request: NextRequest) {
   if (!kind.success) return NextResponse.json({ error: "Invalid kind" }, { status: 400 });
 
   let slipId: string | null = null;
+  let isBoxBill = false;
   if (slip_line_id) {
     const line = await slipLine(slip_line_id);
     if (!line) return NextResponse.json({ error: "Line not found" }, { status: 404 });
-    const allowed = canEditLines(dbUser.role, dbUser.id, line.slip);
+    // A direct spend from the box is finished the moment it is entered, but its bill may follow.
+    const boxBill = line.slip.kind === "box" && canHandleCash(dbUser.role) && !["cancelled", "rejected"].includes(line.slip.status);
+    const allowed = boxBill ? { ok: true as const } : canEditLines(dbUser.role, dbUser.id, line.slip);
     if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
     slipId = line.slip.id;
+    isBoxBill = boxBill;
   } else if (entry_id) {
     const { data: entry } = await supabase
       .from("petty_cash_entries").select("id, submitted_by, status, withdrawn_at").eq("id", entry_id).single();
@@ -199,6 +203,9 @@ export async function POST(request: NextRequest) {
     await admin.storage.from(BUCKET).remove([path]); // don't leave an orphan file behind
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
+
+  // A spend entered without a bill now has one.
+  if (isBoxBill) await admin.from("petty_cash_slip_lines").update({ kind: "bill", no_bill_reason: null }).eq("id", slip_line_id!);
 
   logAudit(supabase, {
     entityType: slipId ? "pc_slip" : entry_id ? "pc_entry" : "pc_request",
