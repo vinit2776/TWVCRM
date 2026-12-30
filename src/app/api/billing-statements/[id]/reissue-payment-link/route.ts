@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { dispatchProforma } from "@/lib/send-proforma";
+import { sendWarnings } from "@/lib/send-warnings";
 import { getCachedSettings } from "@/lib/app-settings-cache";
 import { logAudit } from "@/lib/audit";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
@@ -25,9 +26,10 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
  *
  * Re-issues a fresh Razorpay payment link for a statement whose previous link
  * has expired or been lost. Flow:
- *   1. Cancel the old Razorpay link (best-effort — does not fail if already expired).
- *   2. Create a new link with a timestamp-suffixed reference_id to avoid Razorpay
- *      duplicate-reference collisions on the same statement ref.
+ *   1. Create a new link with a timestamp-suffixed reference_id to avoid Razorpay
+ *      duplicate-reference collisions on the same statement ref. If Razorpay
+ *      refuses, stop: nothing is sent and the old link stays live.
+ *   2. Cancel the old Razorpay link (best-effort — does not fail if already expired).
  *   3. Persist the new link_id + short_url on the billing_statement row.
  *   4a. proforma_first: dispatchProforma() sees the new link already stored and
  *       reuses it — regenerates the PI PDF with the new QR code and re-emails.
@@ -120,26 +122,10 @@ export async function POST(
 
   const oldLinkId = stmt.razorpay_payment_link_id as string | null;
 
-  // Cancel the old link — best-effort, don't fail the whole request if this errors.
-  if (oldLinkId && rzpEnabled && rzpKeyId && rzpKeySecret) {
-    try {
-      const auth = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
-      await withTimeout(
-        fetch(`https://api.razorpay.com/v1/payment_links/${oldLinkId}/cancel`, {
-          method: "POST",
-          headers: { Authorization: `Basic ${auth}` },
-        }),
-        RAZORPAY_TIMEOUT_MS,
-        "Razorpay cancel old link",
-      );
-    } catch (err) {
-      console.warn("[reissue-payment-link] Could not cancel old link (non-fatal):", err);
-    }
-  }
-
   // Create the new Razorpay link with a timestamp suffix to avoid reference_id collision.
   let newLinkId: string | null = null;
   let newLinkUrl: string | null = null;
+  let linkError = !rzpEnabled ? "Razorpay is switched off" : totalAmount <= 0 ? "the amount is zero" : "the Razorpay keys are not set";
 
   if (rzpEnabled && rzpKeyId && rzpKeySecret && totalAmount > 0) {
     try {
@@ -202,9 +188,36 @@ export async function POST(
       } else {
         const errBody = await rzpRes.json().catch(() => ({})) as { error?: { description?: string } };
         console.error("[reissue-payment-link] Razorpay link creation failed:", JSON.stringify(errBody));
+        linkError = errBody?.error?.description || `Razorpay answered ${rzpRes.status}`;
       }
     } catch (err) {
       console.error("[reissue-payment-link] Razorpay error:", err);
+      linkError = err instanceof Error ? err.message : "Razorpay could not be reached";
+    }
+  }
+
+  // No new link: stop here. The old link still works and nothing was sent.
+  if (!newLinkId || !newLinkUrl) {
+    return NextResponse.json(
+      { error: `A new payment link could not be made (${linkError}). Nothing was sent, and the old link was not cancelled. Check the customer's phone and email, then try again.` },
+      { status: 502 },
+    );
+  }
+
+  // Cancel the old link — best-effort, don't fail the whole request if this errors.
+  if (oldLinkId && rzpEnabled && rzpKeyId && rzpKeySecret) {
+    try {
+      const auth = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
+      await withTimeout(
+        fetch(`https://api.razorpay.com/v1/payment_links/${oldLinkId}/cancel`, {
+          method: "POST",
+          headers: { Authorization: `Basic ${auth}` },
+        }),
+        RAZORPAY_TIMEOUT_MS,
+        "Razorpay cancel old link",
+      );
+    } catch (err) {
+      console.warn("[reissue-payment-link] Could not cancel old link (non-fatal):", err);
     }
   }
 
@@ -232,7 +245,7 @@ export async function POST(
   // ── proforma_first: dispatchProforma sees the stored new link and reuses it.
   // It regenerates the PI PDF with the fresh QR code and re-emails the customer.
   if (billingMode !== "gst_direct" || !stmt.gst_invoice_number) {
-    const result = await dispatchProforma(admin, id, dbUser.id, additionalCc, toOverride);
+    const result = await dispatchProforma(admin, id, dbUser.id, additionalCc, toOverride, { linkJustMade: true });
     if (!result.success) {
       return NextResponse.json(
         { error: result.error || "Payment link created but email dispatch failed" },
@@ -243,6 +256,7 @@ export async function POST(
       ok: true,
       razorpayLinkUrl: result.razorpayLinkUrl,
       emailedTo: result.emailedTo,
+      warnings: result.warnings ?? [],
     });
   }
 
@@ -257,6 +271,7 @@ export async function POST(
     "Customer";
 
   let emailedTo: string | null = null;
+  let emailError: string | null = null;
 
   if (customerEmail) {
     try {
@@ -324,7 +339,7 @@ export async function POST(
         </div>
       `;
 
-      await resend.emails.send({
+      const sent = await resend.emails.send({
         from: EMAIL_FROM,
         replyTo: EMAIL_REPLY_TO,
         to: [customerEmail],
@@ -334,10 +349,13 @@ export async function POST(
         html: emailHtml,
         attachments: emailAttachments,
       });
+      // The mailer reports a failed send in `error`; it does not throw.
+      if (sent.error) throw new Error(sent.error.message);
 
       emailedTo = customerEmail;
     } catch (err) {
       console.error("[reissue-payment-link] gst_direct email failed:", err);
+      emailError = err instanceof Error ? err.message : "Email send failed";
     }
   }
 
@@ -345,5 +363,6 @@ export async function POST(
     ok: true,
     razorpayLinkUrl: newLinkUrl,
     emailedTo,
+    warnings: sendWarnings({ emailAttempted: !!customerEmail, emailError, linkError: null, linkMadeNow: true }),
   });
 }

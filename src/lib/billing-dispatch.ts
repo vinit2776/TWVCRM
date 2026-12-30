@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/server";
-import { dispatchProforma, dispatchGstDirect } from "@/lib/send-proforma";
+import { dispatchProforma, dispatchGstDirect, type DispatchResult } from "@/lib/send-proforma";
 import { generateRentProformas, generateUsageStatements } from "@/lib/billing";
 import { handleStatementFinalized } from "@/lib/tally-handoff-server";
 
@@ -187,7 +187,8 @@ export async function processDispatchRun(runId: string): Promise<DispatchProcess
             dispatched_to: dispatchedTo,
             completed_at: new Date().toISOString(),
             last_error: null,
-            error_suggestion: null,
+            // On a sent job this is a warning: it went, but part of it failed.
+            error_suggestion: genResult.sendWarnings?.[0] ?? null,
           }).eq("id", jid);
           batch.sent++;
           continue;
@@ -203,7 +204,7 @@ export async function processDispatchRun(runId: string): Promise<DispatchProcess
           "billing_dispatch_pump_retry",
         );
 
-        let dispatchResult;
+        let dispatchResult: Pick<DispatchResult, "success" | "noContact" | "emailedTo" | "razorpayLinkUrl" | "warnings" | "error">;
         if (handoff.skipLegacyDispatch) {
           dispatchResult = { success: true, noContact: false, emailedTo: null, razorpayLinkUrl: null };
         } else if (isGstDirect) {
@@ -215,6 +216,9 @@ export async function processDispatchRun(runId: string): Promise<DispatchProcess
         if (dispatchResult.noContact) {
           throw new Error("No contact info — no email or phone on file");
         }
+        if (!dispatchResult.success) {
+          throw new Error(dispatchResult.error || "Dispatch failed");
+        }
 
         await admin.from("billing_dispatch_jobs").update({
           status: "sent",
@@ -222,7 +226,7 @@ export async function processDispatchRun(runId: string): Promise<DispatchProcess
           dispatched_to: dispatchResult.emailedTo || null,
           completed_at: new Date().toISOString(),
           last_error: null,
-          error_suggestion: null,
+          error_suggestion: dispatchResult.warnings?.join(" ") || null,
         }).eq("id", jid);
         batch.sent++;
 

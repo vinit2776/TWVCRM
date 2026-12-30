@@ -40,7 +40,7 @@ type RowState =
   | { kind: "ready"; statementId: string }
   | { kind: "prepare_failed"; message: string }
   | { kind: "sending"; statementId: string }
-  | { kind: "sent"; statementNumber: string; emailedTo: string | null }
+  | { kind: "sent"; statementNumber: string; emailedTo: string | null; warnings: string[] }
   | { kind: "handed_off"; statementNumber: string }
   | { kind: "not_sent"; message: string }
   | { kind: "kept"; statementNumber: string; message: string }
@@ -124,7 +124,7 @@ export function UsageSendDialog({ invoices, onClose }: { invoices: UsageInvoiceT
         }
         const o = json.outcome;
         setRow(k,
-          o.kind === "sent" ? { kind: "sent", statementNumber: o.statementNumber, emailedTo: o.emailedTo }
+          o.kind === "sent" ? { kind: "sent", statementNumber: o.statementNumber, emailedTo: o.emailedTo, warnings: o.warnings ?? [] }
           : o.kind === "handed_off" ? { kind: "handed_off", statementNumber: o.statementNumber }
           : o.kind === "not_sent_released" ? { kind: "not_sent", message: o.reason }
           : { kind: "kept", statementNumber: o.statementNumber, message: o.reason });
@@ -237,7 +237,8 @@ export function UsageSendDialog({ invoices, onClose }: { invoices: UsageInvoiceT
                       {r.kind === "preparing" && <><Loader2 className="h-3 w-3 animate-spin" />Preparing…</>}
                       {r.kind === "ready" && <span className="text-teal-700">Ready</span>}
                       {r.kind === "sending" && <><Loader2 className="h-3 w-3 animate-spin" />Sending…</>}
-                      {r.kind === "sent" && <span className="text-green-700 flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />Sent {r.statementNumber}{r.emailedTo ? ` to ${r.emailedTo}` : ""}</span>}
+                      {r.kind === "sent" && r.warnings.length > 0 && <span className="text-amber-700 flex items-center gap-1"><AlertCircle className="h-3.5 w-3.5 shrink-0" />{r.statementNumber}: {r.warnings.join(" ")}</span>}
+                      {r.kind === "sent" && r.warnings.length === 0 && <span className="text-green-700 flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />Sent {r.statementNumber}{r.emailedTo ? ` to ${r.emailedTo}` : ""}</span>}
                       {r.kind === "handed_off" && <span className="text-green-700 flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />{r.statementNumber} passed to the Tally Inbox for the GST invoice</span>}
                       {r.kind === "prepare_failed" && <span className="text-red-600 flex items-center gap-1"><XCircle className="h-3.5 w-3.5" />{r.message}</span>}
                       {r.kind === "not_sent" && <span className="text-amber-700 flex items-center gap-1"><AlertCircle className="h-3.5 w-3.5" />Not sent — {r.message}. Charges are back in the list.</span>}

@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { HANDOFF_STATE_LABELS, type HandoffState } from "@/lib/tally-handoff";
 import { ProrataCorrectionBanner } from "@/components/contracts/prorata-correction-banner";
@@ -189,12 +190,12 @@ export function ContractProrataSection({ contract, userRole, onSuccess }: Props)
           } else if (data.standby) {
             toast.warning("Nothing was sent — GST invoicing is on standby.");
           } else {
-            toast.success("GST invoice dispatched");
+            toastSendResult(data.warnings, "GST invoice dispatched");
           }
         } else if (data.noContact) {
           toast.warning("PI created but no email/phone on file — contact client manually.");
         } else {
-          toast.success(`PI sent to ${data.emailedTo}`);
+          toastSendResult(data.warnings, `PI sent to ${data.emailedTo}`);
         }
         await fetchStmtState(data.statementId);
         onSuccess();

@@ -32,6 +32,7 @@ import { TableSkeleton } from "@/components/shared/loading-skeleton";
 import { BillingModeTag } from "@/components/billing/billing-mode-tag";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { LandlordInvoiceField, gstRateFromInvoice, useDuplicateWarning, useLandlordInvoice } from "@/components/electricity/landlord-invoice";
 import type { ExtractedInvoice, SuggestionField } from "@/lib/procurement/invoice-check";
 import { useCurrentUser } from "@/providers/current-user-provider";
@@ -584,7 +585,7 @@ export default function ElectricityBillsPage() {
       if (json.no_contact) {
         toast.warning(json.message ?? "Statement created — customer has no email/phone on file");
       } else {
-        toast.success(json.message ?? `Billing statement ${json.statement_number ?? ""} sent`);
+        toastSendResult(json.warnings, json.message ?? `Billing statement ${json.statement_number ?? ""} sent`);
       }
       fetchBills();
     } else {

@@ -555,7 +555,7 @@ export async function cancelPreparedUsageInvoice(
 }
 
 export type SendOutcome =
-  | { kind: "sent"; statementNumber: string; emailedTo: string | null }
+  | { kind: "sent"; statementNumber: string; emailedTo: string | null; warnings: string[] }
   | { kind: "handed_off"; statementNumber: string }
   | { kind: "not_sent_released"; reason: string }
   | { kind: "not_delivered_kept"; statementNumber: string; reason: string };
@@ -628,8 +628,8 @@ export async function sendPreparedUsageInvoice(
     const delivered = billingMode === "proforma_first"
       ? await wasProformaDelivered(supabase, statementId)
       : !!result.emailedTo || !!result.razorpayLinkUrl;
-    if (!delivered) return await releaseIfUntouched("Nothing was delivered — no email on file for this customer");
-    return { kind: "sent", statementNumber: draft.statement_number, emailedTo: result.emailedTo ?? null };
+    if (!delivered) return await releaseIfUntouched(result.warnings?.join(" ") || "Nothing was delivered — no email on file for this customer");
+    return { kind: "sent", statementNumber: draft.statement_number, emailedTo: result.emailedTo ?? null, warnings: result.warnings ?? [] };
   } catch (e) {
     return await releaseIfUntouched(e instanceof Error ? e.message : "Dispatch failed");
   }

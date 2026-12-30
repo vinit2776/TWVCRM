@@ -83,6 +83,7 @@ const CreateContractDialog = dynamic(
   { ssr: false }
 );
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import type { Proposal, Lead } from "@/types";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { NextStepBar } from "@/components/click-confidence/next-step-bar";
@@ -725,11 +726,11 @@ export default function ProposalDetailPage({
       const json = await res.json();
       if (res.ok) {
         const verb = json.is_revise ? "resent" : "sent";
-        toast.success(
+        toastSendResult(
+          json.warnings,
           json.prorationFactor < 1
             ? `Proforma invoice ${verb} (prorated: ${json.daysRemaining}/${json.daysInMonth} days = ₹${json.totalAmount.toLocaleString("en-IN")})`
             : `Proforma invoice ${verb}: ₹${json.totalAmount.toLocaleString("en-IN")}`,
-          { duration: 8000 }
         );
         setGstDialogOpen(false);
 

@@ -22,6 +22,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { ProformaBillingCard } from "@/components/billing/proforma-billing-card";
 import { WaiveRentMonthDialog } from "@/components/billing/waive-rent-month-dialog";
@@ -275,7 +276,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
       } else if (notDelivered.length > 0) {
         toast.error("Proforma raised but the send failed — resend it from the statement.", { duration: 10000 });
       } else if ((json.rent_proformas?.generated ?? 0) > 0) {
-        toast.success("Proforma raised and sent to the client");
+        toastSendResult(json.rent_proformas?.send_warnings, "Proforma raised and sent to the client");
       } else {
         toast.info("Nothing was generated for this month");
       }

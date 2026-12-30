@@ -25,6 +25,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Loader2, FileText, ExternalLink, FileCheck, Zap, Ban, Send, X, Download, ChevronDown, ChevronUp, Receipt } from "lucide-react";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import Link from "next/link";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { HANDOFF_STATE_LABELS, voBillParty, type HandoffState } from "@/lib/tally-handoff";
@@ -410,7 +411,7 @@ export function CaseBillingTab({ caseId }: CaseBillingTabProps) {
       if (json.data?.no_contact) {
         toast.warning("Invoice created but no email/phone on file — contact the customer manually.");
       } else {
-        toast.success(`Invoice sent to ${json.data?.emailed_to ?? "customer"}`);
+        toastSendResult(json.data?.warnings, `Invoice sent to ${json.data?.emailed_to ?? "customer"}`);
       }
       resetPreviewState();
       await load();

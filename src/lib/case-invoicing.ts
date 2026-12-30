@@ -346,6 +346,7 @@ export async function createCaseInvoiceStatement(
               emailed_to: dispatchResult.emailedTo,
               razorpay_link_created: !!dispatchResult.razorpayLinkUrl,
               no_contact: dispatchResult.noContact,
+              warnings: dispatchResult.warnings ?? [],
             },
           },
         },

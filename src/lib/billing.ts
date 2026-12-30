@@ -98,6 +98,9 @@ export interface GenerateResult {
    *  These need a manual resend — the idempotency partition treats a finalized
    *  statement as already-sent, so no later run picks them back up. */
   notDelivered: string[];
+  /** Sent, but part of it failed (no payment link, or the email itself), as
+   *  "<contract>: <what went wrong>". */
+  sendWarnings: string[];
   /** Contract numbers skipped by the advance-cycle billing gate — quarterly /
    *  half-yearly / yearly contracts whose next_billing_date doesn't fall in the
    *  prepaid month (expected, not errors). */
@@ -740,7 +743,7 @@ export async function generateRentProformas(
   const result: GenerateResult = {
     month: targetMonth, year: targetYear,
     generated: 0, skipped: 0, errors: [],
-    statementIds: [], noContact: [], notDelivered: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
+    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
   };
 
   // Fetch active contracts: include any contract that starts before/during the prepaid month
@@ -1211,7 +1214,7 @@ export async function generateRentProformas(
       );
 
       const dispatchResult = handoff.skipLegacyDispatch
-        ? { success: true, noContact: false, emailedTo: null, razorpayLinkUrl: null }
+        ? { success: true, noContact: false, emailedTo: null, razorpayLinkUrl: null, warnings: [] as string[] }
         : isGstDirect
           ? await dispatchGstDirect(adminSupabase, stmtId, null, [])
           : await dispatchProforma(adminSupabase, stmtId, null, []);
@@ -1245,6 +1248,8 @@ export async function generateRentProformas(
       // count. noContact is reported separately; this covers every other cause.
       if (!delivered && !dispatchResult.noContact) {
         result.notDelivered.push(contractNumber);
+      } else if (dispatchResult.warnings?.length) {
+        result.sendWarnings.push(`${contractNumber}: ${dispatchResult.warnings.join(" ")}`);
       }
 
       // ── 8. Move next_billing_date past what we just billed ──────────────
@@ -1330,7 +1335,7 @@ export async function generateUsageStatements(
   const result: GenerateResult = {
     month: targetMonth, year: targetYear,
     generated: 0, skipped: 0, errors: [],
-    statementIds: [], noContact: [], notDelivered: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
+    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
   };
 
   // Fetch active contracts

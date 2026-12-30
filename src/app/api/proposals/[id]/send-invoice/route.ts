@@ -422,6 +422,7 @@ export async function POST(
     prorationFactor: Math.round(prorationFactor * 100) / 100,
     razorpayUrl: dispatchResult.razorpayLinkUrl,
     sent_to: dispatchResult.emailedTo,
+    warnings: dispatchResult.warnings ?? [],
     is_revise: !!proposal.occupation_start_date,
   });
 }

@@ -229,7 +229,7 @@ export async function POST(
   }
 
   const result = handedToAccounts
-    ? { success: true, error: undefined, razorpayLinkUrl: null, emailedTo: null, emailSkipped: true, noContact: false, routedToTally: false, standby: false }
+    ? { success: true, error: undefined, razorpayLinkUrl: null, emailedTo: null, emailSkipped: true, noContact: false, routedToTally: false, standby: false, warnings: [] as string[] }
     : mode === "gst_direct"
     ? await dispatchGstDirect(admin, statementId!, dbUser.id, additionalCc)
     : await dispatchProforma(admin, statementId!, dbUser.id, additionalCc);
@@ -262,6 +262,7 @@ export async function POST(
     emailedTo: result.emailedTo,
     emailSkipped: result.emailSkipped,
     noContact: result.noContact,
+    warnings: result.warnings ?? [],
     routedToTally: result.routedToTally,
     handedToAccounts,
     standby: result.standby ?? false,
