@@ -50,7 +50,7 @@ export function SlipCard({
         {!mine && notAcknowledged(slip) && (
           <p className="rounded-md bg-purple-50 text-purple-800 text-sm px-3 py-2">
             <strong>Not acknowledged.</strong> {slip.person_name} has not confirmed receiving {formatCurrency(slip.amount)}. Ask them to open
-            Petty Cash → My cash and tap &quot;Yes, I received&quot;.
+            Petty Cash → My spends and tap &quot;Yes, I received&quot;.
           </p>
         )}
         {(isOpen(slip) || slip.status === "cleared" || slip.status === "to_repay") && <SlipProgress slip={slip} today={today} you={mine} />}

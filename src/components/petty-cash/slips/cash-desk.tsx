@@ -14,6 +14,7 @@ import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type P
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
+import { BoxSpendDialog, BoxSpends } from "./box-spend";
 import { Accounted, CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
@@ -22,6 +23,7 @@ import { SlipCard } from "./slip-card";
 export function CashDesk() {
   const { data, loading, error, refetch } = useSlips("all");
   const [giving, setGiving] = useState(false);
+  const [spending, setSpending] = useState(false);
   if (error) return <p className="text-sm text-red-600">Could not load the cash desk: {error}</p>;
   if (!data) return <div className="h-48 animate-pulse rounded-lg bg-muted" />;
 
@@ -35,7 +37,12 @@ export function CashDesk() {
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {data.viewer.role === "accounts" && (
+          // A plain link so the page reloads and shows the tab, which Accounts otherwise does not see.
+          <a className="mr-auto text-sm underline text-muted-foreground" href="/petty-cash?tab=my-cash">Paid with your own money? Claim it</a>
+        )}
+        <Button variant="outline" onClick={() => setSpending(true)}>Spend from box</Button>
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
       <BoxCard viewer={data.viewer} version={data} />
@@ -50,17 +57,21 @@ export function CashDesk() {
       <Tabs defaultValue="who">
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="who">Balance by person</TabsTrigger>
+          <TabsTrigger value="spends">Spent from box</TabsTrigger>
           <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
           <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
           <TabsTrigger value="done">Accounted</TabsTrigger>
           <TabsTrigger value="heads">Accounting heads</TabsTrigger>
         </TabsList>
         <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="spends" className="mt-3"><BoxSpends slips={data.slips} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="done" className="mt-3"><Accounted data={data} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
       </Tabs>
+      <BoxSpendDialog open={spending} onOpenChange={setSpending} onDone={refetch}
+        leftThisMonth={Math.max(0, (data.budget?.limit ?? 0) - (data.budget?.used ?? 0))} />
       <GiveCashDialog data={data} open={giving} onOpenChange={setGiving} onDone={refetch} />
     </div>
   );
@@ -97,7 +108,7 @@ function Budget({ data, onChanged }: { data: SlipsResponse; onChanged: () => voi
         <div>
           <p className="text-sm font-medium">This month&apos;s spending limit <span className="font-normal text-muted-foreground">— an allowance, not money in hand</span></p>
           <p className="text-xs text-muted-foreground">
-            {formatCurrency(used)} of {formatCurrency(limit)} given this month, cash and transfers together
+            {formatCurrency(used)} of {formatCurrency(limit)} given or spent this month, cash and transfers together
             {used > limit && limit > 0 && <strong className="text-amber-700"> · {formatCurrency(used - limit)} over the limit, approved by admin</strong>}
           </p>
         </div>
@@ -216,7 +227,7 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
               ) : (
                 <Button size="sm" disabled={s.method !== "cash" && !refs[s.id]?.trim()}
                   onClick={() => act(s, { action: "hand", reference: refs[s.id]?.trim() || undefined }, "Recorded as given.")}>
-                  {s.method === "cash" ? "I have handed it over" : "I have transferred it"}
+                  {s.kind === "box" ? "I have paid it" : s.method === "cash" ? "I have handed it over" : "I have transferred it"}
                 </Button>
               )}
               <Button size="sm" variant="ghost" onClick={() => window.confirm("Cancel this slip? No money will be recorded.") && act(s, { action: "cancel" }, "Cancelled.")}>Cancel</Button>
@@ -261,7 +272,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       setReminder({
         name: row.name, phone: row.phone,
         note: "Logged on the slip, and sent in the app if they have a login. You can also send it on WhatsApp.",
-        text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash.`,
+        text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My spends.`,
       });
       onChanged();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not send the reminder"); }
@@ -271,7 +282,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
   const askToConfirm = (row: (typeof rows)[number]) => setReminder({
     name: row.name, phone: row.phone,
     note: "Send this on WhatsApp. The mark goes away once they confirm.",
-    text: `Hi ${row.name.split(" ")[0]}, please confirm you received ${formatCurrency(row.unconfirmed.reduce((t, s) => t + s.amount, 0))} of petty cash (${row.unconfirmed.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash and tap "Yes, I received".`,
+    text: `Hi ${row.name.split(" ")[0]}, please confirm you received ${formatCurrency(row.unconfirmed.reduce((t, s) => t + s.amount, 0))} of petty cash (${row.unconfirmed.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My spends and tap "Yes, I received".`,
   });
 
   const digits = reminder?.phone?.replace(/\D/g, "") ?? "";

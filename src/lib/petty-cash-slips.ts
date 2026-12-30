@@ -65,8 +65,8 @@ export interface PcSlip {
   confirmed_at: string | null;
   reminded_at: string | null;
   reminder_count: number;
-  /** "claim": the person paid with their own money; nothing was given. */
-  kind: "cash" | "claim";
+  /** "claim": the person paid with their own money. "box": Accounts paid straight from the box. */
+  kind: "cash" | "claim" | "box";
   payback_amount: number | null;
   payback_method: PcSlipMethod | null;
   payback_reference: string | null;

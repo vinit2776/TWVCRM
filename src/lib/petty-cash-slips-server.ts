@@ -95,6 +95,7 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
   REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
   BOX_SHORT: [409, "There is not enough cash in the box. Pay by UPI or bank transfer, or request more cash."],
+  ALREADY_POSTED: [409, "This is already entered in Tally, so it cannot be cancelled here."],
   NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 

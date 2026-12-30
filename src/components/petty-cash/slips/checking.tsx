@@ -21,7 +21,7 @@ interface Props { data: SlipsResponse; onChanged: () => void }
 
 const say = (e: unknown) => toast.error(e instanceof Error ? e.message : "Something went wrong");
 
-function useHeads() {
+export function useHeads() {
   return useFetch<PcHead[]>("/api/petty-cash/heads", { initialData: [] });
 }
 
