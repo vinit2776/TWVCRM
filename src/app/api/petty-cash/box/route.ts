@@ -17,13 +17,16 @@ export async function GET() {
   if (!canHandleCash(ctx.user.role)) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   if (!ctx.settings.enabled) return NextResponse.json({ enabled: false });
 
-  const [requests, entries] = await Promise.all([
+  const [requests, entries, counts] = await Promise.all([
     ctx.admin.from("petty_cash_box_requests")
       .select(`*, requester:users!petty_cash_box_requests_requested_by_fkey(full_name),
         decider:users!petty_cash_box_requests_decided_by_fkey(full_name)`)
       .order("created_at", { ascending: false }).limit(20),
     ctx.admin.from("petty_cash_box_ledger").select("seq, amount, balance_after, description, created_at")
       .order("seq", { ascending: false }).limit(50),
+    ctx.admin.from("petty_cash_box_counts")
+      .select("id, counted, expected, reason, status, created_at, decision_note, counted_by, counter:users!petty_cash_box_counts_counted_by_fkey(full_name)")
+      .order("created_at", { ascending: false }).limit(1),
   ]);
   const error = requests.error ?? entries.error;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -33,6 +36,10 @@ export async function GET() {
     viewer: { id: ctx.user.id, role: ctx.user.role },
     balance: Number(entries.data?.[0]?.balance_after ?? 0),
     entries: (entries.data ?? []).map((e) => ({ ...e, amount: Number(e.amount), balance_after: Number(e.balance_after) })),
+    lastCount: (() => {
+      const c = counts.data?.[0];
+      return c ? { ...c, counted: Number(c.counted), expected: Number(c.expected), counted_by_name: name(c.counter) } : null;
+    })(),
     requests: (requests.data ?? []).map((r) => ({
       ...r, amount: Number(r.amount), requested_by_name: name(r.requester), decided_by_name: name(r.decider),
     })) as PcBoxRequest[],

@@ -565,6 +565,32 @@ export async function loadWaitingForMe(
       ),
     );
 
+  // 10e. A cash box count that does not match the records.
+  if (isAdmin)
+    jobs.push(
+      kind(
+        "petty_box_count",
+        () =>
+          admin
+            .from("petty_cash_box_counts")
+            .select("id, counted, expected, reason, created_at, counted_by, counter:users!petty_cash_box_counts_counted_by_fkey(full_name)")
+            .eq("status", "waiting")
+            .neq("counted_by", user.id),
+        (rows) =>
+          rows.map((r) =>
+            mk("petty_box", "Cash box count", r.id, `Counted ${inr(r.counted)}, records show ${inr(r.expected)}`, inr(Math.abs(Number(r.counted) - Number(r.expected))), "/petty-cash?tab=cash-desk", r.created_at, false, {
+              approve: patch(`/api/petty-cash/box/count/${r.id}`, { action: "approve" }),
+              reject: { request: patch(`/api/petty-cash/box/count/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
+            }, undefined, {
+              never_expires: true,
+              purpose: join(r.reason),
+              requested_by: nameOf(r.counter),
+              amount: Math.abs(Number(r.counted) - Number(r.expected)),
+            }),
+          ),
+      ),
+    );
+
   // 11. Petty cash expenses: managers take the first step, admin both. Never your own.
   jobs.push(
     kind(

@@ -105,11 +105,12 @@ export async function loadSpendRows(
     // Bills on cash slips that name the spend. Fails harmlessly before migration 00848.
     const { data: lines } = await client
       .from("petty_cash_slip_lines")
-      .select("id, amount, status, review_note, created_at, task_spend_pr_id, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(slip_number)")
+      .select("id, amount, status, review_note, created_at, task_spend_pr_id, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(slip_number, status)")
       .in("task_spend_pr_id", rows.map((r) => r.id));
     for (const line of lines ?? []) {
       const row = rows.find((r) => r.id === line.task_spend_pr_id);
-      const slip = (Array.isArray(line.slip) ? line.slip[0] : line.slip) as { slip_number: string } | null;
+      const slip = (Array.isArray(line.slip) ? line.slip[0] : line.slip) as { slip_number: string; status: string } | null;
+      if (slip?.status === "cancelled") continue;
       row?.petty?.push({
         id: line.id as string, entry_number: slip?.slip_number ?? "cash slip", amount: Number(line.amount),
         status: line.status === "accepted" ? "approved" : "pending_slip", slip: line.status as SpendPettyEntry["slip"],

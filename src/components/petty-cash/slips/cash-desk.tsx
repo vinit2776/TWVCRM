@@ -18,6 +18,7 @@ import { BoxSpendDialog, BoxSpends } from "./box-spend";
 import { Accounted, CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
+import { CancelHandover } from "./corrections";
 
 /** Who has company money, how much, since when — and giving more. */
 export function CashDesk() {
@@ -67,7 +68,7 @@ export function CashDesk() {
         <TabsContent value="spends" className="mt-3"><BoxSpends slips={data.slips} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="done" className="mt-3"><Accounted data={data} /></TabsContent>
+        <TabsContent value="done" className="mt-3"><Accounted data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
       </Tabs>
       <BoxSpendDialog open={spending} onOpenChange={setSpending} onDone={refetch}
@@ -329,7 +330,12 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
             </div>
             {openKey === r.key && (
               <div className="mt-3 space-y-3">
-                {r.slips.map((s) => <SlipCard key={s.id} slip={s} viewer={data.viewer} today={data.today} onChanged={onChanged} />)}
+                {r.slips.map((s) => (
+                  <div key={s.id} className="space-y-1">
+                    <SlipCard slip={s} viewer={data.viewer} today={data.today} onChanged={onChanged} />
+                    <CancelHandover slip={s} viewer={data.viewer} onChanged={onChanged} />
+                  </div>
+                ))}
               </div>
             )}
           </div>

@@ -15,6 +15,7 @@ import {
 } from "@/lib/petty-cash-box";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { send, type SlipViewer } from "./shared";
+import { BoxCount } from "./corrections";
 
 export function useCashBox() {
   return useFetch<PcBoxResponse | null>("/api/petty-cash/box", { select: (json) => json as unknown as PcBoxResponse });
@@ -78,6 +79,7 @@ export function BoxCard({ viewer, version }: { viewer: SlipViewer; version: unkn
           <Button disabled={!!current} onClick={() => setAsking(true)}><Plus className="h-4 w-4 mr-1" />Request cash</Button>
         )}
       </div>
+      <BoxCount viewer={viewer} balance={data.balance} last={data.lastCount} onChanged={refetch} />
       {data.balance < 0 && (
         <p className="text-sm text-red-700">More cash has been recorded going out than the box held. Count the box, and request cash if it is short.</p>
       )}
