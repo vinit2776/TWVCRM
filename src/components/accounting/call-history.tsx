@@ -3,9 +3,11 @@
 /** The "History" tab: calls, follow-up emails and automatic reminders, newest first. */
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CALL_OUTCOMES, type CollectionCall } from "@/lib/collection-calls";
+import type { CustomerIssue } from "@/lib/collection-issues";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 interface History {
@@ -15,7 +17,7 @@ interface History {
   reminders: Array<{ id: string; sent_at: string; stage_label: string; channel: string; recipient: string; status: string }>;
 }
 
-export function CallHistory({ statementIds }: { statementIds: string[] }) {
+export function CallHistory({ statementIds, issues }: { statementIds: string[]; issues: CustomerIssue[] }) {
   const [data, setData] = useState<History | null>(null);
   const [error, setError] = useState("");
   const query = statementIds.slice(0, 50).join(",");
@@ -64,6 +66,11 @@ export function CallHistory({ statementIds }: { statementIds: string[] }) {
               Promised {call.promised_amount ? `${formatCurrency(call.promised_amount)} ` : ""}by {formatDate(call.promised_date)}
             </p>
           )}
+          {call && issues.filter((i) => i.callId === call.id).map((i) => (
+            <Link key={i.id} href={i.href} className="mt-1 flex min-h-9 items-center text-xs font-semibold text-teal-700 hover:underline">
+              {i.reference}
+            </Link>
+          ))}
           {call?.next_call_date && <p className="mt-1 text-xs">Call again on {formatDate(call.next_call_date)}</p>}
         </li>
       ))}

@@ -16,7 +16,10 @@ export const CALL_OUTCOMES = {
 } as const;
 export type CallOutcome = keyof typeof CALL_OUTCOMES;
 
-/** Outcomes that only record the call: the work they ask for is done elsewhere. */
+/**
+ * Outcomes that only record the call: the work they ask for is done elsewhere.
+ * The first two apply only while raising issues from a call is not switched on.
+ */
 export const CALL_OUTCOME_HINTS: Partial<Record<CallOutcome, string>> = {
   dispute: "This records the call. Raise the query on the invoice as usual.",
   service: "This records the call. Raise the ticket or task as usual.",
