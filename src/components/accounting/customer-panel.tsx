@@ -15,6 +15,10 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FollowUpComposer } from "@/components/accounting/follow-up-composer";
+import { CallLogForm } from "@/components/accounting/call-log-form";
+import { CallHistory } from "@/components/accounting/call-history";
+import type { FollowUpTemplate } from "@/lib/follow-up-email";
+import type { CallOutcome } from "@/lib/collection-calls";
 import { StatementOfAccountButton } from "@/components/leads/statement-of-account-button";
 import { bestContact, whatsappUrl, type PartyContact } from "@/lib/receivable-contacts";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -49,6 +53,9 @@ export interface PanelCustomer {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROLES = ["finance", "primary", "signatory", "escalation", "occupant", "it", "general"] as const;
 const roleLabel = (r: string) => (r === "it" ? "IT" : r.charAt(0).toUpperCase() + r.slice(1));
+const TEMPLATE_FOR: Partial<Record<CallOutcome, FollowUpTemplate>> = {
+  promise: "promise", callback: "callback", noanswer: "noanswer", dispute: "dispute", service: "service",
+};
 const emptyForm = { name: "", phone: "", email: "", role: "finance", bill: false };
 
 async function send(url: string, method: "POST" | "PATCH", body: unknown) {
@@ -66,11 +73,14 @@ async function send(url: string, method: "POST" | "PATCH", body: unknown) {
 export function CustomerPanel({
   customer,
   canEmail,
+  canLogCalls,
   onClose,
   onChanged,
 }: {
   customer: PanelCustomer | null;
   canEmail: boolean;
+  /** False until the call log table exists. */
+  canLogCalls: boolean;
   onClose: () => void;
   onChanged: () => Promise<unknown> | void;
 }) {
@@ -82,7 +92,7 @@ export function CustomerPanel({
         className="flex w-full flex-col overflow-hidden p-0 sm:max-w-xl [&>button]:hidden"
       >
         {/* Keyed so half-typed input never carries over to another customer. */}
-        {customer && <PanelBody key={customer.key} customer={customer} canEmail={canEmail} onClose={onClose} onChanged={onChanged} />}
+        {customer && <PanelBody key={customer.key} customer={customer} canEmail={canEmail} canLogCalls={canLogCalls} onClose={onClose} onChanged={onChanged} />}
       </SheetContent>
     </Sheet>
   );
@@ -91,16 +101,22 @@ export function CustomerPanel({
 function PanelBody({
   customer,
   canEmail,
+  canLogCalls,
   onClose,
   onChanged,
 }: {
   customer: PanelCustomer;
   canEmail: boolean;
+  canLogCalls: boolean;
   onClose: () => void;
   onChanged: () => Promise<unknown> | void;
 }) {
-  const [tab, setTab] = useState("contacts");
+  const [tab, setTab] = useState(canLogCalls ? "log" : "contacts");
   const [composing, setComposing] = useState(false);
+  const [template, setTemplate] = useState<FollowUpTemplate>("general");
+  // Bumped after a save so the form comes back empty.
+  const [logged, setLogged] = useState(0);
+  const [promise, setPromise] = useState<{ date: string; amount: number }>();
   const [busy, setBusy] = useState(false);
   const [billing, setBilling] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
@@ -172,11 +188,25 @@ function PanelBody({
     if (ok) setFixKey(null);
   }
 
+  async function onCallSaved(outcome: CallOutcome, draftEmail: boolean, promised?: { date: string; amount: number }) {
+    setPromise(promised);
+    await onChanged();
+    setLogged((n) => n + 1);
+    if (draftEmail) {
+      setTemplate(TEMPLATE_FOR[outcome] ?? "general");
+      setComposing(true);
+    } else {
+      setTab("history");
+    }
+  }
+
   if (composing) {
     return (
       <FollowUpComposer
         customer={customer}
         contactName={(call ?? contacts[0])?.name ?? ""}
+        initialTemplate={template}
+        promise={promise}
         onBack={() => setComposing(false)}
         onSent={onChanged}
       />
@@ -184,7 +214,7 @@ function PanelBody({
   }
 
   const emailButton = canEmail && invoices.some((i) => i.chaseable) && (
-    <Button variant="outline" className="flex-1 min-w-0 min-h-10 px-2" onClick={() => setComposing(true)}>
+    <Button variant="outline" className="flex-1 min-w-0 min-h-10 px-2" onClick={() => { setTemplate("general"); setPromise(undefined); setComposing(true); }}>
       <Mail className="h-4 w-4 mr-1" /> Email
     </Button>
   );
@@ -240,10 +270,24 @@ function PanelBody({
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-        <TabsList className="mx-4 mt-3 grid grid-cols-2">
-          <TabsTrigger value="contacts">Contacts ({contacts.length})</TabsTrigger>
-          <TabsTrigger value="invoices">Invoices ({invoices.length})</TabsTrigger>
+        <TabsList className={`mx-4 mt-3 grid ${canLogCalls ? "grid-cols-4" : "grid-cols-2"}`}>
+          {canLogCalls && <TabsTrigger value="log" className="px-1 text-xs sm:text-sm">Log call</TabsTrigger>}
+          <TabsTrigger value="contacts" className="px-1 text-xs sm:text-sm">Contacts ({contacts.length})</TabsTrigger>
+          <TabsTrigger value="invoices" className="px-1 text-xs sm:text-sm">Invoices ({invoices.length})</TabsTrigger>
+          {canLogCalls && <TabsTrigger value="history" className="px-1 text-xs sm:text-sm">History</TabsTrigger>}
         </TabsList>
+
+        {canLogCalls && (
+          <>
+            {/* Kept mounted so a half-typed note survives a look at another tab. */}
+            <TabsContent value="log" forceMount className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 data-[state=inactive]:hidden">
+              <CallLogForm key={logged} customer={customer} defaultKey={(call ?? contacts[0])?.key} canEmail={canEmail} onSaved={onCallSaved} />
+            </TabsContent>
+            <TabsContent value="history" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
+              <CallHistory statementIds={invoices.map((i) => i.id)} />
+            </TabsContent>
+          </>
+        )}
 
         <TabsContent value="contacts" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 space-y-5">
           {leadId && (

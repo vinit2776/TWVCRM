@@ -22,11 +22,15 @@ const HEADING = "mb-1.5 text-xs font-bold uppercase tracking-wide text-muted-for
 export function FollowUpComposer({
   customer,
   contactName,
+  initialTemplate = "general",
+  promise,
   onBack,
   onSent,
 }: {
   customer: PanelCustomer;
   contactName: string;
+  initialTemplate?: FollowUpTemplate;
+  promise?: { date: string; amount: number };
   onBack: () => void;
   onSent: () => Promise<unknown> | void;
 }) {
@@ -44,14 +48,14 @@ export function FollowUpComposer({
     : [customer.primaryEmail || addresses[0]];
 
   const fyOptions = soaFyOptions();
-  const [template, setTemplate] = useState<FollowUpTemplate>("general");
+  const [template, setTemplate] = useState<FollowUpTemplate>(initialTemplate);
   const [to, setTo] = useState<string[]>(() => Array.from(new Set(preset.filter(Boolean).map((e) => e!.trim().toLowerCase()))));
   const [cc, setCc] = useState("");
   const [picked, setPicked] = useState<string[]>(() => chaseable.map((i) => i.id));
   const [unattached, setUnattached] = useState<string[]>([]);
   const [soa, setSoa] = useState(false);
   const [fy, setFy] = useState(() => Number(fyOptions[0].from.slice(0, 4)));
-  const [promiseDate] = useState(() => new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10));
+  const [promiseDate] = useState(() => promise?.date ?? new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10));
   const [sending, setSending] = useState(false);
 
   const selected = chaseable.filter((i) => picked.includes(i.id));
@@ -62,12 +66,12 @@ export function FollowUpComposer({
     const list = chaseable.filter((i) => ids.includes(i.id));
     return draftFollowUp(key, {
       name: contactName || customer.name,
-      amount: list.reduce((s, i) => s + i.balance, 0),
+      amount: key === "promise" && promise ? promise.amount : list.reduce((s, i) => s + i.balance, 0),
       reference: list[0]?.reference ?? customer.name,
       promiseDate,
     });
   };
-  const [text, setText] = useState(() => draft("general", chaseable.map((i) => i.id)));
+  const [text, setText] = useState(() => draft(initialTemplate, chaseable.map((i) => i.id)));
   const [edited, setEdited] = useState(false);
 
   function chooseTemplate(key: FollowUpTemplate) {

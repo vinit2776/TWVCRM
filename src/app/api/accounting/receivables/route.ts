@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ADHOC_UNCHASEABLE_STATUSES, loadReportedDepositIds } from "@/lib/receivable-fetch";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { customerRefOf, loadCallStates, type StatementOwners } from "@/lib/collection-calls-server";
 import { paymentCredit, balanceDue } from "@/lib/settlement";
 import { loadPartReceivableState } from "@/lib/deposit-instalment-server";
 import { requiredDeposit } from "@/lib/deposit-instalments";
@@ -308,7 +309,16 @@ export async function GET(_req: NextRequest) {
   }
   const contactsByLead = await fetchContactsByLead(supabase, [...leadIds]);
 
-  return NextResponse.json({ rows, summary, other_rows: otherRows, other_summary: otherSummary, avgDays, contacts_by_lead: contactsByLead });
+  const customers = (rows as unknown as StatementOwners[]).flatMap((r) => {
+    const ref = customerRefOf(r);
+    return ref ? [{ statementId: r.id, ref }] : [];
+  });
+  const calls = await loadCallStates(createAdminClient(), customers);
+
+  return NextResponse.json({
+    rows, summary, other_rows: otherRows, other_summary: otherSummary, avgDays,
+    contacts_by_lead: contactsByLead, call_log_available: calls.available, call_states: calls.states,
+  });
 }
 
 /**

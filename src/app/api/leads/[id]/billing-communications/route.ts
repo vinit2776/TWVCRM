@@ -21,6 +21,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { CALL_OUTCOMES, type CallOutcome } from "@/lib/collection-calls";
 import { FOLLOW_UP_MARKER } from "@/lib/follow-up-email";
 import { resolveAttachmentUrls } from "@/lib/communications-log";
 import type { CommunicationLogEntry } from "@/types";
@@ -30,7 +31,7 @@ export const dynamic = "force-dynamic";
 interface CommEvent {
   kind: "proforma_sent" | "gst_invoice_sent" | "reminder_sent" | "payment_received"
     | "proposal_deposit_paid" | "proposal_prorata_paid"
-    | "follow_up_sent" | "statement_finalized" | "statement_voided" | "gst_invoice_uploaded"
+    | "follow_up_sent" | "call_logged" | "statement_finalized" | "statement_voided" | "gst_invoice_uploaded"
     | "contract_payment_received";
   occurred_at: string;
   statement_id: string;
@@ -106,6 +107,23 @@ export async function GET(
         amount: p.payment_amount != null ? Number(p.payment_amount) : undefined,
       });
     }
+  }
+
+  // Collection calls belong to the lead, with or without a contract. An error
+  // (the table not applied yet) only means there are none to show.
+  const { data: calls } = await supabase
+    .from("collection_calls")
+    .select("id, outcome, contact_name, notes, created_at")
+    .eq("lead_id", leadId);
+  for (const c of calls || []) {
+    events.push({
+      kind: "call_logged",
+      occurred_at: c.created_at,
+      statement_id: c.id,
+      statement_number: null,
+      contract_number: null,
+      detail: `${CALL_OUTCOMES[c.outcome as CallOutcome]}: spoke to ${c.contact_name}${c.notes ? ` · ${c.notes}` : ""}`,
+    });
   }
 
   const { data: contracts } = await supabase
