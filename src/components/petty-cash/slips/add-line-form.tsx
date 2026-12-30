@@ -18,7 +18,9 @@ const CHOICES: { kind: PcLineKind; label: string }[] = [
 ];
 
 /** One spend (or money going back) on a slip. Saved as "not sent" until the person sends it. */
-export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: () => void; onClose: () => void }) {
+export function AddLineForm({ slip, confirmFirst, onDone, onClose }: {
+  slip: PcSlip; confirmFirst: boolean; onDone: () => void; onClose: () => void;
+}) {
   const [kind, setKind] = useState<PcLineKind>("bill");
   const [amount, setAmount] = useState("");
   const [what, setWhat] = useState("");
@@ -43,6 +45,7 @@ export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: (
         no_bill_reason: kind === "no_bill" ? why.trim() : undefined,
         return_via: isReturn ? via : undefined,
         reference: isReturn && via === "transfer" ? reference.trim() : undefined,
+        received: confirmFirst,
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
       if (failed) toast.warning("Line saved, but the photo did not upload. Press \"Add photo\" on the line to try again.");
@@ -94,8 +97,13 @@ export function AddLineForm({ slip, onDone, onClose }: { slip: PcSlip; onDone: (
           label={kind === "bill" ? "Photo or PDF of the bill" : "UPI or bank screenshot"}
           help="You can add the line without it, but Accounts may send it back." />
       )}
-      <div className="flex gap-2">
-        <Button size="sm" onClick={save} disabled={saving}>{saving ? "Adding…" : "Add line"}</Button>
+      {confirmFirst && (
+        <p className="text-sm text-amber-800">
+          Adding this also confirms you received {formatCurrency(slip.amount)}. If you did not, do not add it: tell Accounts.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={save} disabled={saving}>{saving ? "Adding…" : confirmFirst ? `Yes, I received ${formatCurrency(slip.amount)} · add line` : "Add line"}</Button>
         <Button size="sm" variant="outline" onClick={onClose} disabled={saving}>Close</Button>
       </div>
     </div>

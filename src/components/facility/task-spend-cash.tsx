@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatCurrency } from "@/lib/utils";
 
-export interface OpenSlip { id: string; slip_number: string; purpose: string; amount: number }
+export interface OpenSlip { id: string; slip_number: string; purpose: string; amount: number; confirm_receipt?: boolean }
 
 /** "I used company cash": adds this ticket spend as a bill on cash the person already holds. */
 export function UseCashForm({ prId, prNumber, remaining, defaultDescription, slips, onClose, onSaved }: {
@@ -41,12 +41,15 @@ export function UseCashForm({ prId, prNumber, remaining, defaultDescription, sli
   const over = Number(amount) > remaining + 0.005;
   const ready = !!slipId && Number(amount) > 0 && !over && description.trim().length >= 3 && (files.length > 0 || why.trim().length >= 3);
 
+  const chosen = slips.find((s) => s.id === slipId);
+
   const save = async () => {
     setSaving(true);
     try {
       const { data } = await send<{ data: { id: string } }>(`/api/petty-cash/slips/${slipId}/lines`, "POST", {
         kind: files.length ? "bill" : "no_bill", amount: Number(amount), description: `${description.trim()} (${prNumber})`,
         no_bill_reason: files.length ? undefined : why.trim(), task_spend_pr_id: prId,
+        received: !!chosen?.confirm_receipt,
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
       if (failed) toast.warning("Added, but the photo did not upload. Add it on My spends.");
@@ -85,9 +88,15 @@ export function UseCashForm({ prId, prNumber, remaining, defaultDescription, sli
         </div>
       )}
       {over && <p className="text-sm text-red-700">Only {formatCurrency(remaining)} of the approval is left. Ask the approver to approve the extra first.</p>}
-      <div className="flex gap-2">
+      {chosen?.confirm_receipt && (
+        <p className="text-sm text-amber-800">
+          Adding this also confirms you received {formatCurrency(chosen.amount)}. If you did not, do not add it: tell Accounts.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={!ready || saving} onClick={save}>
-          {saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Add to my cash
+          {saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
+          {chosen?.confirm_receipt ? `Yes, I received ${formatCurrency(chosen.amount)} · add to my cash` : "Add to my cash"}
         </Button>
         <Button size="sm" variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
       </div>

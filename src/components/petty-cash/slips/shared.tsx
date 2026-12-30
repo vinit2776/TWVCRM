@@ -153,9 +153,9 @@ export function SlipLines({
       {slip.lines.map((l) => (
         <li key={l.id} className={`flex flex-wrap items-start justify-between gap-2 rounded-md border-l-4 px-3 py-2 text-sm ${LINE_ROW_TONE[l.status]}`}>
           <div className="min-w-0">
-            <p>
+            <div>
               {l.description} <Badge variant="secondary" className={`text-xs ${KIND_TONE[l.kind]}`}>{PC_LINE_KIND_LABELS[l.kind]}</Badge>
-            </p>
+            </div>
             {l.no_bill_reason && <p className="text-xs text-muted-foreground">Why no bill: {l.no_bill_reason}</p>}
             {l.reference && <p className="text-xs text-muted-foreground">Transfer ref {l.reference}</p>}
             {l.added_by_name && <p className="text-xs text-amber-700">Added by {l.added_by_name} on their behalf</p>}

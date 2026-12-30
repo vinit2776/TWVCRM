@@ -65,7 +65,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
   const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.full_name ?? null;
   const location = Array.isArray(issue.location) ? issue.location[0] : issue.location;
   // Company cash spent on a ticket is recorded on the person's open slip.
-  const { data: openSlips } = await admin.from("petty_cash_slips").select("id, slip_number, purpose, amount")
+  const { data: openSlips } = await admin.from("petty_cash_slips").select("id, slip_number, purpose, amount, given_at, confirmed_at")
     .eq("person_id", dbUser.id).eq("kind", "cash").in("status", ["with_person", "sent"]).order("created_at", { ascending: false });
 
   return NextResponse.json({
@@ -100,7 +100,10 @@ export async function GET(_request: NextRequest, { params }: Params) {
         can_change: row.requested_by === dbUser.id || ["admin", "manager", "office_admin"].includes(dbUser.role),
       })),
       can_raise: canRaise,
-      open_slips: (openSlips ?? []).map((s) => ({ ...s, amount: Number(s.amount) })),
+      open_slips: (openSlips ?? []).map((s) => ({
+        id: s.id, slip_number: s.slip_number, purpose: s.purpose, amount: Number(s.amount),
+        confirm_receipt: !!s.given_at && !s.confirmed_at,
+      })),
       can_decide_role: ["admin", "manager"].includes(dbUser.role),
       can_open_mr: ["admin", "manager", "office_admin", "coordinator"].includes(dbUser.role),
       can_add_bill: ["admin", "manager", "office_admin"].includes(dbUser.role),
