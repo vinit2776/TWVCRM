@@ -5,7 +5,7 @@ Mock: `mock-receivables-followup.html` (sample data).
 
 ## Status
 
-Step 1 (contacts, billing emails, customer panel, ageing grouped by customer) is built on `feat/receivables-contacts`. Step 2 (follow-up email from the customer panel, `POST /api/accounting/receivables/follow-up`) is built on `feat/receivables-followup-email`. It offers templates, recipients, editable text, invoice PDFs, an optional statement of account and a logged send; it does not yet have the call log, the per-invoice button or the draft-from-call-outcome tick box. The call log (`collection_calls`, migration 00842) is built on `feat/receivables-call-log`: Log call and History tabs, follow-up chips, last contact and the longest-uncontacted sort on Ageing, and calls on the lead's Activity tab. It stays hidden until the migration is applied. Outcomes only record the call; raising a query or ticket, holding reminders after a promise and the Issues tab are not built. Later steps are not built. The clickable mock is not in the repository.
+Step 1 (contacts, billing emails, customer panel, ageing grouped by customer) is built on `feat/receivables-contacts`. Step 2 (follow-up email from the customer panel, `POST /api/accounting/receivables/follow-up`) is built on `feat/receivables-followup-email`. It offers templates, recipients, editable text, invoice PDFs, an optional statement of account and a logged send; it does not yet have the call log, the per-invoice button or the draft-from-call-outcome tick box. The call log (`collection_calls`, migration 00842) is built on `feat/receivables-call-log`: Log call and History tabs, follow-up chips, last contact and the longest-uncontacted sort on Ageing, and calls on the lead's Activity tab. It stays hidden until the migration is applied. Raising a query or task from a call, and the Issues tab, are built on `feat/receivables-call-issues` (see "Issues raised from a call"). Holding reminders after a promise is not built. Later steps are not built. The clickable mock is not in the repository.
 
 ## Problem
 
@@ -156,6 +156,18 @@ Build notes:
 - Any open issue can be handed to another user later, with a note on what was agreed. The new owner is notified and the change is written to the history.
 - Tasks already take a chosen assignee. Queries can be addressed to named users. Ticket-type issues and queries use their own assignment underneath.
 - Owner decision: who may reassign (recommended: accounts, manager, admin and the current owner).
+
+## Issues raised from a call (built, 30 Dec 2026)
+
+Migration 00844 adds `collection_calls.issue_id` and `query_ids`. Until it is applied the panel behaves as before.
+
+- **Disputes the bill:** one query per ticked invoice, marked action needed, to the sales owner (`leads.assigned_to`) and accounts users.
+- **Service problem:** one task. Facility and IT kinds are reported problems routed to the department in charge, with the sales owner added. "Staff, service or deal terms" is a task for the sales owner with a due date; with no owner, accounts pick a person.
+- Both are ticked by default and need notes. If raising fails, the call is kept and the user is told.
+- Customers with no contract: accounts pick the centre; the call row links the task to the customer.
+- **Issues tab:** tasks under the customer's contracts or raised from their calls, and queries on any of their invoices, paid ones included.
+
+Not built: holding reminders while an issue is open, the open count and filter on the main screen, reassigning from the panel, telling accounts when a task closes, and the customer email.
 
 ## Attachments
 
