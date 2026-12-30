@@ -34,6 +34,7 @@ import type { CommunicationLogEntry } from "@/types";
 import { canRecordPayments } from "@/lib/constants";
 import { ActionFacts, ActionTip } from "@/components/click-confidence/action-tip";
 import { useActionCheck } from "@/components/click-confidence/action-check";
+import { SendPreviewConfirmDialog } from "@/components/shared/send-preview-confirm-dialog";
 import { ActionReceipt, type ReceiptNext } from "@/components/click-confidence/action-receipt";
 import { BILLING_ACTIONS, canFinalizeStatement } from "@/lib/click-confidence/billing-actions";
 import Link from "next/link";
@@ -228,6 +229,9 @@ export function ViewStatementDialog({
   const [showVoidConfirm, setShowVoidConfirm] = useState(false);
   // Check box before amber/red clicks, and the receipt after them.
   const { confirm: confirmClick, dialog: clickCheckDialog } = useActionCheck();
+  // Which proforma send is waiting on its preview: the email is shown, built by
+  // the same code that sends, before anything goes.
+  const [previewSend, setPreviewSend] = useState<null | "send" | "reissue">(null);
   const [receipt, setReceipt] = useState<{ title: string; detail?: string; next?: ReceiptNext } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidSubmitting, setVoidSubmitting] = useState(false);
@@ -1693,12 +1697,7 @@ export function ViewStatementDialog({
                   if (statement?.proforma_sent_at && statement?.razorpay_payment_link_url && statement?.payment_status !== "paid") {
                     setShowResendChoice(true);
                   } else {
-                    confirmClick({
-                      action: statement?.proforma_sent_at ? BILLING_ACTIONS.resendProforma : BILLING_ACTIONS.sendProforma,
-                      confirmLabel: `Send to ${statement?.lead?.company || [statement?.lead?.first_name, statement?.lead?.last_name].filter(Boolean).join(" ") || "the customer"}`,
-                      subject: `${statement?.statement_number ?? ""} · ${formatCurrency(statement?.total_amount ?? 0)}`,
-                      run: handleSendProforma,
-                    });
+                    setPreviewSend("send");
                   }
                 }}
                 disabled={sendingProforma || reissuingLink || !!statement?.held_at}
@@ -1724,7 +1723,7 @@ export function ViewStatementDialog({
                   size="sm"
                   variant="outline"
                   className="flex-1 border-slate-300 text-slate-700 hover:bg-slate-100"
-                  onClick={handleSendProforma}
+                  onClick={() => setPreviewSend("send")}
                   disabled={sendingProforma || reissuingLink}
                 >
                   {sendingProforma ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Send className="mr-1 h-3 w-3" />}
@@ -1734,7 +1733,7 @@ export function ViewStatementDialog({
                   <Button
                     size="sm"
                     className="flex-1 bg-blue-700 hover:bg-blue-800 text-white"
-                    onClick={handleReissuePaymentLink}
+                    onClick={() => setPreviewSend("reissue")}
                     disabled={sendingProforma || reissuingLink}
                   >
                     {reissuingLink ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RotateCcw className="mr-1 h-3 w-3" />}
@@ -2116,6 +2115,17 @@ export function ViewStatementDialog({
       </DialogContent>
     </Dialog>
     {clickCheckDialog}
+    {statementId && previewSend && (
+      <SendPreviewConfirmDialog
+        open={!!previewSend}
+        onOpenChange={(o) => { if (!o) setPreviewSend(null); }}
+        title={previewSend === "reissue" ? "Resend with a new payment link" : statement?.proforma_sent_at ? "Resend proforma" : "Send proforma"}
+        subtitle={`${statement?.statement_number ?? ""} · ${formatCurrency(statement?.total_amount ?? 0)}`}
+        facts={previewSend === "reissue" ? BILLING_ACTIONS.resendProforma : statement?.proforma_sent_at ? BILLING_ACTIONS.resendProforma : BILLING_ACTIONS.sendProforma}
+        previewUrl={`/api/billing-statements/${statementId}/${previewSend === "reissue" ? "reissue-payment-link" : "send-proforma"}`}
+        onConfirm={previewSend === "reissue" ? handleReissuePaymentLink : handleSendProforma}
+      />
+    )}
 
     {/* Early GST override confirmation dialog */}
     {statement && (

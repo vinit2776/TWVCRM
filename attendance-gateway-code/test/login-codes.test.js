@@ -543,6 +543,46 @@ test("a link's token never reaches the server log, and opening it uses up no tri
   } finally { console.log = real; }
 });
 
+test('someone who has left gets no code, link or approval, and deleting clears their links', async () => {
+  const boss = await bossBrowser(), b = browser('10.1.12.1');
+  const leave = (id, on) => db.execute({ sql: 'UPDATE employees SET last_day = ? WHERE id = ?', args: [on ? '2020-01-01' : null, id] });
+  await db.execute('DELETE FROM email_verifications');
+  await reset('EMP-004', 'four@example.com');
+  await reset('EMP-003');
+  mail = [];
+  await b.post('/login/verify-email', { username: 'EMP-004' });
+  const link = linkIn(mail[0]);
+  await b.post('/login/add-email', { username: 'EMP-003', email: 'mine@example.com' });
+  await verify(b, linkIn(mail[1]), 'EMP-003');
+  const { id } = await one('SELECT id FROM email_verifications WHERE own = 1');
+  await leave('EMP-003', true);
+  await leave('EMP-004', true);
+  mail = [];
+  for (const who of ['EMP-003', '4']) assert.match((await b.ask(who)).html, /This login is closed/);
+  assert.match((await b.post('/login/verify-email', { username: 'EMP-004' })).html, /This login is closed/);
+  assert.match((await b.post('/login/add-email', { username: 'EMP-003', email: 'again@example.com' })).html, /This login is closed/);
+  assert.match((await verify(b, link, 'EMP-004')).html, /no longer works/);
+  assert.match((await boss.post('/admin/employee/send-verification', { employee_id: 'EMP-004', email: 'four@example.com' })).html, /has left/);
+  assert.doesNotMatch((await boss.get('/dashboard')).html, /Emails waiting for approval/);
+  await boss.post('/admin/employee/email-approval', { id, decision: 'approve' });
+  assert.equal((await employee('EMP-003')).confirmed_email, null);
+  assert.equal((await employee('EMP-004')).confirmed_email, null);
+  assert.equal(mail.length, 0);
+  // Opening the employee list settles them: nothing they started is left open.
+  await boss.get('/admin/employee-registration');
+  assert.equal((await one('SELECT COUNT(*) AS c FROM email_verifications WHERE closed_at IS NULL')).c, 0);
+  await leave('EMP-003', false);
+  await leave('EMP-004', false);
+
+  await enrol(91, 'mistake@example.com');
+  const { user } = await one("SELECT id AS user FROM users WHERE employee_id = 'EMP-091'");
+  const links = async () => (await one('SELECT COUNT(*) AS c FROM email_verifications WHERE user_id = ?', [user])).c;
+  assert.equal(await links(), 1);
+  await boss.post('/admin/employee/delete', { employee_id: 'EMP-091', typed_id: 'EMP-091' });
+  assert.equal(await employee('EMP-091'), undefined);
+  assert.equal(await links(), 0);
+});
+
 test('the waiting pages come in Tamil', async () => {
   await reset('EMP-004', 'four@example.com');
   const b = browser('10.1.9.1');

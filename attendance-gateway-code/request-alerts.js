@@ -4,6 +4,8 @@
 // approval" card, the counts in the menu, and the email sent for each new request.
 // Kept out of server.js so it can be unit-tested against an in-memory database.
 
+const { hasLeft } = require('./employment');
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // 2026-12-18 -> "18 December"; the year only when it isn't this one.
@@ -104,15 +106,15 @@ async function requestForAlert(db, table, id, today) {
   return row ? describe(table, row, today) : null;
 }
 
-// Every admin and manager account with the address its alerts go to: the confirmed one,
+// Every admin and manager account still working here, with the address its alerts go to: the confirmed one,
 // or the one on file until it's confirmed. '' for an account that has neither.
-async function approverAccounts(db) {
+async function approverAccounts(db, today) {
   const rows = await db.prepare(
-    `SELECT u.username, u.employee_id, e.name, e.email, e.confirmed_email
+    `SELECT u.username, u.employee_id, e.name, e.email, e.confirmed_email, e.last_day, e.login_stopped
      FROM users u LEFT JOIN employees e ON e.id = u.employee_id
      WHERE u.role IN ('admin', 'manager') ORDER BY u.id`
   ).all();
-  return rows.map(r => {
+  return rows.filter(r => !hasLeft(r, today)).map(r => {
     const email = String(r.confirmed_email || r.email || '').trim();
     return {
       username: r.username, employeeId: r.employee_id, name: r.name || r.username,

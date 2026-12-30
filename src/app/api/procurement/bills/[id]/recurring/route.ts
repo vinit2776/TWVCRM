@@ -1,3 +1,4 @@
+import { isAmcOrRepairBill } from "@/lib/procurement/amc-bill-rules";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -50,10 +51,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const admin = createAdminClient();
   const { data: bill } = await admin
     .from("vendor_bills")
-    .select("id, vendor_id, approval_status, billing_account_id, payment_batch_type, total_amount")
+    .select("*, purchase_orders(po_type)")
     .eq("id", id)
     .maybeSingle();
   if (!bill) return NextResponse.json({ error: "Bill not found" }, { status: 404 });
+  const po = bill.purchase_orders as { po_type?: string } | null;
+  if (isAmcOrRepairBill({ poType: po?.po_type, amcEventId: bill.amc_event_id })) {
+    return NextResponse.json({ error: "AMC and repair bills always need approval, so they can't be made recurring" }, { status: 422 });
+  }
   if (bill.approval_status !== "approved") {
     return NextResponse.json({ error: "Approve this bill first. You can set up pre-approval while approving it." }, { status: 422 });
   }

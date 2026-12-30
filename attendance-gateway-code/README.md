@@ -26,6 +26,8 @@ two. The CRM's only reference to this app is an outbound link in the sidebar.
 - **[attendance-logic.js](attendance-logic.js)** — pure attendance computation
   (shift matching, half-day/late rules, breaks, holidays, leave). The only part
   with unit tests, in [test/](test/).
+- **[employment.js](employment.js)** — who counts as an employee and when: last
+  working day, coming back, and what may be deleted. See "Removing an employee".
 - **[i18n.js](i18n.js)** — English and Tamil strings, chosen per employee.
 - **[request-notes.js](request-notes.js)** — rules shared by every
   apply/approve flow: the employee's reason and the manager's note are required,
@@ -51,6 +53,27 @@ two. The CRM's only reference to this app is an outbound link in the sidebar.
 The schema is created and migrated in code at boot (`init()` in `server.js`),
 not through migration files — `CREATE TABLE IF NOT EXISTS` plus idempotent
 `ALTER TABLE`s, memoized so each serverless cold start runs it at most once.
+
+## Removing an employee
+
+Employee Registration → **Remove** (rules in `employment.js`):
+
+- **They left the company** (admin or manager, never yourself): sets a last working
+  day, past, today or later. It still counts as a working day. Afterwards their login
+  is refused, they are off the dashboard, daily reports and alerts, and every later day
+  is "Not employed" whatever the device records. Their records stay, and they stay in
+  the reports of the months they worked. Whoever reports to them moves to the person
+  chosen, and leave, permission and overtime still waiting for a later day are
+  cancelled; corrections and field trips are left for a manager. That part is done by
+  `settleLeavers()`, on the 5-minute auto punch-out schedule.
+- **Bring back** (the Left tab) keeps the ID and records. The days between are stored in
+  `employees.away_periods` and never count as absent.
+- **They were added by mistake** (main admin only): deletes the profile and login for
+  good. Refused if they have any punch, request or document, if someone reports to
+  them, or if they acted as a manager. The Activity Log is kept, under
+  `EMP-0xx (deleted)`, so it can't be read as the history of whoever gets that ID next.
+- Fingerprints are not removed from the device: delete them there, then clear the PIN
+  on Device PINs.
 
 ## The biometric device
 
@@ -332,7 +355,7 @@ a new setting fails that test until it is classified.
   address typed on the login page (`own = 1`) stays out of `employees` until a manager
   other than the employee approves it, on the dashboard or Employee Registration.
 - The login page says what is holding someone up: unknown ID, email not verified (with the
-  address partly hidden), no email, or waiting for approval. That deliberately tells
+  address partly hidden), no email, waiting for approval, or closed because they left. That deliberately tells
   anyone who tries an ID whether it exists; it opens nothing by itself, and lookups are
   limited per network. The main admin's login is checked before that limit. Links to an
   address typed there have their own, much lower limits, one of them for the whole app,
