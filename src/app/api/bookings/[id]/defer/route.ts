@@ -23,6 +23,7 @@
  *   }
  */
 
+import { CHECK_OUT_CLOSED_MESSAGE, daysPastBooking } from "@/lib/process-registry";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
@@ -74,7 +75,7 @@ export async function POST(
     .from("bookings")
     .select(`
       id, booking_number, status, location_id, hourly_rate, duration_hours,
-      booker_phone, guest_phone, guest_email, total_amount, booking_aggregator_id,
+      booker_phone, guest_phone, guest_email, total_amount, booking_aggregator_id, booking_date,
       lead:leads!bookings_lead_id_fkey(id, first_name, last_name, phone, email),
       location:locations!bookings_location_id_fkey(id, name)
     `)
@@ -94,6 +95,11 @@ export async function POST(
       { error: `Can only defer a checked-in booking (current status: ${booking.status})` },
       { status: 400 }
     );
+  }
+
+  // Unused time can only be carried forward while the session's day is still on.
+  if (daysPastBooking(booking.booking_date, new Date()) >= 1) {
+    return NextResponse.json({ error: CHECK_OUT_CLOSED_MESSAGE }, { status: 400 });
   }
 
   // Don't allow carrying forward more than was booked. The modal floors

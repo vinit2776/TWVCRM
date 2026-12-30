@@ -10,10 +10,10 @@ import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { executeBookingCancellationSideEffects } from "@/lib/booking-cancel";
 import { maybeCreateBookingGstTask } from "@/lib/booking-gst-task";
 import { syncBookingPiStatement } from "@/lib/booking-pi-statement-server";
-import { daysPastBooking } from "@/lib/process-registry";
+import { checkOutClosedReason, daysPastBooking } from "@/lib/process-registry";
 import { checkInPaymentState, roundToRupee } from "@/lib/booking-payment-rules";
 import { noteProvisionalCheckIn } from "@/lib/booking-payment-server";
-import { deleteUserFromDevice } from "@/lib/cosec";
+import { releaseBookingAccess } from "@/lib/booking-release-access";
 import { computeVoucherSeatCap } from "@/lib/booking-vouchers";
 import { getCachedSettings } from "@/lib/app-settings-cache";
 
@@ -616,6 +616,8 @@ export async function PATCH(
     if (booking.status !== "checked_in") {
       return NextResponse.json({ error: "Can only extend checked-in bookings" }, { status: 400 });
     }
+    const closed = checkOutClosedReason(booking, dbUser.role, new Date());
+    if (closed) return NextResponse.json({ error: closed }, { status: 400 });
     // Extending would raise the room charge, which the aggregator pays.
     if (booking.booking_aggregator_id) {
       return NextResponse.json(
@@ -848,6 +850,8 @@ export async function PATCH(
         if (booking.status !== "checked_in") {
           return NextResponse.json({ error: "Can only check out checked-in bookings" }, { status: 400 });
         }
+        const closedReason = checkOutClosedReason(booking, dbUser.role, new Date());
+        if (closedReason) return NextResponse.json({ error: closedReason }, { status: 400 });
         // Extras are collected before the attendee leaves. Leaving them unpaid is
         // allowed, but only with a reason that goes on record.
         const due = await unpaidExtrasAtCheckout(createAdminClient(), id);
@@ -864,7 +868,10 @@ export async function PATCH(
         }
         const now = new Date();
         updates.status = "checked_out";
-        updates.check_out_at = now.toISOString();
+        // Only an admin on a contract booking gets here after the day. The real
+        // leaving time is unknown, so it stays empty and the booked hours are billed.
+        const lateCheckOut = daysPastBooking(booking.booking_date, now) >= 1;
+        if (!lateCheckOut) updates.check_out_at = now.toISOString();
         updates.checked_out_by = dbUser.id;
 
         // Calculate overtime if checkout is past booking end_time.
@@ -889,7 +896,7 @@ export async function PATCH(
 
         // Only flag overtime if checkout is past the booked end_time by > 15 minutes
         const overtimeMinutes = actualCheckoutMin - bookingEndMin;
-        if (overtimeMinutes > 15 && !body.skip_overtime) {
+        if (overtimeMinutes > 15 && !body.skip_overtime && !lateCheckOut) {
           const overtimeHours = Math.ceil(overtimeMinutes / 60);
 
           if (booking.pricing_model === "daily") {
@@ -961,59 +968,16 @@ export async function PATCH(
             spaceId: booking.space_id,
             bookingDate: booking.booking_date,
             checkInAt: booking.check_in_at,
-            checkOutAt: now,
+            checkOutAt: lateCheckOut
+              ? new Date(Date.parse(booking.check_in_at) + Number(booking.duration_hours) * 3_600_000)
+              : now,
             createdBy: dbUser.id,
             bookedHours: Number(booking.duration_hours),
             contractFacilityIdOverride: booking.contract_facility_id_override,
           });
         }
 
-        // Revoke any active WiFi vouchers on checkout (fire-and-forget, non-fatal).
-        // Only revokes vouchers — does not waive usage charge or touch waitlist.
-        executeBookingCancellationSideEffects(supabase, {
-          bookingId: id,
-          customerType: booking.customer_type,
-          usageChargeId: null,
-          spaceId: booking.space_id,
-          bookingDate: booking.booking_date,
-          startTime: booking.start_time,
-          endTime: booking.end_time,
-        }, { skipWaitlistOffer: true, revokeReason: "Booking checked out" })
-          .catch((err: unknown) => console.error("[checkout] voucher revocation failed:", err));
-
-        // Remove COSEC device access immediately on checkout (fire-and-forget).
-        // The cron at /api/cron/cosec-booking-cleanup is the fallback for any
-        // failures here, but triggering on checkout eliminates the up-to-30-min gap.
-        void (async () => {
-          try {
-            const adminClient = createAdminClient();
-            const { data: cauRow } = await adminClient
-              .from("cosec_access_users")
-              .select("id, cosec_user_id, device:cosec_devices(device_ip, device_port, device_password)")
-              .eq("entity_id", id)
-              .eq("user_type", "booking")
-              .not("enrollment_status", "in", "(deleted,blocked)")
-              .maybeSingle();
-
-            if (cauRow) {
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              const dev = cauRow.device as any;
-              if (dev) {
-                await deleteUserFromDevice(
-                  { ip: dev.device_ip, port: dev.device_port, password: dev.device_password },
-                  cauRow.cosec_user_id,
-                );
-              }
-              const ts = new Date().toISOString();
-              await adminClient
-                .from("cosec_access_users")
-                .update({ enrollment_status: "deleted", deleted_at: ts, updated_at: ts })
-                .eq("id", cauRow.id);
-            }
-          } catch (err) {
-            console.error("[checkout] cosec cleanup failed:", err);
-          }
-        })();
+        releaseBookingAccess(supabase, { ...booking, id });
 
         break;
       }

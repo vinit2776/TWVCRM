@@ -43,9 +43,9 @@ describe("closeOutDecision", () => {
     const d = closeOutDecision({ ...base, status: "confirmed", booking_date: "2026-10-26" }, NOW);
     expect(d.allowed).toBe(false);
   });
-  it("leaves a checked-in booking alone for a day, then allows it", () => {
-    expect(closeOutDecision({ ...base, status: "checked_in", booking_date: "2026-10-25" }, NOW).allowed).toBe(false);
-    expect(closeOutDecision({ ...base, status: "checked_in", booking_date: "2026-10-24" }, NOW).allowed).toBe(true);
+  it("opens for a checked-in booking once its day has passed", () => {
+    expect(closeOutDecision({ ...base, status: "checked_in", booking_date: "2026-10-26" }, NOW).allowed).toBe(false);
+    expect(closeOutDecision({ ...base, status: "checked_in", booking_date: "2026-10-25" }, NOW).allowed).toBe(true);
   });
   it("refuses contract-holder bookings", () => {
     expect(closeOutDecision({ customer_type: "contract_holder", status: "confirmed", booking_date: "2026-10-01" }, NOW).allowed).toBe(false);

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { CHECK_OUT_CLOSED_MESSAGE, daysPastBooking } from "@/lib/process-registry";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { unpaidExtrasAtCheckout } from "@/lib/booking-aggregator-server";
 import { logAudit } from "@/lib/audit";
@@ -46,6 +47,10 @@ export async function POST(request: NextRequest) {
         case "checkout": {
           if (booking.status !== "checked_in") {
             results.push({ id: bookingId, success: false, error: "Not checked in" });
+            continue;
+          }
+          if (daysPastBooking(booking.booking_date, new Date()) >= 1) {
+            results.push({ id: bookingId, success: false, error: CHECK_OUT_CLOSED_MESSAGE });
             continue;
           }
           const due = await unpaidExtrasAtCheckout(createAdminClient(), bookingId);

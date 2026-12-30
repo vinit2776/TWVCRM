@@ -145,10 +145,12 @@ export function CloseOutDialog({
 
         <div className="space-y-4">
           <div className="rounded-md border text-xs p-2.5">
-            <p className="font-medium">How this differs from {status === "checked_in" ? "Check Out" : "Check In and Check Out"}</p>
+            <p className="font-medium">
+              Why there is no {status === "checked_in" ? "Check Out" : "Check In"} button
+            </p>
             <p className="text-muted-foreground">
-              Those record the time you press them. Close out is for a visit that was missed on the day: it bills
-              as booked, adds no extra time, leaves the missing times blank and records why.
+              Those are only for the day of the booking, because they record the time you press them. Close out
+              bills as booked, adds no extra time, leaves the missing times blank and records why.
             </p>
           </div>
 

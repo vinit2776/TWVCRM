@@ -99,9 +99,8 @@ export type CloseOutDecision =
 
 /**
  * Whether a booking can be closed out. Only past-dated bookings: on the day
- * itself the normal check-in/check-out flow applies. A checked-in booking is
- * left alone for a further day, since a late session can legitimately run past
- * midnight.
+ * itself the normal check-in/check-out flow applies. Once the day has passed,
+ * Close out replaces both (see checkOutClosedReason).
  */
 export function closeOutDecision(
   booking: { status: string; booking_date: string; customer_type: string },
@@ -121,12 +120,30 @@ export function closeOutDecision(
     return { allowed: true, daysLate };
   }
   if (booking.status === "checked_in") {
-    if (daysLate < 2) {
-      return { allowed: false, error: "This session may still be running. Use Check Out." };
+    if (daysLate < 1) {
+      return { allowed: false, error: "This session is today. Use Check Out." };
     }
     return { allowed: true, daysLate };
   }
   return { allowed: false, error: `A ${booking.status.replace("_", " ")} booking can't be closed out.` };
+}
+
+export const CHECK_OUT_CLOSED_MESSAGE =
+  "This booking was on an earlier day, so it can't be checked out. Use Close out on the booking.";
+
+/**
+ * Why Check Out (and Extend or Defer) is no longer open for this booking, or
+ * null if it is. Contract bookings are the exception: they can't be closed out,
+ * so an admin can still check one out.
+ */
+export function checkOutClosedReason(
+  booking: { booking_date: string; customer_type: string },
+  role: string,
+  now: Date,
+): string | null {
+  if (daysPastBooking(booking.booking_date, now) < 1) return null;
+  if (booking.customer_type !== "contract_holder") return CHECK_OUT_CLOSED_MESSAGE;
+  return role === "admin" ? null : "This booking was on an earlier day. Ask an admin to check it out.";
 }
 
 export interface CloseOutInput {

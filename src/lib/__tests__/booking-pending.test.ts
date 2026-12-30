@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { checkOutClosedReason } from "@/lib/process-registry";
 import { buildReminders, pendingBookings, type OpenBooking } from "@/lib/booking-pending";
 
 const NOW = new Date("2026-12-30T06:00:00Z"); // 11:30 am IST
@@ -27,9 +28,12 @@ describe("pendingBookings", () => {
     expect(out[1]).toMatchObject({ days_late: 7, amount: 2360, can_close_out: true });
   });
 
-  it("keeps a session checked in yesterday, without Close out", () => {
-    const [b] = pendingBookings([booking({ booking_date: "2026-12-29" })], NOW);
-    expect(b.can_close_out).toBe(false);
+  it("offers Close out from the next day, except on contract bookings", () => {
+    const out = pendingBookings(
+      [booking({ id: "w", booking_date: "2026-12-29" }), booking({ id: "c", booking_date: "2026-12-29", customer_type: "contract_holder" })],
+      NOW,
+    );
+    expect(out.map((b) => [b.id, b.can_close_out])).toEqual([["w", true], ["c", false]]);
   });
 });
 
@@ -52,5 +56,23 @@ describe("buildReminders", () => {
   it("tells managers nothing while everything is only a day late", () => {
     const out = buildReminders(pendingBookings([booking({ booking_date: "2026-12-29" })], NOW), opts);
     expect(out.map((r) => r.userId)).toEqual(["u1"]);
+  });
+});
+
+describe("checkOutClosedReason", () => {
+  const walkIn = { booking_date: "2026-12-29", customer_type: "walk_in" };
+  const contract = { booking_date: "2026-12-29", customer_type: "contract_holder" };
+
+  it("allows check-out on the day itself, by IST", () => {
+    expect(checkOutClosedReason({ ...walkIn, booking_date: "2026-12-30" }, "sales_rep", NOW)).toBeNull();
+  });
+
+  it("closes it from the next day, even for an admin", () => {
+    expect(checkOutClosedReason(walkIn, "admin", NOW)).toContain("Close out");
+  });
+
+  it("leaves a past contract booking to an admin", () => {
+    expect(checkOutClosedReason(contract, "admin", NOW)).toBeNull();
+    expect(checkOutClosedReason(contract, "sales_rep", NOW)).toContain("Ask an admin");
   });
 });

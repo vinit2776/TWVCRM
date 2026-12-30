@@ -23,7 +23,7 @@ export interface OpenBooking {
 export type PendingBooking<T extends OpenBooking = OpenBooking> = T & {
   days_late: number;
   amount: number;
-  /** False when Close out is not open yet (checked in yesterday) or not offered (contract holder). */
+  /** False where Close out is not offered (contract bookings). */
   can_close_out: boolean;
 };
 

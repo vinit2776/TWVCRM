@@ -28,7 +28,6 @@ import { BookingRefundRequestsCard, canRaiseRefund } from "@/components/bookings
 const CollectPaymentDialog   = dynamic(() => import("@/components/bookings/collect-payment-dialog").then(m => m.CollectPaymentDialog),      { ssr: false });
 const NoShowRefundDialog     = dynamic(() => import("@/components/bookings/no-show-refund-dialog").then(m => m.NoShowRefundDialog),         { ssr: false });
 const CheckoutFeedbackDialog = dynamic(() => import("@/components/bookings/checkout-feedback-dialog").then(m => m.CheckoutFeedbackDialog), { ssr: false });
-const CloseOutVsCheckOutDialog = dynamic(() => import("@/components/bookings/close-out-vs-check-out").then(m => m.CloseOutVsCheckOutDialog), { ssr: false });
 const CloseOutDialog         = dynamic(() => import("@/components/bookings/close-out-dialog").then(m => m.CloseOutDialog),                   { ssr: false });
 const RescheduleDialog       = dynamic(() => import("@/components/bookings/reschedule-dialog").then(m => m.RescheduleDialog),               { ssr: false });
 const ExtendBookingDialog    = dynamic(() => import("@/components/bookings/extend-booking-dialog").then(m => m.ExtendBookingDialog),       { ssr: false });
@@ -74,7 +73,7 @@ import {
   FEEDBACK_DIMENSIONS,
 } from "@/lib/constants";
 import type { BookingFeedback, BookingPayment } from "@/types";
-import { closeOutDecision } from "@/lib/process-registry";
+import { checkOutClosedReason, closeOutDecision } from "@/lib/process-registry";
 import { toast } from "sonner";
 import type { Booking } from "@/types";
 import { createClient } from "@/lib/supabase/client";
@@ -124,7 +123,6 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [feedbackDialogOpen, setFeedbackDialogOpen] = useState(false);
   const [rescheduleDialogOpen, setRescheduleDialogOpen] = useState(false);
   const [closeOutDialogOpen, setCloseOutDialogOpen] = useState(false);
-  const [compareDialogOpen, setCompareDialogOpen] = useState(false);
   const [extendDialogOpen, setExtendDialogOpen] = useState(false);
   const [deferDialogOpen, setDeferDialogOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -848,9 +846,6 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     if (searchParams.get("closeout") === "1" && booking && closeOutDecision(booking, new Date()).allowed) {
       setCloseOutDialogOpen(true);
     }
-    if (searchParams.get("compare") === "1" && booking && closeOutDecision(booking, new Date()).allowed) {
-      setCompareDialogOpen(true);
-    }
   }, [searchParams, booking?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) {
@@ -902,7 +897,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const closeOut = closeOutDecision(booking, new Date());
   const needsCloseOut = closeOut.allowed;
   const closeOutGrandTotal = Number(booking.total_amount_with_gst) || Number(booking.total_amount) || 0;
-  const checkOutNow = () => (aggregatorData ? setAggregatorCheckoutOpen(true) : handleStatusAction("check_out"));
+  // Once the day has passed, Check Out, Extend and Defer give way to Close out.
+  const sessionOpen = !checkOutClosedReason(booking, userRole ?? "", new Date());
 
   // Pending contract-holder pooled-usage charge, if any (Model B — posted
   // at checkout from actual check-in/check-out time, no longer a separate
@@ -1108,10 +1104,12 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   <CheckCircle2 className="mr-1 h-4 w-4" />Close out
                 </Button>
               )}
-              <Button size="sm" variant={needsCloseOut ? "outline" : "default"} onClick={() => (needsCloseOut ? setCompareDialogOpen(true) : checkOutNow())} disabled={actionLoading}>
+              {sessionOpen && (
+              <Button size="sm" onClick={() => (aggregatorData ? setAggregatorCheckoutOpen(true) : handleStatusAction("check_out"))} disabled={actionLoading}>
                 <LogOut className="mr-1 h-4 w-4" />Check Out
               </Button>
-              {!aggregatorData && (
+              )}
+              {sessionOpen && !aggregatorData && (
                 <Button variant="outline" size="sm" onClick={() => setExtendDialogOpen(true)}>
                   <Timer className="mr-1 h-4 w-4" />Extend
                 </Button>
@@ -1121,7 +1119,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                   button to all staff so juniors can flag the request,
                   and the API gate fires on submit. Not offered on aggregator
                   bookings (the server refuses those too). */}
-              {!aggregatorData && (
+              {sessionOpen && !aggregatorData && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -2763,16 +2761,6 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         customerName={customerName}
         onSuccess={fetchBooking}
       />
-
-      {closeOut.allowed && (
-        <CloseOutVsCheckOutDialog
-          open={compareDialogOpen}
-          onOpenChange={setCompareDialogOpen}
-          daysLate={closeOut.daysLate}
-          onCloseOut={() => setCloseOutDialogOpen(true)}
-          onCheckOut={checkOutNow}
-        />
-      )}
 
       {closeOut.allowed && (
         <CloseOutDialog
