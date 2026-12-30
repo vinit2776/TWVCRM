@@ -24,6 +24,14 @@ export async function getSlipSettings(admin: SupabaseClient): Promise<SlipSettin
   };
 }
 
+/** Once cash slips are on, nothing new may enter the old books: it would bypass the cash box. */
+export async function oldPettyCashBlocked(): Promise<NextResponse | null> {
+  const { enabled } = await getSlipSettings(createAdminClient());
+  return enabled
+    ? NextResponse.json({ error: "Petty cash has moved to cash slips. Use Petty Cash → My spends." }, { status: 409 })
+    : null;
+}
+
 /** Signed-in user plus settings. Refuses while the feature is switched off, unless told not to. */
 export async function slipContext(opts: { allowDisabled?: boolean } = {}): Promise<SlipContext | NextResponse> {
   const supabase = await createClient();
@@ -68,12 +76,44 @@ export function toSlip(row: any): PcSlip {
   };
 }
 
+/** Slips by id, newest first. Asked for in batches so the address stays short. */
+export async function loadSlipsByIds(ctx: SlipContext, ids: string[]): Promise<PcSlip[]> {
+  const found: { created_at: string }[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await ctx.admin.from("petty_cash_slips").select(SELECT).in("id", ids.slice(i, i + 100));
+    if (error) throw new Error(error.message);
+    found.push(...(data ?? []));
+  }
+  return found.sort((a, b) => b.created_at.localeCompare(a.created_at)).map(toSlip);
+}
+
+/**
+ * Only what still needs someone: unfinished slips, and finished ones with a spend not yet in Tally.
+ * Finished history is read a month at a time (the history route), so this stays small and nothing
+ * pending can drop off the end.
+ */
 export async function loadSlips(ctx: SlipContext, personId: string | null): Promise<PcSlip[]> {
-  let q = ctx.admin.from("petty_cash_slips").select(SELECT).order("created_at", { ascending: false }).limit(1000);
-  if (personId) q = q.eq("person_id", personId);
-  const { data, error } = await q;
-  if (error) throw new Error(error.message);
-  return (data ?? []).map(toSlip);
+  const ids = new Set<string>();
+  const collect = async (page: (from: number) => PromiseLike<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>, key: string) => {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await page(from);
+      if (error) throw new Error(error.message);
+      for (const r of data ?? []) ids.add(r[key] as string);
+      if ((data?.length ?? 0) < 1000) return;
+    }
+  };
+  await collect((from) => {
+    let q = ctx.admin.from("petty_cash_slips").select("id")
+      .in("status", ["waiting_admin", "ready", "with_person", "sent", "to_repay"]);
+    if (personId) q = q.eq("person_id", personId);
+    return q.order("id").range(from, from + 999);
+  }, "id");
+  if (!personId) {
+    await collect((from) => ctx.admin.from("petty_cash_line_search").select("slip_id")
+      .eq("line_status", "accepted").is("voucher_no", null).neq("line_kind", "return").neq("slip_status", "cancelled")
+      .order("line_id").range(from, from + 999), "slip_id");
+  }
+  return loadSlipsByIds(ctx, [...ids]);
 }
 
 export async function loadSlip(ctx: SlipContext, id: string): Promise<PcSlip | null> {
@@ -95,6 +135,10 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
   REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
   BOX_SHORT: [409, "There is not enough cash in the box. Pay by UPI or bank transfer, or request more cash."],
+  ALREADY_POSTED: [409, "This is already entered in Tally, so it cannot be changed here."],
+  HAS_ACCEPTED: [409, "A bill or returned cash on this slip is already accepted. Reopen it first, under Accounted."],
+  ALREADY_PAID_BACK: [409, "This slip has already been paid back, so its bills cannot be reopened."],
+  COUNT_REASON: [400, "The count does not match. Say why."],
   NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 

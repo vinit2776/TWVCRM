@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { oldPettyCashBlocked } from "@/lib/petty-cash-slips-server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
@@ -79,6 +80,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 
   // Handle resubmit — only the original submitter can resubmit a rejected entry
   if (body.action === "resubmit") {
+    const blocked = await oldPettyCashBlocked();
+    if (blocked) return blocked;
     const resubmit = resubmitSchema.safeParse(body);
     if (!resubmit.success) return NextResponse.json({ error: resubmit.error.issues[0].message }, { status: 400 });
 

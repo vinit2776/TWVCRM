@@ -15,6 +15,8 @@ import {
 } from "@/lib/petty-cash-box";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { send, type SlipViewer } from "./shared";
+import { BoxCount } from "./corrections";
+import { BoxLedger } from "./history";
 
 export function useCashBox() {
   return useFetch<PcBoxResponse | null>("/api/petty-cash/box", { select: (json) => json as unknown as PcBoxResponse });
@@ -78,6 +80,7 @@ export function BoxCard({ viewer, version }: { viewer: SlipViewer; version: unkn
           <Button disabled={!!current} onClick={() => setAsking(true)}><Plus className="h-4 w-4 mr-1" />Request cash</Button>
         )}
       </div>
+      <BoxCount viewer={viewer} balance={data.balance} last={data.lastCount} onChanged={refetch} />
       {data.balance < 0 && (
         <p className="text-sm text-red-700">More cash has been recorded going out than the box held. Count the box, and request cash if it is short.</p>
       )}
@@ -97,22 +100,7 @@ export function BoxCard({ viewer, version }: { viewer: SlipViewer; version: unkn
       <button type="button" className="text-xs font-medium underline" aria-expanded={history} onClick={() => setHistory(!history)}>
         {history ? "Hide box history" : "Show box history"}
       </button>
-      {history && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-xs text-muted-foreground"><th className="py-1">What</th><th className="text-right">In / out</th><th className="text-right">Balance</th></tr></thead>
-            <tbody>
-              {data.entries.map((e) => (
-                <tr key={e.seq} className="border-t">
-                  <td className="py-1.5 pr-2">{e.description}<span className="block text-xs text-muted-foreground">{formatDate(e.created_at)}</span></td>
-                  <td className="text-right whitespace-nowrap">{e.amount > 0 ? "+" : "−"}{formatCurrency(Math.abs(e.amount))}</td>
-                  <td className="text-right font-medium whitespace-nowrap">{formatCurrency(e.balance_after)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {history && <BoxLedger version={version} />}
       <Dialog open={asking} onOpenChange={(o) => !busy && setAsking(o)}>
         <DialogContent>
           <DialogHeader>

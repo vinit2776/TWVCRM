@@ -10,6 +10,7 @@ import { amountOwed, isOpen, slipFigures } from "@/lib/petty-cash-slips";
 import { formatCurrency } from "@/lib/utils";
 import { send, useSlips } from "./shared";
 import { SlipCard } from "./slip-card";
+import { PastSlips, PettySearch } from "./history";
 
 /** Everything the signed-in person has taken, and what they still have to send. */
 export function MyCash() {
@@ -38,7 +39,6 @@ export function MyCash() {
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not open the claim"); }
     finally { setSaving(false); }
   };
-  const past = data.slips.filter((s) => s.status === "cleared");
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
@@ -47,6 +47,7 @@ export function MyCash() {
           <strong>{formatCurrency(notSubmitted)} is pending to send.</strong> Press Submit on the slip below, or Accounts will not check it.
         </p>
       )}
+      <PettySearch scope="mine" version={data} onChanged={refetch} />
       <div className="grid gap-3 sm:grid-cols-3">
         <Card><CardContent className="pt-6">
           <p className="text-sm text-muted-foreground">You still need to submit bills for</p>
@@ -84,12 +85,7 @@ export function MyCash() {
         </CardContent></Card>
       )}
       {current.map((s) => <SlipCard key={s.id} slip={s} viewer={data.viewer} today={data.today} onChanged={refetch} mine />)}
-      {past.length > 0 && (
-        <details className="space-y-3">
-          <summary className="cursor-pointer text-sm font-medium">Cleared slips ({past.length})</summary>
-          {past.map((s) => <SlipCard key={s.id} slip={s} viewer={data.viewer} today={data.today} onChanged={refetch} mine />)}
-        </details>
-      )}
+      <PastSlips viewer={data.viewer} today={data.today} version={data} onChanged={refetch} />
     </div>
   );
 }

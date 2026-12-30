@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { amountOwed, canReview, slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine } from "../petty-cash-slips";
+import { amountOwed, canReview, slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine, notAcknowledged } from "../petty-cash-slips";
 
 const line = (amount: number, status: PcSlipLine["status"]) => ({ amount, status }) as PcSlipLine;
 const slip = (lines: PcSlipLine[], over = {}) => ({ amount: 3000, status: "sent" as const, due_date: "2026-12-25", lines, ...over });
@@ -79,3 +79,17 @@ describe("canReview", () => {
     expect(canReview("manager", "m", { person_id: "u1" }).ok).toBe(false);
   });
 });
+
+describe("notAcknowledged", () => {
+  const given = { status: "with_person", kind: "cash", person_id: "u1", given_at: "2026-12-30T10:00:00Z", confirmed_at: null } as const;
+  it("flags money handed over and not confirmed", () => expect(notAcknowledged(given)).toBe(true));
+  it("clears once confirmed or closed", () => {
+    expect(notAcknowledged({ ...given, confirmed_at: "2026-12-30T11:00:00Z" })).toBe(false);
+    expect(notAcknowledged({ ...given, status: "cleared" })).toBe(false);
+  });
+  it("skips claims and people with no login", () => {
+    expect(notAcknowledged({ ...given, kind: "claim" })).toBe(false);
+    expect(notAcknowledged({ ...given, person_id: null })).toBe(false);
+  });
+});
+

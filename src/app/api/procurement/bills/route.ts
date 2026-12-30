@@ -238,7 +238,9 @@ export async function POST(request: NextRequest) {
       .from("petty_cash_entries")
       .select("id, status, withdrawn_at")
       .eq("task_spend_pr_id", parsed.data.task_spend_pr_id);
-    if ((pettyLinked ?? []).some((e) => e.status !== "rejected" && !e.withdrawn_at)) {
+    const { data: onSlips } = await createAdminClient()
+      .from("petty_cash_slip_lines").select("id").eq("task_spend_pr_id", parsed.data.task_spend_pr_id).limit(1);
+    if (onSlips?.length || (pettyLinked ?? []).some((e) => e.status !== "rejected" && !e.withdrawn_at)) {
       return NextResponse.json({ error: "This spend is already being paid from petty cash. Withdraw or reject that expense first" }, { status: 400 });
     }
   }

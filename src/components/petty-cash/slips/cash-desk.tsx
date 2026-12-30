@@ -10,18 +10,22 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { amountOwed, canDecideSlip, isOpen, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
+import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
-import { Accounted, CheckQueue, Heads, PostTally, postable } from "./checking";
+import { BoxSpendDialog } from "./box-spend";
+import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
+import { CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useSlips, type SlipsResponse } from "./shared";
 import { SlipCard } from "./slip-card";
+import { CancelHandover } from "./corrections";
 
 /** Who has company money, how much, since when — and giving more. */
 export function CashDesk() {
   const { data, loading, error, refetch } = useSlips("all");
   const [giving, setGiving] = useState(false);
+  const [spending, setSpending] = useState(false);
   if (error) return <p className="text-sm text-red-600">Could not load the cash desk: {error}</p>;
   if (!data) return <div className="h-48 animate-pulse rounded-lg bg-muted" />;
 
@@ -35,9 +39,15 @@ export function CashDesk() {
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {data.viewer.role === "accounts" && (
+          // A plain link so the page reloads and shows the tab, which Accounts otherwise does not see.
+          <a className="mr-auto text-sm underline text-muted-foreground" href="/petty-cash?tab=my-cash">Paid with your own money? Claim it</a>
+        )}
+        <Button variant="outline" onClick={() => setSpending(true)}>Spend from box</Button>
         <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
       </div>
+      <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
       <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
@@ -50,17 +60,21 @@ export function CashDesk() {
       <Tabs defaultValue="who">
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="who">Balance by person</TabsTrigger>
+          <TabsTrigger value="spends">Spent from box</TabsTrigger>
           <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
           <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
           <TabsTrigger value="done">Accounted</TabsTrigger>
           <TabsTrigger value="heads">Accounting heads</TabsTrigger>
         </TabsList>
         <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
+        <TabsContent value="spends" className="mt-3"><BoxSpendHistory version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="done" className="mt-3"><Accounted data={data} /></TabsContent>
+        <TabsContent value="done" className="mt-3"><AccountedHistory viewer={data.viewer} version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
       </Tabs>
+      <BoxSpendDialog open={spending} onOpenChange={setSpending} onDone={refetch}
+        leftThisMonth={Math.max(0, (data.budget?.limit ?? 0) - (data.budget?.used ?? 0))} />
       <GiveCashDialog data={data} open={giving} onOpenChange={setGiving} onDone={refetch} />
     </div>
   );
@@ -97,7 +111,7 @@ function Budget({ data, onChanged }: { data: SlipsResponse; onChanged: () => voi
         <div>
           <p className="text-sm font-medium">This month&apos;s spending limit <span className="font-normal text-muted-foreground">— an allowance, not money in hand</span></p>
           <p className="text-xs text-muted-foreground">
-            {formatCurrency(used)} of {formatCurrency(limit)} given this month, cash and transfers together
+            {formatCurrency(used)} of {formatCurrency(limit)} given or spent this month, cash and transfers together
             {used > limit && limit > 0 && <strong className="text-amber-700"> · {formatCurrency(used - limit)} over the limit, approved by admin</strong>}
           </p>
         </div>
@@ -216,7 +230,7 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
               ) : (
                 <Button size="sm" disabled={s.method !== "cash" && !refs[s.id]?.trim()}
                   onClick={() => act(s, { action: "hand", reference: refs[s.id]?.trim() || undefined }, "Recorded as given.")}>
-                  {s.method === "cash" ? "I have handed it over" : "I have transferred it"}
+                  {s.kind === "box" ? "I have paid it" : s.method === "cash" ? "I have handed it over" : "I have transferred it"}
                 </Button>
               )}
               <Button size="sm" variant="ghost" onClick={() => window.confirm("Cancel this slip? No money will be recorded.") && act(s, { action: "cancel" }, "Cancelled.")}>Cancel</Button>
@@ -230,7 +244,7 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
 
 function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => void }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string } | null>(null);
+  const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string; note: string } | null>(null);
 
   const groups = new Map<string, PcSlip[]>();
   for (const s of data.slips.filter((x) => isOpen(x) || x.status === "to_repay")) {
@@ -251,6 +265,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       lateAmount: figures.reduce((t, f) => t + (f.overdue ? f.toSend : 0), 0),
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
       weOwe: slips.reduce((t, s) => t + amountOwed(s), 0),
+      unconfirmed: slips.filter(notAcknowledged),
     };
   }).sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(b.toSend > 0) - Number(a.toSend > 0) || (a.since ?? "").localeCompare(b.since ?? ""));
 
@@ -259,11 +274,19 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       for (const s of row.owing) await send(`/api/petty-cash/slips/${s.id}`, "PATCH", { action: "remind" });
       setReminder({
         name: row.name, phone: row.phone,
-        text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My cash.`,
+        note: "Logged on the slip, and sent in the app if they have a login. You can also send it on WhatsApp.",
+        text: `Hi ${row.name.split(" ")[0]}, please submit bills for ${formatCurrency(row.toSend)} of petty cash (${row.owing.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My spends.`,
       });
       onChanged();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not send the reminder"); }
   };
+
+  // Nothing is recorded or sent from here: the person already got an in-app alert when the money was given.
+  const askToConfirm = (row: (typeof rows)[number]) => setReminder({
+    name: row.name, phone: row.phone,
+    note: "Send this on WhatsApp. The mark goes away once they confirm.",
+    text: `Hi ${row.name.split(" ")[0]}, please confirm you received ${formatCurrency(row.unconfirmed.reduce((t, s) => t + s.amount, 0))} of petty cash (${row.unconfirmed.map((s) => s.slip_number).join(", ")}). Open Petty Cash → My spends and tap "Yes, I received".`,
+  });
 
   const digits = reminder?.phone?.replace(/\D/g, "") ?? "";
   const wa = digits ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${encodeURIComponent(reminder!.text)}` : null;
@@ -293,17 +316,28 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 )}
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">
+                  {r.unconfirmed.length > 0 && (
+                    <Badge variant="secondary" className="text-xs bg-purple-100 text-purple-800">
+                      Not acknowledged: {formatCurrency(r.unconfirmed.reduce((t, s) => t + s.amount, 0))}
+                    </Badge>
+                  )}
                   {r.overdue
                     ? <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>
                     : r.toSend > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">Waiting on staff</Badge>}
                   <span className="text-xs text-muted-foreground">{r.slips.length} slip{r.slips.length === 1 ? "" : "s"}</span>
                 </span>
+                {r.unconfirmed.length > 0 && <Button size="sm" variant="outline" onClick={() => askToConfirm(r)}>Ask to confirm</Button>}
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}
               </div>
             </div>
             {openKey === r.key && (
               <div className="mt-3 space-y-3">
-                {r.slips.map((s) => <SlipCard key={s.id} slip={s} viewer={data.viewer} today={data.today} onChanged={onChanged} />)}
+                {r.slips.map((s) => (
+                  <div key={s.id} className="space-y-1">
+                    <SlipCard slip={s} viewer={data.viewer} today={data.today} onChanged={onChanged} />
+                    <CancelHandover slip={s} viewer={data.viewer} onChanged={onChanged} />
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -313,7 +347,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Reminder to {reminder?.name}</DialogTitle>
-            <DialogDescription>Logged on the slip, and sent in the app if they have a login. You can also send it on WhatsApp.</DialogDescription>
+            <DialogDescription>{reminder?.note}</DialogDescription>
           </DialogHeader>
           <p className="rounded-md bg-muted/50 p-3 text-sm">{reminder?.text}</p>
           {wa

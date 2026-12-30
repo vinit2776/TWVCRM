@@ -65,8 +65,8 @@ export interface PcSlip {
   confirmed_at: string | null;
   reminded_at: string | null;
   reminder_count: number;
-  /** "claim": the person paid with their own money; nothing was given. */
-  kind: "cash" | "claim";
+  /** "claim": the person paid with their own money. "box": Accounts paid straight from the box. */
+  kind: "cash" | "claim" | "box";
   payback_amount: number | null;
   payback_method: PcSlipMethod | null;
   payback_reference: string | null;
@@ -152,4 +152,12 @@ export function canReview(role: string, userId: string, s: { person_id: string |
   if (!canHandleCash(role)) return { ok: false, reason: "Only Accounts or Admin check bills." };
   if (s.person_id === userId) return { ok: false, reason: "This is your own spending, so someone else must check it." };
   return { ok: true };
+}
+
+/**
+ * Money was handed over but the person has not tapped "Yes, I received". Informational only: nothing
+ * is blocked. A name without a login cannot tap it, so is never flagged.
+ */
+export function notAcknowledged(slip: Pick<PcSlip, "status" | "kind" | "person_id" | "given_at" | "confirmed_at">): boolean {
+  return slip.status === "with_person" && slip.kind === "cash" && !!slip.person_id && !!slip.given_at && !slip.confirmed_at;
 }

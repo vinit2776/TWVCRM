@@ -39,7 +39,20 @@ export interface PcBoxEntry {
   created_at: string;
 }
 
+export interface PcBoxCount {
+  id: string;
+  counted: number;
+  expected: number;
+  reason: string | null;
+  status: "matched" | "waiting" | "approved" | "rejected";
+  created_at: string;
+  decision_note: string | null;
+  counted_by: string;
+  counted_by_name: string | null;
+}
+
 export interface PcBoxResponse {
+  lastCount: PcBoxCount | null;
   enabled: boolean;
   viewer: { id: string; role: string };
   balance: number;

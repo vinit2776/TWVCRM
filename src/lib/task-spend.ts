@@ -45,6 +45,8 @@ export interface SpendPettyEntry {
   withdrawn_at?: string | null;
   created_at?: string | null;
   submitter_name?: string | null;
+  /** A bill on a cash slip (company cash), not an old petty cash expense. */
+  slip?: "draft" | "sent" | "accepted" | "sent_back";
 }
 
 /** Live means still counting towards the spend: not rejected, not withdrawn. */
@@ -273,6 +275,18 @@ export function spendState(
       const petty = livePettyEntries(request.petty);
       if (petty.length > 0) {
         const waiting = petty.filter((e) => e.status !== "approved");
+        const onSlip = waiting.find((e) => e.slip);
+        if (onSlip) {
+          const sent = onSlip.slip === "sent";
+          return done({
+            bucket: "approved",
+            label: `${amount} · company cash used, bill to be checked`,
+            tone: "blue",
+            waitingOn: sent ? "Accounts" : "The person holding the cash",
+            nextStep: sent ? `Check the bill on ${onSlip.entry_number} in the Cash desk` : `Submit the bill on ${onSlip.entry_number} from My spends`,
+            contacts: ctx.people.filter((p) => p.role === "accounts"),
+          });
+        }
         if (waiting.length > 0) {
           const first = waiting.find((e) => e.status === "pending_admin") ?? waiting[0];
           const second = first.status === "pending_admin";
@@ -288,7 +302,7 @@ export function spendState(
         const paidOut = petty.reduce((n, e) => n + Number(e.amount), 0);
         return done({
           bucket: "paid",
-          label: `₹${paidOut.toLocaleString("en-IN")} of ${amount} · paid from petty cash`,
+          label: `₹${paidOut.toLocaleString("en-IN")} of ${amount} · paid from ${petty.some((e) => e.slip) ? "company cash" : "petty cash"}`,
           tone: "green",
           waitingOn: null,
           nextStep: "Nothing to do",
@@ -320,7 +334,7 @@ export function spendState(
         label: `${amount} · approved, bill to add`,
         tone: "green",
         waitingOn: "Office admin",
-        nextStep: "Add the vendor's bill against this approval, or pay it from petty cash. If a staff member paid from their own pocket, they claim it back here instead",
+        nextStep: "Add the vendor's bill against this approval, or add it as a bill on company cash. If a staff member paid from their own pocket, they claim it back here instead",
         contacts: ctx.people.filter((p) => p.role === "office_admin"),
       });
     }

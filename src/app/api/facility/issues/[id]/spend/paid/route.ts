@@ -18,6 +18,7 @@ import {
 } from "@/lib/task-spend";
 import { loadSpendPeople, loadSpendRows } from "@/lib/task-spend-server";
 import { notSetUp, spendContext } from "@/lib/task-spend-access";
+import { getSlipSettings } from "@/lib/petty-cash-slips-server";
 
 // A record of money that has already moved. Nothing here pays anyone, and no vendor
 // bill or petty cash entry is created.
@@ -82,6 +83,10 @@ export async function POST(request: NextRequest, { params }: Params) {
   const input = parsed.data;
   if (input.paid_on > todayIst()) {
     return NextResponse.json({ error: "The payment date cannot be in the future" }, { status: 400 });
+  }
+  // Company cash is tracked on the person's slip now; a note here would not touch the cash box.
+  if (input.paid_by === "petty_cash" && (await getSlipSettings(createAdminClient())).enabled) {
+    return NextResponse.json({ error: "For company cash, use “I used company cash” on the approved spend, or add the bill under Petty Cash → My spends." }, { status: 422 });
   }
   if (input.paid_by === "staff" && !input.paid_staff_id) {
     return NextResponse.json({ error: "Choose who paid from their own money" }, { status: 400 });
@@ -314,6 +319,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   if (input.action === "repaid" || input.action === "withdraw_claim" || input.action === "return_claim") query = query.is("spend_repaid_on", null);
   if (input.action === "claim") query = query.is("spend_paid_on", null);
   const { data: changed, error } = await query.select("id");
+  if (error?.message.includes("BOX_SHORT")) {
+    return NextResponse.json({ error: "There is not enough cash in the box. Repay by UPI or bank transfer, or request more cash." }, { status: 409 });
+  }
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!changed?.length) return NextResponse.json({ error: "Someone else just updated this. Refresh and look again" }, { status: 409 });
 

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { SETTLEMENT_APPROVE_ROLES, SETTLEMENT_PAY_ROLES, SETTLEMENT_STATUS_LABELS, maskAccount } from "@/lib/exit-settlement";
+import { paymentProofHref } from "@/lib/payment-proof-files";
 import { EXIT_CHARGE_TYPE_LABELS, type ExitChargeType } from "@/lib/contract-exit";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import type { SettlementRow } from "@/lib/exit-settlement-server";
@@ -125,7 +126,7 @@ export default function ExitSettlementPage({ params }: { params: Promise<{ id: s
                   <div className="flex justify-between gap-3 font-medium"><span>Move to {data.transfer_to_name ?? "another customer"}</span><span>{formatCurrency(s.transfer_amount)}</span></div>
                   <p className="text-xs text-muted-foreground">
                     {s.transfer_reason}
-                    {s.transfer_proof_url && <> · <a href={s.transfer_proof_url} target="_blank" rel="noreferrer" className="underline">file</a></>}
+                    {s.transfer_proof_url && <> · <a href={paymentProofHref("transfer", s.id)} target="_blank" rel="noreferrer" className="underline">file</a></>}
                   </p>
                 </div>
               )}

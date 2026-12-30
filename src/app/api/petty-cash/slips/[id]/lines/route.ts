@@ -4,6 +4,8 @@ import { logAudit } from "@/lib/audit";
 import { PC_LINE_KINDS, canEditLines, returnLimit } from "@/lib/petty-cash-slips";
 import { loadSlip, slipContext } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
+import { pettySpendBlockReason } from "@/lib/task-spend-server";
+import { spendContext } from "@/lib/task-spend-access";
 
 const schema = z.object({
   kind: z.enum(PC_LINE_KINDS),
@@ -12,6 +14,8 @@ const schema = z.object({
   no_bill_reason: z.string().trim().max(300).optional(),
   return_via: z.enum(["cash", "transfer"]).optional(),
   reference: z.string().trim().max(120).optional(),
+  // Set from a ticket: this bill is what paid that approved spend.
+  task_spend_pr_id: z.string().uuid().optional(),
 });
 
 /** POST /api/petty-cash/slips/[id]/lines — add one spend (or money returned) as a draft. */
@@ -39,7 +43,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (f.amount > limit) return NextResponse.json({ error: `Only ${formatCurrency(limit)} is left to return on this slip.` }, { status: 400 });
   }
 
+  if (f.task_spend_pr_id) {
+    if (isReturn || slip.kind !== "cash") return NextResponse.json({ error: "A ticket spend goes on cash you were given." }, { status: 400 });
+    const block = await pettySpendBlockReason(ctx.admin, f.task_spend_pr_id, f.amount);
+    if (block.reason) return NextResponse.json({ error: block.reason }, { status: 422 });
+    const ticket = await spendContext(block.issueId!);
+    if ("error" in ticket || !ticket.canRaise) {
+      return NextResponse.json({ error: "Only people working on this ticket can pay for it" }, { status: 403 });
+    }
+  }
+
   const { data, error } = await ctx.admin.from("petty_cash_slip_lines").insert({
+    ...(f.task_spend_pr_id ? { task_spend_pr_id: f.task_spend_pr_id } : {}),
     slip_id: id, kind: f.kind, amount: f.amount,
     description: f.description || (f.return_via === "transfer" ? "Unused money transferred back" : "Unused cash handed back"),
     no_bill_reason: f.kind === "no_bill" ? f.no_bill_reason : null,

@@ -782,3 +782,14 @@ from the Accounted list and from the contract page ("Deposit receipts") through
 `GET /api/deposit-receipts/[kind]/[id]`, which signs a five-minute link. Admin,
 manager, accounts, office admin and sales reps can open it. Uploading or
 downloading sends nothing to the customer.
+
+## Opening a payment proof
+
+Proofs uploaded with a first payment, deposit, deposit part or top-up are in the
+same private bucket. "View payment proof" (deposit inbox, proposal and contract
+pages) goes through `GET /api/payment-proofs/[kind]/[id]`, with the same access
+as deposit receipts. It reads the saved value, so older rows open too.
+
+The deposit credit and exception proofs on the proposal page use the same route.
+So does the exit settlement's transfer file, which opens for the roles that can
+see the settlement.

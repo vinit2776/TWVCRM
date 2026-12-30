@@ -12,12 +12,26 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("hand"), reference: z.string().trim().max(120).optional() }),
   z.object({ action: z.literal("cancel") }),
   z.object({ action: z.literal("confirm") }),
+  z.object({ action: z.literal("cancel_spend"), reason: z.string().trim().min(3, "Say why this entry is wrong").max(300) }),
+  z.object({ action: z.literal("cancel_given"), reason: z.string().trim().min(3, "Say what was wrong").max(300) }),
   z.object({ action: z.literal("remind") }),
   z.object({ action: z.literal("payback"), method: z.enum(PC_SLIP_METHODS), reference: z.string().trim().max(120).optional() }),
   z.object({ action: z.literal("ask_payback") }),
   z.object({ action: z.literal("approve_payback") }),
   z.object({ action: z.literal("reject_payback"), note: z.string().trim().min(3, "Say why").max(500) }),
 ]);
+
+/** GET — one slip with its lines, for opening a search result. */
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const ctx = await slipContext();
+  if (ctx instanceof NextResponse) return ctx;
+  const slip = await loadSlip(ctx, id);
+  if (!slip || (slip.person_id !== ctx.user.id && !canHandleCash(ctx.user.role))) {
+    return NextResponse.json({ error: "Slip not found" }, { status: 404 });
+  }
+  return NextResponse.json({ data: slip, viewer: ctx.user, today: todayIST() });
+}
 
 /** PATCH /api/petty-cash/slips/[id] — approve, reject, hand over, cancel, confirm, remind, pay back. */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -85,6 +99,21 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   if (!handler) return NextResponse.json({ error: "Only Accounts or Admin can do this." }, { status: 403 });
 
+  if (body.action === "cancel_spend") {
+    const { error } = await admin.rpc("pc_cancel_box_spend", { p_slip_id: id, p_user: user.id, p_reason: body.reason });
+    if (error) return rpcError(error.message);
+    return done("cancelled");
+  }
+
+  if (body.action === "cancel_given") {
+    const { error } = await admin.rpc("pc_cancel_slip", { p_slip_id: id, p_user: user.id, p_reason: body.reason });
+    if (error) return rpcError(error.message);
+    if (slip.person_id) {
+      await tell(slip.person_id, `${slip.slip_number} cancelled`, `${formatCurrency(slip.amount)} is no longer recorded against you. ${body.reason}`, "my-cash");
+    }
+    return done("cancelled");
+  }
+
   if (body.action === "payback") {
     const { data: paid, error } = await admin.rpc("pc_pay_back", { p_slip_id: id, p_user: user.id, p_method: body.method, p_reference: body.reference || null });
     if (error) return rpcError(error.message);
@@ -114,7 +143,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       await tell(slip.person_id, `You were given ${formatCurrency(slip.amount)} petty cash`,
         `${slip.purpose}. Confirm you received it and send your bills.`, "my-cash");
     }
-    return done("with_person");
+    return done(slip.kind === "box" ? "paid" : "with_person");
   }
 
   if (body.action === "cancel") {
