@@ -14,8 +14,7 @@ import {
   PC_LINE_KIND_LABELS, PC_SLIP_METHODS, PC_SLIP_METHOD_LABELS, amountOwed, canReview,
   type PcHead, type PcSlip, type PcSlipLine, type PcSlipMethod,
 } from "@/lib/petty-cash-slips";
-import { formatCurrency, formatDate } from "@/lib/utils";
-import { ReopenLine } from "./corrections";
+import { formatCurrency } from "@/lib/utils";
 import { SlipProgress, SlipStatusChips, send, type SlipsResponse } from "./shared";
 
 interface Props { data: SlipsResponse; onChanged: () => void }
@@ -291,55 +290,6 @@ export function PostTally({ data, onChanged }: Props) {
         </div>
       </CardContent>
     </Card>
-  );
-}
-
-/* ─────────────── Accounted ─────────────── */
-
-export function Accounted({ data, onChanged }: Props) {
-  const rows = data.slips.flatMap((slip) => slip.lines.filter((l) => l.status === "accepted").map((line) => ({ slip, line })));
-  if (!rows.length) return <Empty>Nothing has been accepted yet.</Empty>;
-  const byHead = new Map<string, number>();
-  // Returned money is listed, so it can be reopened, but is not a spend.
-  for (const { line } of rows.filter((r) => r.line.kind !== "return")) byHead.set(line.head_name ?? "—", (byHead.get(line.head_name ?? "—") ?? 0) + line.amount);
-
-  return (
-    <div className="space-y-3">
-      <Card>
-        <CardHeader className="pb-2"><CardTitle className="text-base">By accounting head</CardTitle></CardHeader>
-        <CardContent className="space-y-1 text-sm">
-          {[...byHead.entries()].sort((a, b) => b[1] - a[1]).map(([head, total]) => (
-            <div key={head} className="flex justify-between"><span>{head}</span><strong>{formatCurrency(total)}</strong></div>
-          ))}
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent className="pt-4 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th className="pb-2 font-medium">Slip</th><th className="pb-2 font-medium">Person</th><th className="pb-2 font-medium">For</th>
-                <th className="pb-2 font-medium">Head</th><th className="pb-2 font-medium">Proof</th><th className="pb-2 font-medium">Tally</th><th className="pb-2 font-medium text-right">Amount</th><th className="pb-2" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(({ slip, line }) => (
-                <tr key={line.id} className="border-b last:border-0">
-                  <td className="py-2 whitespace-nowrap">{slip.slip_number}{slip.given_at && <span className="block text-xs text-muted-foreground">{formatDate(slip.given_at)}</span>}</td>
-                  <td className="py-2">{slip.person_name}</td>
-                  <td className="py-2">{line.description}</td>
-                  <td className="py-2">{line.head_name}</td>
-                  <td className="py-2">{PC_LINE_KIND_LABELS[line.kind]}</td>
-                  <td className="py-2">{line.voucher_no ?? <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">not posted</Badge>}</td>
-                  <td className="py-2 text-right font-medium">{formatCurrency(line.amount)}</td>
-                  <td className="py-2 text-right">{slip.paid_back_at && !line.voucher_no && <span className="text-xs text-muted-foreground">paid back</span>}<ReopenLine slip={slip} line={line} viewer={data.viewer} onChanged={onChanged} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
-    </div>
   );
 }
 

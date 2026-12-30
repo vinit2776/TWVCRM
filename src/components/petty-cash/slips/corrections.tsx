@@ -72,7 +72,10 @@ export function CancelHandover({ slip, viewer, onChanged }: { slip: PcSlip; view
   );
 }
 
-export function ReopenLine({ slip, line, viewer, onChanged }: { slip: PcSlip; line: PcSlipLine; viewer: SlipViewer; onChanged: () => void }) {
+export function ReopenLine({ slip, line, viewer, onChanged }: {
+  slip: Pick<PcSlip, "id" | "kind" | "person_id" | "paid_back_at">; line: Pick<PcSlipLine, "id" | "description" | "voucher_no">;
+  viewer: SlipViewer; onChanged: () => void;
+}) {
   if (!canHandleCash(viewer.role) || slip.person_id === viewer.id) return null;
   if (slip.kind === "box" || line.voucher_no || slip.paid_back_at) return null;
   return (
