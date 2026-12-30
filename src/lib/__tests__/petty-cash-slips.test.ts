@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine } from "../petty-cash-slips";
+import { amountOwed, canReview, slipFigures, canEditLines, canDecideSlip, returnLimit, todayIST, addDays, type PcSlipLine } from "../petty-cash-slips";
 
 const line = (amount: number, status: PcSlipLine["status"]) => ({ amount, status }) as PcSlipLine;
 const slip = (lines: PcSlipLine[], over = {}) => ({ amount: 3000, status: "sent" as const, due_date: "2026-12-25", lines, ...over });
@@ -56,5 +56,26 @@ describe("dates", () => {
   it("uses the India date", () => {
     expect(todayIST(new Date("2026-12-31T20:00:00Z"))).toBe("2027-01-01");
     expect(addDays("2026-12-29", 7)).toBe("2027-01-05");
+  });
+});
+
+describe("amountOwed", () => {
+  const lines = [line(1130, "accepted"), line(50, "sent_back")];
+  it("is the accepted spend above what was given", () => {
+    expect(amountOwed({ amount: 1000, status: "to_repay", lines })).toBe(130);
+  });
+  it("is the whole accepted amount on a claim", () => {
+    expect(amountOwed({ amount: 0, status: "to_repay", lines: [line(650, "accepted")] })).toBe(650);
+  });
+  it("is nothing until the slip is waiting to be paid back", () => {
+    expect(amountOwed({ amount: 1000, status: "sent", lines })).toBe(0);
+  });
+});
+
+describe("canReview", () => {
+  it("lets accounts and admin check others, never themselves", () => {
+    expect(canReview("accounts", "a", { person_id: "u1" }).ok).toBe(true);
+    expect(canReview("admin", "u1", { person_id: "u1" }).ok).toBe(false);
+    expect(canReview("manager", "m", { person_id: "u1" }).ok).toBe(false);
   });
 });

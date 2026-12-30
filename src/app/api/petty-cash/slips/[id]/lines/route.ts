@@ -29,6 +29,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
 
   const isReturn = f.kind === "return";
+  if (isReturn && slip.kind === "claim") return NextResponse.json({ error: "Nothing was given on a claim, so there is nothing to return." }, { status: 400 });
   if (!isReturn && !f.description) return NextResponse.json({ error: "Say what it was for." }, { status: 400 });
   if (f.kind === "no_bill" && !f.no_bill_reason) return NextResponse.json({ error: "Say why there is no bill." }, { status: 400 });
   if (isReturn) {

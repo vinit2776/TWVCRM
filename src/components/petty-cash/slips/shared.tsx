@@ -8,7 +8,7 @@ import { AttachmentDialog } from "@/components/petty-cash/attachments";
 import { useFetch } from "@/hooks/use-fetch";
 import {
   PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, PC_NO_BILL_FLAG_AMOUNT, PC_SLIP_METHOD_LABELS,
-  canEditLines, slipFigures, type PcLineKind, type PcSlip, type PcSlipLine,
+  amountOwed, canEditLines, slipFigures, type PcLineKind, type PcSlip, type PcSlipLine,
 } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
@@ -60,6 +60,8 @@ export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }
   if (slip.status === "rejected") return chip("Rejected by admin", "bg-red-100 text-red-800");
   if (slip.status === "cancelled") return chip("Cancelled", "bg-gray-100 text-gray-600");
   if (slip.status === "cleared") return chip("Cleared", "bg-green-100 text-green-800");
+  if (slip.status === "to_repay") return chip(`We owe ${formatCurrency(amountOwed(slip))}`, "bg-blue-100 text-blue-800");
+  if (slip.kind === "claim" && f.sent === 0) return chip("Claim not sent yet", "bg-gray-100 text-gray-700");
   return (
     <span className="inline-flex flex-wrap gap-1">
       {f.overdue
@@ -73,6 +75,16 @@ export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }
 export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string; you?: boolean }) {
   const f = slipFigures(slip, today);
   const pct = (v: number) => `${Math.min(100, (v / slip.amount) * 100)}%`;
+  if (slip.kind === "claim") {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {you ? "You paid this from your own money" : "Paid from their own money"}
+        {f.accepted > 0 && ` · accepted ${formatCurrency(f.accepted)}`}
+        {f.sent > 0 && ` · with Accounts ${formatCurrency(f.sent)}`}
+        {f.draft > 0 && ` · added but not sent ${formatCurrency(f.draft)}`}
+      </p>
+    );
+  }
   return (
     <div className="space-y-1">
       <div className="h-2 rounded-full bg-muted overflow-hidden flex">
@@ -94,6 +106,7 @@ export function SlipProgress({ slip, today, you }: { slip: PcSlip; today: string
 }
 
 export function slipSubtitle(slip: PcSlip): string {
+  if (slip.kind === "claim") return `${slip.slip_number} · claim for money paid from own pocket`;
   if (!slip.given_at) return `${slip.slip_number} · raised by ${slip.created_by_name ?? "Accounts"} · not handed over yet`;
   const how = slip.method === "cash" ? "in cash" : `by ${PC_SLIP_METHOD_LABELS[slip.method]}, ref ${slip.reference}`;
   return `${slip.slip_number} · given ${formatDate(slip.given_at)} by ${slip.given_by_name ?? "Accounts"} ${how} · send bills by ${formatDate(slip.due_date)}`;
@@ -129,6 +142,7 @@ export function SlipLines({
             </p>
             {l.no_bill_reason && <p className="text-xs text-muted-foreground">Why no bill: {l.no_bill_reason}</p>}
             {l.reference && <p className="text-xs text-muted-foreground">Transfer ref {l.reference}</p>}
+            {l.head_name && <p className="text-xs text-muted-foreground">Head: {l.head_name}{l.voucher_no ? ` · Tally ${l.voucher_no}` : ""}</p>}
             {l.kind === "no_bill" && l.amount > PC_NO_BILL_FLAG_AMOUNT && (
               <p className="text-xs text-amber-700">Above {formatCurrency(PC_NO_BILL_FLAG_AMOUNT)} with no bill. Accounts will look closely.</p>
             )}

@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
-import { createNotification } from "@/lib/in-app-notifications";
-import { canDecideSlip, canHandleCash, slipFigures, todayIST, addDays } from "@/lib/petty-cash-slips";
-import { loadSlip, rpcError, slipContext } from "@/lib/petty-cash-slips-server";
+import { createNotification, createNotificationsForUsers } from "@/lib/in-app-notifications";
+import { PC_SLIP_METHODS, amountOwed, canDecideSlip, canHandleCash, slipFigures, todayIST, addDays } from "@/lib/petty-cash-slips";
+import { loadSlip, rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
 const schema = z.discriminatedUnion("action", [
@@ -13,9 +13,13 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("cancel") }),
   z.object({ action: z.literal("confirm") }),
   z.object({ action: z.literal("remind") }),
+  z.object({ action: z.literal("payback"), method: z.enum(PC_SLIP_METHODS), reference: z.string().trim().max(120).optional() }),
+  z.object({ action: z.literal("ask_payback") }),
+  z.object({ action: z.literal("approve_payback") }),
+  z.object({ action: z.literal("reject_payback"), note: z.string().trim().min(3, "Say why").max(500) }),
 ]);
 
-/** PATCH /api/petty-cash/slips/[id] — approve, reject, hand over, cancel, confirm receipt, remind. */
+/** PATCH /api/petty-cash/slips/[id] — approve, reject, hand over, cancel, confirm, remind, pay back. */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const ctx = await slipContext();
@@ -53,7 +57,54 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return done("confirmed");
   }
 
+  // A claim the person opened and no longer wants: allowed while nothing has been sent.
+  if (body.action === "cancel" && slip.kind === "claim") {
+    if (slip.person_id !== user.id && !handler) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
+    if (slip.status !== "with_person" || slip.lines.some((l) => l.status === "sent" || l.status === "accepted")) {
+      return NextResponse.json({ error: "Only a claim that has not been sent can be cancelled." }, { status: 409 });
+    }
+    await admin.from("petty_cash_slips").update({ status: "cancelled" }).eq("id", id);
+    return done("cancelled");
+  }
+
+  if (body.action === "approve_payback" || body.action === "reject_payback") {
+    if (user.role !== "admin") return NextResponse.json({ error: "Only an admin can approve a payment past the limit." }, { status: 403 });
+    if (slip.person_id === user.id) return NextResponse.json({ error: "You cannot approve money that is for yourself." }, { status: 403 });
+    const approve = body.action === "approve_payback";
+    const { data } = await admin.from("petty_cash_slips")
+      .update({ payback_approval: approve ? "approved" : "none", payback_note: body.action === "reject_payback" ? body.note : null })
+      .eq("id", id).eq("payback_approval", "waiting").select("id");
+    if (!data?.length) return NextResponse.json({ error: "Someone else just decided this. Refresh." }, { status: 409 });
+    await createNotificationsForUsers(await usersWithRole(admin, ["accounts"]), {
+      type: "petty_cash_slip", title: `${slip.slip_number} pay-back ${approve ? "approved" : "not approved"}`,
+      body: approve ? `Pay ${formatCurrency(amountOwed(slip))} to ${slip.person_name}.` : body.action === "reject_payback" ? body.note : "",
+      url: "/petty-cash?tab=cash-desk", entityType: "pc_slip", entityId: id,
+    });
+    return done(approve ? "payback approved" : "payback not approved");
+  }
+
   if (!handler) return NextResponse.json({ error: "Only Accounts or Admin can do this." }, { status: 403 });
+
+  if (body.action === "payback") {
+    const { data: paid, error } = await admin.rpc("pc_pay_back", { p_slip_id: id, p_user: user.id, p_method: body.method, p_reference: body.reference || null });
+    if (error) return rpcError(error.message);
+    if (slip.person_id) {
+      await tell(slip.person_id, `${formatCurrency(Number(paid))} paid back to you`, `${slip.slip_number}: ${slip.purpose}.`, "my-cash");
+    }
+    return done("paid back");
+  }
+
+  if (body.action === "ask_payback") {
+    const { data } = await admin.from("petty_cash_slips").update({ payback_approval: "waiting", payback_note: null })
+      .eq("id", id).eq("status", "to_repay").eq("payback_approval", "none").select("id");
+    if (!data?.length) return NextResponse.json({ error: "This is not waiting to be paid back." }, { status: 409 });
+    await createNotificationsForUsers((await usersWithRole(admin, ["admin"])).filter((a) => a !== user.id), {
+      type: "petty_cash_slip_approval", title: `Pay-back past the monthly limit: ${formatCurrency(amountOwed(slip))}`,
+      body: `${slip.person_name} paid this from their own money (${slip.purpose}).`, url: "/petty-cash?tab=cash-desk",
+      entityType: "pc_slip", entityId: id,
+    });
+    return done("sent to admin");
+  }
 
   if (body.action === "hand") {
     const due = addDays(todayIST(), ctx.settings.dueDays);

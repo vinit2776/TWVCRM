@@ -8,6 +8,8 @@ import {
   PC_ATTACHMENT_KINDS,
   PC_ATTACHMENT_MAX_BYTES,
   PC_ATTACHMENT_MAX_FILES,
+  PC_IMAGE_MAX_DIMENSION,
+  PC_IMAGE_QUALITY,
   canAddToEntry,
   canAddToRequest,
   safeFileName,
@@ -158,6 +160,16 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     if (err instanceof UploadValidationError) return NextResponse.json({ error: err.message }, { status: err.status });
     throw err;
+  }
+
+  // Stored at bill-reading size whatever the browser sent. PDFs are kept as they are.
+  if (normalized.mimeType === "image/jpeg") {
+    const sharp = (await import("sharp")).default;
+    const smaller = await sharp(normalized.buffer)
+      .resize({ width: PC_IMAGE_MAX_DIMENSION, height: PC_IMAGE_MAX_DIMENSION, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: PC_IMAGE_QUALITY, mozjpeg: true })
+      .toBuffer();
+    normalized = { ...normalized, buffer: smaller, finalBytes: smaller.length };
   }
 
   const base = safeFileName(file.name).replace(/\.[^.]*$/, "");

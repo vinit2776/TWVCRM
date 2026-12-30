@@ -1,7 +1,7 @@
 // Petty cash "cash slips": who may do what, and the figures every screen shows.
 // Pure so the rules are unit-tested and shared by the API routes and the UI.
 
-export const PC_SLIP_STATUSES = ["waiting_admin", "ready", "with_person", "sent", "cleared", "rejected", "cancelled"] as const;
+export const PC_SLIP_STATUSES = ["waiting_admin", "ready", "with_person", "sent", "to_repay", "cleared", "rejected", "cancelled"] as const;
 export type PcSlipStatus = (typeof PC_SLIP_STATUSES)[number];
 export const PC_SLIP_METHODS = ["cash", "upi", "bank_transfer"] as const;
 export type PcSlipMethod = (typeof PC_SLIP_METHODS)[number];
@@ -29,6 +29,17 @@ export interface PcSlipLine {
   status: PcLineStatus;
   review_note: string | null;
   attachment_count: number;
+  head_id: string | null;
+  head_name: string | null;
+  voucher_no: string | null;
+}
+
+export interface PcHead {
+  id: string;
+  name: string;
+  tally_ledger_name: string | null;
+  is_active: boolean;
+  lines: number;
 }
 
 export interface PcSlip {
@@ -52,6 +63,14 @@ export interface PcSlip {
   confirmed_at: string | null;
   reminded_at: string | null;
   reminder_count: number;
+  /** "claim": the person paid with their own money; nothing was given. */
+  kind: "cash" | "claim";
+  payback_amount: number | null;
+  payback_method: PcSlipMethod | null;
+  payback_reference: string | null;
+  paid_back_at: string | null;
+  payback_approval: "none" | "waiting" | "approved";
+  payback_note: string | null;
   lines: PcSlipLine[];
 }
 
@@ -118,4 +137,17 @@ export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+/** What the company still owes the person on an overspent slip or a claim. */
+export function amountOwed(s: Pick<PcSlip, "amount" | "status" | "lines">): number {
+  if (s.status !== "to_repay") return 0;
+  return Math.max(0, paise(sumWhere(s.lines, ["accepted"]) - Number(s.amount)));
+}
+
+/** Accounts/admin check lines, but never on their own slip. */
+export function canReview(role: string, userId: string, s: { person_id: string | null }): Decision {
+  if (!canHandleCash(role)) return { ok: false, reason: "Only Accounts or Admin check bills." };
+  if (s.person_id === userId) return { ok: false, reason: "This is your own spending, so someone else must check it." };
+  return { ok: true };
 }

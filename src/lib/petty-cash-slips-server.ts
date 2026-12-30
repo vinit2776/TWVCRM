@@ -42,7 +42,8 @@ export async function slipContext(opts: { allowDisabled?: boolean } = {}): Promi
 const SELECT = `*,
   creator:users!petty_cash_slips_created_by_fkey(full_name),
   giver:users!petty_cash_slips_given_by_fkey(full_name),
-  lines:petty_cash_slip_lines(*, attachments:petty_cash_attachments!petty_cash_attachments_slip_line_id_fkey(id))`;
+  lines:petty_cash_slip_lines(*, head:petty_cash_heads!petty_cash_slip_lines_head_id_fkey(name),
+    attachments:petty_cash_attachments!petty_cash_attachments_slip_line_id_fkey(id))`;
 
 type Named = { full_name?: string } | { full_name?: string }[] | null;
 const name = (v: Named) => (Array.isArray(v) ? v[0]?.full_name : v?.full_name) ?? null;
@@ -53,16 +54,19 @@ export function toSlip(row: any): PcSlip {
     ...row,
     amount: Number(row.amount),
     over_budget_by: row.over_budget_by == null ? null : Number(row.over_budget_by),
+    payback_amount: row.payback_amount == null ? null : Number(row.payback_amount),
     created_by_name: name(row.creator),
     given_by_name: name(row.giver),
     lines: ((row.lines ?? []) as any[])
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
-      .map((l) => ({ ...l, amount: Number(l.amount), attachment_count: l.attachments?.length ?? 0 })),
+      .map((l) => ({
+        ...l, amount: Number(l.amount), attachment_count: l.attachments?.length ?? 0, head_name: l.head?.name ?? null,
+      })),
   };
 }
 
 export async function loadSlips(ctx: SlipContext, personId: string | null): Promise<PcSlip[]> {
-  let q = ctx.admin.from("petty_cash_slips").select(SELECT).order("created_at", { ascending: false }).limit(300);
+  let q = ctx.admin.from("petty_cash_slips").select(SELECT).order("created_at", { ascending: false }).limit(1000);
   if (personId) q = q.eq("person_id", personId);
   const { data, error } = await q;
   if (error) throw new Error(error.message);
@@ -84,6 +88,10 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   SELF_DECIDE: [403, "You cannot approve money that is for yourself."],
   SLIP_CHANGED: [409, "Someone else just changed this slip. Refresh to see where it is."],
   REFERENCE_REQUIRED: [400, "Enter the transaction reference for a UPI or bank transfer."],
+  SELF_CHECK: [403, "This is your own spending, so someone else must check it."],
+  HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
+  REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
+  NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 
 export function rpcError(message: string): NextResponse {

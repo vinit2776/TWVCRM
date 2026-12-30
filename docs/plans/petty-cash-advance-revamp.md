@@ -105,6 +105,8 @@ Built from accepted lines only. Filter by period, person and accounting head; cl
 
 Attaching both a bill and a payment proof is allowed. A missing file warns and says how to fix it.
 
+Bill photos are shrunk on the phone and again on the server (longest side 1600px, JPEG quality 72), roughly 130 KB for a phone photo. PDFs are kept as uploaded (10 MB cap).
+
 ## 7. Other money paths
 
 - **Vendor bill paid in cash** (Acc Payables): comes straight from the cash box, no slip.
