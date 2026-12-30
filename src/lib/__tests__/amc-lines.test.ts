@@ -44,7 +44,16 @@ describe("visits per asset", () => {
     { asset_id: "z", event_type: "preventive" },
   ];
   it("counts only preventive and annual visits for the PO's assets", () => {
-    expect(countedVisitsByAsset(events, ["a", "b", "c"])).toEqual({ a: 2, b: 1, c: 0 });
+    expect(countedVisitsByAsset(events, ["a", "b", "c"], 0)).toEqual({ a: 2, b: 1, c: 0 });
+  });
+  it("starts every asset from the visits done before the contract was entered", () => {
+    const counts = countedVisitsByAsset(events, ["a", "b", "c"], 2);
+    expect(counts).toEqual({ a: 4, b: 3, c: 2 });
+    expect(combinedVisitsUsed(counts)).toBe(2);
+  });
+  it("leaves voided visits out", () => {
+    const voided = [...events, { asset_id: "b", event_type: "preventive", voided_at: "2026-05-01T00:00:00Z" }];
+    expect(countedVisitsByAsset(voided, ["a", "b"], 0)).toEqual({ a: 2, b: 1 });
   });
   it("uses the minimum across assets as visits used", () => {
     expect(combinedVisitsUsed({ a: 2, b: 1, c: 0 })).toBe(0);
