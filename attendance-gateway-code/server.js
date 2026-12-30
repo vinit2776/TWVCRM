@@ -3002,6 +3002,14 @@ async function checkAndRunAutoCheckout() {
 // The catch-up call and interval are started after init() (see startup at the bottom),
 // since the DB schema isn't ready at module load anymore.
 
+// A date taken from the address bar. Anything but a real YYYY-MM-DD gives the
+// fallback, so link text never reaches the page or the queries behind it.
+function dateParam(raw, fallback) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw || '')) return fallback;
+  const parsedDate = new Date(`${raw}T00:00:00Z`);
+  return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === raw ? raw : fallback;
+}
+
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -5180,7 +5188,7 @@ async function renderAdminAttendance(dateStr, rows, user, opts = {}) {
         <a href="${basePath}?date=${prevStr}" style="text-decoration:none;font-size:1.2em;">&#8249;</a>
         <div style="font-weight:700;">${label}</div>
         <a href="${basePath}?date=${nextStr}" style="text-decoration:none;font-size:1.2em;">&#8250;</a>
-        <input type="date" value="${dateStr}" onchange="location.href='${basePath}?date=' + this.value" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
+        <input type="date" value="${escapeHtml(dateStr)}" onchange="location.href='${basePath}?date=' + this.value" style="padding:6px;border-radius:6px;border:1px solid #D0D5DA;">
       </div>
       <table><tr><th>Employee</th><th>Status</th><th>Check In</th><th>Check Out</th><th>Hours</th><th>Break</th><th>Permission</th><th>Where</th></tr>${tableRows}</table>
     </div>
@@ -8073,7 +8081,7 @@ async function handleRequest(req, res) {
       }
     }
     if (isManagementRole(user)) {
-      const dateStr = parsed.searchParams.get('date') || todayStr();
+      const dateStr = dateParam(parsed.searchParams.get('date'), todayStr());
       // Single-day snapshot instead of a live computeDayStatus() call per employee —
       // same batching as computeMonthlyStatusGrid, just a one-day range. See
       // createAttendanceSnapshot's comment for why this matters on a network-backed db.
@@ -9763,6 +9771,7 @@ module.exports.ensureInit = ensureInit;
 module.exports.init = init;
 // Exported for the unit tests — a pure string function, no server needed.
 module.exports.csvField = csvField;
+module.exports.dateParam = dateParam;
 // Exported for the unit tests — pure, no server needed.
 module.exports.safeLoginUsername = safeLoginUsername;
 module.exports.sendCsv = sendCsv;
