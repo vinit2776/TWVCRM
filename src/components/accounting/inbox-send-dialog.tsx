@@ -25,6 +25,8 @@ interface InboxSendDialogProps {
   onConfirm: (extraRecipients: string[]) => void;
   /** The email as it will go out, minus recipients (those follow the list + one-time extras below). */
   preview?: Omit<CustomerEmailPreviewData, "to"> | null;
+  /** The preview is on its way, or why it couldn't be loaded. */
+  previewStatus?: string | null;
   /** What this send does, who is told and what finishes it. */
   action?: ClickAction;
 }
@@ -38,6 +40,7 @@ export function InboxSendDialog({
   sending,
   onConfirm,
   preview,
+  previewStatus,
   action,
 }: InboxSendDialogProps) {
   const [extraInput, setExtraInput] = useState("");
@@ -160,6 +163,10 @@ export function InboxSendDialog({
 
         {preview && (
           <CustomerEmailPreview preview={{ ...preview, to: [...savedRecipients, ...extras] }} />
+        )}
+
+        {!preview && previewStatus && (
+          <p className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">{previewStatus}</p>
         )}
 
         <DialogFooter className="gap-2">

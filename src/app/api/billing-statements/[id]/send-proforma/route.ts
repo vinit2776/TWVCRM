@@ -80,11 +80,12 @@ export async function POST(
   const toOverride: string[] = Array.isArray(body.to) ? (body.to as string[]).filter(Boolean) : [];
 
   // preview: the email exactly as this send would build it, with no side
-  // effect at all (no link, PDF, email, hand-off or status change). GST Direct
-  // sends get their own preview in a later change.
+  // effect at all (no link, PDF, email, hand-off or status change). A GST Direct
+  // bill emails nobody from here: it goes to accounts, and the Tally Inbox
+  // shows the email before it is sent.
   if (body.preview === true) {
     if (billingMode === "gst_direct") {
-      return NextResponse.json({ preview: null, previewUnavailable: "A preview isn't available for GST Direct sends yet." });
+      return NextResponse.json({ preview: null, previewUnavailable: "this customer gets a GST invoice, so the bill goes to accounts in the Tally Inbox, where the email is shown before it is sent" });
     }
     const result = await dispatchProforma(adminSupabase, id, dbUserId, additionalCc, toOverride, { preview: true });
     if (!result.success) return NextResponse.json({ error: result.error || "Preview failed" }, { status: 500 });

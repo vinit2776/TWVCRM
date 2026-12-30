@@ -18,7 +18,7 @@ import { Loader2, CheckCircle, Upload, Plus, X, Send, FileCheck, Ban, RotateCcw,
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
-import { toastSendResult } from "@/lib/toast-send-result";
+import { toastSendResult, toastGstGenerateResult } from "@/lib/toast-send-result";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { computeSettlement } from "@/lib/settlement";
 import { BillingLifecycleStatus } from "@/components/billing/billing-lifecycle-status";
@@ -232,7 +232,7 @@ export function ViewStatementDialog({
   const { confirm: confirmClick, dialog: clickCheckDialog } = useActionCheck();
   // Which proforma send is waiting on its preview: the email is shown, built by
   // the same code that sends, before anything goes.
-  const [previewSend, setPreviewSend] = useState<null | "send" | "reissue">(null);
+  const [previewSend, setPreviewSend] = useState<null | "send" | "reissue" | "gst-generate" | "gst-resend">(null);
   const [receipt, setReceipt] = useState<{ title: string; detail?: string; next?: ReceiptNext } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidSubmitting, setVoidSubmitting] = useState(false);
@@ -453,7 +453,7 @@ export function ViewStatementDialog({
       });
       const json = await res.json();
       if (res.ok) {
-        toast.success(json.emailedTo ? `GST invoice ${json.invoiceNumber} sent to ${json.emailedTo}` : `GST invoice ${json.invoiceNumber} generated`);
+        toastGstGenerateResult(json);
         onStatusChange();
         const refreshed = await fetch(`/api/billing-statements/${statementId}`);
         if (refreshed.ok) { const j = await refreshed.json(); setStatement(j.data || null); }
@@ -841,7 +841,7 @@ export function ViewStatementDialog({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed");
-      toast.success("GST invoice email resent");
+      toastSendResult(json.warnings, "GST invoice email resent");
       onStatusChange();
       if (json.commLogEntry) {
         setSentEntry(json.commLogEntry);
@@ -1797,7 +1797,7 @@ export function ViewStatementDialog({
           {/* Payment received offline: Generate GST invoice */}
           {(statement?.status === "finalized" || statement?.status === "exported") && !statement?.gst_invoice_number && (statement?.payment_status === "paid" || statement?.payment_status === "partially_paid") && userRole && ["admin", "manager", "accounts"].includes(userRole) && (
             <Button
-              onClick={handleGenerateGstInvoice}
+              onClick={() => setPreviewSend("gst-generate")}
               disabled={generatingGst || gstModeReady === false || !!statement?.held_at}
               title={
                 statement?.held_at
@@ -1837,7 +1837,7 @@ export function ViewStatementDialog({
                   size="sm"
                   variant="outline"
                   className="h-7 text-xs border-green-300 text-green-700 hover:bg-green-50"
-                  onClick={handleResendGstEmail}
+                  onClick={() => setPreviewSend("gst-resend")}
                   disabled={resendingGstEmail}
                   title="Resend GST invoice email"
                 >
@@ -2121,7 +2121,19 @@ export function ViewStatementDialog({
       </DialogContent>
     </Dialog>
     {clickCheckDialog}
-    {statementId && previewSend && (
+    {statementId && (previewSend === "gst-generate" || previewSend === "gst-resend") && (
+      <SendPreviewConfirmDialog
+        open
+        onOpenChange={(o) => { if (!o) setPreviewSend(null); }}
+        title={previewSend === "gst-generate" ? "Generate and send the GST invoice" : `Resend GST invoice ${statement?.gst_invoice_number ?? ""}`}
+        subtitle={`${statement?.statement_number ?? ""} · ${formatCurrency(statement?.total_amount ?? 0)}`}
+        facts={previewSend === "gst-generate" ? BILLING_ACTIONS.generateGst : BILLING_ACTIONS.resendGst}
+        previewUrl={`/api/billing-statements/${statementId}/${previewSend === "gst-generate" ? "generate-gst-invoice" : "gst-invoice-email"}`}
+        previewBody={previewSend === "gst-resend" ? { recipients: [statement?.lead?.email] } : undefined}
+        onConfirm={previewSend === "gst-generate" ? handleGenerateGstInvoice : handleResendGstEmail}
+      />
+    )}
+    {statementId && (previewSend === "send" || previewSend === "reissue") && (
       <SendPreviewConfirmDialog
         open={!!previewSend}
         onOpenChange={(o) => { if (!o) setPreviewSend(null); }}

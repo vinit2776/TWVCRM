@@ -271,6 +271,7 @@ export async function POST(
   // ── Create Razorpay payment link (only for unpaid direct-GST sends) ──────
   let rzpLinkId: string | null = null;
   let rzpLinkUrl: string | null = null;
+  const warnings: string[] = [];
   if (!isReceipt && !statement.razorpay_payment_link_url) {
     const { data: settingsRows } = await adminClient
       .from("app_settings").select("key, value")
@@ -313,6 +314,9 @@ export async function POST(
         }
       } catch (err) {
         console.error("[inbox-send] Razorpay link threw:", err);
+      }
+      if (!rzpLinkUrl) {
+        warnings.push("The email went without a payment link, because Razorpay didn't make one. Check the customer's phone and email, and share the bank details if they ask how to pay.");
       }
     }
   } else if (statement.razorpay_payment_link_url) {
@@ -395,5 +399,6 @@ export async function POST(
     emailed_to: allRecipients.join(","),
     handoff_state: nextState,
     invoice_number: invoiceNumber,
+    warnings,
   });
 }

@@ -3,9 +3,11 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { logAudit } from "@/lib/audit";
 import { logCommunication, resolveAttachmentUrl } from "@/lib/communications-log";
-import { messaging } from "@/lib/whatsapp";
+import { gstInvoiceWhatsAppPreview, sendGstInvoiceWhatsApp } from "@/lib/gst-invoice-whatsapp";
+import type { SendPreview } from "@/lib/send-preview";
 
-// POST — Re-send GST invoice email for a billing-statement-sourced PDF
+// POST — Re-send GST invoice email for a billing-statement-sourced PDF.
+// With { preview: true } it returns what it would send and does nothing else.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -23,7 +25,7 @@ export async function POST(
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
   const body = await request.json();
-  const { recipients, send_via_whatsapp } = body as { recipients: string[]; send_via_whatsapp?: boolean };
+  const { recipients, send_via_whatsapp, preview: isPreview } = body as { recipients: string[]; send_via_whatsapp?: boolean; preview?: boolean };
 
   if (!recipients || recipients.length === 0) {
     return NextResponse.json({ error: "At least one recipient email is required" }, { status: 400 });
@@ -100,6 +102,19 @@ export async function POST(
       </div>
     `;
 
+  const customerPhone = lead?.phone || lead?.mobile;
+  const whatsApp = send_via_whatsapp && customerPhone
+    ? { to: customerPhone as string, customerName, invoiceNumber: invoiceNum, amount: Number(statement.total_amount || 0) }
+    : null;
+
+  if (isPreview === true) {
+    const preview: SendPreview = {
+      email: { to: recipients.join(", "), cc: [], subject: emailSubject, html: emailHtml, attachments: [filename] },
+      ...(whatsApp ? { whatsapp: await gstInvoiceWhatsAppPreview(whatsApp) } : {}),
+    };
+    return NextResponse.json({ preview });
+  }
+
   const { error: emailError } = await resend.emails.send({
     from: EMAIL_FROM,
     replyTo: EMAIL_REPLY_TO,
@@ -143,19 +158,11 @@ export async function POST(
     changes: { emailed_to: { old: statement.emailed_to, new: recipients.join(",") } },
   });
 
-  const customerPhone = lead?.phone || lead?.mobile;
-  if (send_via_whatsapp && customerPhone) {
-    adminSupabase.storage
-      .from("crm-documents")
-      .createSignedUrl(statement.gst_invoice_path as string, 3600)
-      .then(({ data: signed }) => {
-        if (!signed?.signedUrl) return;
-        messaging
-          .invoiceDocument(customerPhone, customerName, invoiceNum, "", "https://theworkvilla.com", signed.signedUrl, { type: "billing_statement", id })
-          .catch((e: unknown) => console.error("[messaging] GST invoice WA failed:", e));
-      })
-      .catch((e: unknown) => console.error("[messaging] GST invoice WA signed URL failed:", e));
+  const warnings: string[] = [];
+  if (whatsApp) {
+    const waError = await sendGstInvoiceWhatsApp(adminSupabase, whatsApp, statement.gst_invoice_path as string, { type: "billing_statement", id });
+    if (waError) warnings.push(waError);
   }
 
-  return NextResponse.json({ message: "GST invoice emailed successfully", commLogEntry });
+  return NextResponse.json({ message: "GST invoice emailed successfully", commLogEntry, warnings });
 }

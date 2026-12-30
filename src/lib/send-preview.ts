@@ -23,6 +23,8 @@ export interface SendPreview {
   };
   /** A sentence about Razorpay's own messages, when the send can trigger them. */
   razorpay?: string;
+  /** Pressing the button would do nothing at all right now: why, in plain words. The button is disabled. */
+  blocked?: string;
 }
 
 /** The channels a preview will use, for the Send button's label. */

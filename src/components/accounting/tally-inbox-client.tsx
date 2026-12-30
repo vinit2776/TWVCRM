@@ -21,6 +21,7 @@ import { formatCurrency, formatDate, bookingWindowHours } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { toast } from "sonner";
+import { toastSendResult } from "@/lib/toast-send-result";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -48,6 +49,9 @@ import { InvoiceReasonStamp } from "./invoice-reason-stamp";
 import { invoiceReasonFor } from "@/lib/invoice-reason";
 import { AccountsNote } from "./accounts-note";
 import { InboxSendDialog } from "./inbox-send-dialog";
+import { SendPreviewConfirmDialog } from "@/components/shared/send-preview-confirm-dialog";
+import { RAZORPAY_NEW_LINK_NOTE } from "@/lib/send-preview";
+import type { ClickAction } from "@/lib/click-confidence/actions";
 import type { CustomerEmailPreviewData } from "./customer-email-preview";
 import { buildInboxSendEmail, gstInvoiceFilename } from "@/lib/gst-invoice-email";
 import { StatementHistoryDialog } from "./statement-history-dialog";
@@ -336,7 +340,9 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
   const [historyRow, setHistoryRow] = useState<{ id: string; statement_number: string | null } | null>(null);
   // Pre-send dialog
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
-  const [pendingSend, setPendingSend] = useState<{ type: "statement"; id: string; recipients: string[]; preview: Omit<CustomerEmailPreviewData, "to"> } | { type: "booking"; id: string; recipients: string[] } | null>(null);
+  const [pendingSend, setPendingSend] = useState<{ type: "statement"; id: string; recipients: string[]; preview: Omit<CustomerEmailPreviewData, "to"> } | { type: "booking"; id: string; recipients: string[]; preview: Omit<CustomerEmailPreviewData, "to"> | null; previewStatus: string } | null>(null);
+  // A resend waiting for "Send": the dialog shows the real email first.
+  const [resendCheck, setResendCheck] = useState<{ subject: string; facts: ClickAction; url: string; body?: Record<string, unknown>; run: () => Promise<void> } | null>(null);
   // Record Payment dialog state
   const [payRow, setPayRow] = useState<{ id: string; statement_number: string | null; balance_due: number } | null>(null);
   const [payAmount, setPayAmount] = useState("");
@@ -537,7 +543,7 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
       preview: {
         subject, html,
         attachmentName: gstInvoiceFilename(invoiceNumber || "invoice"),
-        note: isReceipt ? undefined : "The payment link is created (or the existing one reused) when the email is sent.",
+        note: isReceipt ? undefined : `The payment link is created (or the existing one reused) when the email is sent. ${RAZORPAY_NEW_LINK_NOTE}`,
       },
     });
     setSendDialogOpen(true);
@@ -563,6 +569,8 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
       if (!res.ok) {
         throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
       }
+      const sendProblems = (body as { warnings?: string[] }).warnings ?? [];
+      if (sendProblems.length > 0) toastSendResult(sendProblems, "");
       if (type === "statement") {
         const row = data?.rows.find((r) => r.statement_id === id);
         if (row) {
@@ -902,8 +910,27 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
       row.customer_email,
       ...(row.lead_billing_emails ?? []),
     ].filter((e): e is string => !!e)));
-    setPendingSend({ type: "booking", id: taskId, recipients });
+    setPendingSend({ type: "booking", id: taskId, recipients, preview: null, previewStatus: "Loading the email the customer will receive…" });
     setSendDialogOpen(true);
+    void (async () => {
+      let preview: Omit<CustomerEmailPreviewData, "to"> | null = null;
+      let problem = "network error";
+      try {
+        const res = await fetch(`/api/booking-gst-tasks/${taskId}/inbox-send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ preview: true }),
+        });
+        const json = await res.json().catch(() => null);
+        const email = res.ok ? json?.preview?.email : null;
+        if (email) preview = { subject: email.subject, html: email.html, attachmentName: email.attachments[0] ?? "" };
+        else problem = json?.error || `HTTP ${res.status}`;
+      } catch { /* keeps "network error" */ }
+      // The user may have closed this, or opened another row, meanwhile.
+      setPendingSend((cur) => cur?.type === "booking" && cur.id === taskId
+        ? { ...cur, preview, previewStatus: preview ? "" : `The email couldn't be shown (${problem}).` }
+        : cur);
+    })();
   }, []);
 
   const handleBookingClose = useCallback(async (taskId: string) => {
@@ -1072,11 +1099,11 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
         subject: rowSubject(row),
         run: () => void handleAccounted(row.statement_id),
       })}
-      onResend={() => confirmClick({
-        action: A.resendEmail,
-        confirmLabel: "Resend to customer",
+      onResend={() => setResendCheck({
         subject: rowSubject(row),
-        run: () => void handleResend(row.statement_id),
+        facts: A.resendEmail,
+        url: `/api/billing-statements/${row.statement_id}/resend-gst-invoice`,
+        run: () => handleResend(row.statement_id),
       })}
       onReopen={currentUserRole === "admin" ? () => void handleReopen(row.statement_id) : undefined}
       onUploaded={() => handleUploaded(row.statement_id)}
@@ -1395,7 +1422,13 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
                     subject: [row.booking_number, row.customer_name ?? row.customer_email, formatCurrency(row.statement_total_amount)].filter(Boolean).join(" · "),
                     run: () => void handleBookingClose(row.task_id),
                   })}
-                  onResend={() => handleBookingResend(row.task_id)}
+                  onResend={() => setResendCheck({
+                    subject: [row.booking_number, row.customer_name ?? row.customer_email, formatCurrency(row.statement_total_amount)].filter(Boolean).join(" · "),
+                    facts: A.resendEmail,
+                    url: `/api/booking-gst-tasks/${row.task_id}/inbox-send`,
+                    body: { resend: true },
+                    run: () => handleBookingResend(row.task_id),
+                  })}
                   onUploaded={() => void load()}
                   onInvoiceUploaded={(info) => handleBookingUploaded(row, info)}
                   onCancelUpload={() => setExpandedBookingId(null)}
@@ -1646,12 +1679,26 @@ export function TallyInboxClient({ start }: TallyInboxClientProps) {
 
       {checkDialog}
 
+      {resendCheck && (
+        <SendPreviewConfirmDialog
+          open
+          onOpenChange={(o) => { if (!o) setResendCheck(null); }}
+          title="Resend GST invoice"
+          subtitle={resendCheck.subject}
+          facts={resendCheck.facts}
+          previewUrl={resendCheck.url}
+          previewBody={resendCheck.body}
+          onConfirm={resendCheck.run}
+        />
+      )}
+
       {/* Pre-send confirmation dialog */}
       <InboxSendDialog
         open={sendDialogOpen}
         onOpenChange={(v) => { if (!v) setPendingSend(null); setSendDialogOpen(v); }}
         savedRecipients={pendingSend?.recipients ?? []}
-        preview={pendingSend?.type === "statement" ? pendingSend.preview : null}
+        preview={pendingSend?.preview ?? null}
+        previewStatus={pendingSend?.type === "booking" ? pendingSend.previewStatus : null}
         sending={!!(sendingId || sendingBookingId)}
         onConfirm={handleSendConfirm}
         action={pendingSend?.type === "booking" ? A.bookingSend : A.sendInvoice}

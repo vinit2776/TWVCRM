@@ -34,6 +34,15 @@ export function SendPreviewPanel({ preview, loading, error }: {
     );
   }
 
+  if (preview.blocked) {
+    return (
+      <p className="flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>{preview.blocked}</span>
+      </p>
+    );
+  }
+
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-1 text-xs">
@@ -68,7 +77,8 @@ export function SendPreviewPanel({ preview, loading, error }: {
           </dl>
           <iframe
             title="Email preview"
-            srcDoc={preview.email.html}
+            // Links are off: some are tracked, and a click here would count as the customer opening the invoice.
+            srcDoc={`<style>a{pointer-events:none}</style>${preview.email.html}`}
             sandbox=""
             className="h-72 w-full rounded border bg-white"
           />

@@ -8,3 +8,23 @@ export function toastSendResult(warnings: string[] | null | undefined, success: 
     toast.success(success);
   }
 }
+
+/**
+ * Result of generate-gst-invoice. On hold, on standby or routed to Tally it
+ * answers success without an invoice, which must not read as one being sent.
+ */
+export function toastGstGenerateResult(json: {
+  invoiceNumber?: string | null;
+  emailedTo?: string | null;
+  message?: string;
+  warnings?: string[];
+}) {
+  if (!json.invoiceNumber) {
+    toast.info(json.message || "Handed to Tally. The invoice is emailed once Tally returns it.");
+    return;
+  }
+  toastSendResult(
+    json.warnings,
+    json.emailedTo ? `GST invoice ${json.invoiceNumber} sent to ${json.emailedTo}` : `GST invoice ${json.invoiceNumber} generated. No email was sent.`,
+  );
+}

@@ -5,6 +5,7 @@ import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { formatCurrency } from "@/lib/utils";
 import { isHandoffV2Enabled } from "@/lib/tally-handoff-server";
 import { logAudit } from "@/lib/audit";
+import type { SendPreview } from "@/lib/send-preview";
 
 /**
  * POST /api/booking-gst-tasks/[id]/inbox-send
@@ -18,6 +19,9 @@ import { logAudit } from "@/lib/audit";
  * accepts a task that is already complete and delivered, emails the same
  * invoice again, and stamps gst_invoice_sent_at. The state and the original
  * tally_delivered_at are left alone.
+ *
+ * With `{ preview: true }` (alone or with resend) it returns the email it
+ * would send and does nothing else.
  */
 export const dynamic = "force-dynamic";
 
@@ -47,7 +51,7 @@ export async function POST(
   }
 
   // Read the body once: a resend flag and optional one-time extra recipients.
-  const reqBody = await request.json().catch(() => ({})) as { extra_recipients?: unknown; resend?: unknown };
+  const reqBody = await request.json().catch(() => ({})) as { extra_recipients?: unknown; resend?: unknown; preview?: unknown };
   const isResend = reqBody.resend === true;
   const extraRecipients: string[] = Array.isArray(reqBody.extra_recipients)
     ? (reqBody.extra_recipients as unknown[]).filter((e): e is string => typeof e === "string" && e.length > 0)
@@ -157,23 +161,32 @@ export async function POST(
     || "Customer";
 
   const invoiceNumber = upload.tally_invoice_number as string;
-  const totalDisplay = formatCurrency(Number(task.booking?.total_amount_with_gst ?? 0));
+  // The invoice's own amount: a supplement bills only the extra, not the whole booking.
+  const totalDisplay = formatCurrency(expectedAmount);
   const filename = `${invoiceNumber.replace(/[^\w-]/g, "_")}.pdf`;
 
-  const result = await resend.emails.send({
-    from: EMAIL_FROM,
-    to: allRecipients,
-    bcc: [EMAIL_REPLY_TO],
-    replyTo: EMAIL_REPLY_TO,
-    subject: `GST tax invoice ${invoiceNumber} — ${totalDisplay} — The WorkVilla`,
-    html: `
+  const subject = `GST tax invoice ${invoiceNumber} — ${totalDisplay} — The WorkVilla`;
+  const html = `
       <p>Dear ${partyName},</p>
       <p>Thank you for using The WorkVilla. Please find attached the GST tax invoice
          <strong>${invoiceNumber}</strong> for <strong>${totalDisplay}</strong>
          (Booking: ${task.booking?.booking_number ?? "—"}).</p>
       <p>Payment has been received in full. This invoice is for your records.</p>
       <p>Regards,<br/>The WorkVilla — Accounts</p>
-    `,
+    `;
+
+  if (reqBody.preview === true) {
+    const preview: SendPreview = { email: { to: allRecipients.join(", "), cc: [], subject, html, attachments: [filename] } };
+    return NextResponse.json({ preview });
+  }
+
+  const result = await resend.emails.send({
+    from: EMAIL_FROM,
+    to: allRecipients,
+    bcc: [EMAIL_REPLY_TO],
+    replyTo: EMAIL_REPLY_TO,
+    subject,
+    html,
     attachments: [{ filename, content: pdfBuffer, contentType: "application/pdf" }],
   });
 
