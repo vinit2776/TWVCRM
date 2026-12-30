@@ -4,9 +4,11 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { PC_SLIP_METHOD_LABELS, amountOwed, canEditLines, isOpen, needsReceiptConfirm, notAcknowledged, type PcSlip } from "@/lib/petty-cash-slips";
+import { slipLifecycle } from "@/lib/petty-cash-lifecycle";
+import { PC_SLIP_METHOD_LABELS, canEditLines, canHandleCash, isOpen, needsReceiptConfirm, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { AddLineForm } from "./add-line-form";
+import { SlipLifecycle } from "./lifecycle";
 import { SlipLines, SlipProgress, SlipStatusChips, send, slipSubtitle, type SlipViewer } from "./shared";
 
 /** One slip with everything that can be done to its lines. Used by the person and by Accounts on their behalf. */
@@ -17,6 +19,8 @@ export function SlipCard({
   const [busy, setBusy] = useState(false);
   const editable = canEditLines(viewer.role, viewer.id, slip).ok;
   const confirmFirst = needsReceiptConfirm(slip, viewer.id);
+  // Someone reading their own slip sees the staff steps, even if they also work the cash desk.
+  const life = slipLifecycle(slip, !mine && canHandleCash(viewer.role) && slip.person_id !== viewer.id, today);
   const unsent = slip.lines.filter((l) => l.status === "draft" || l.status === "sent_back");
 
   const run = async (fn: () => Promise<unknown>, done: string) => {
@@ -25,6 +29,13 @@ export function SlipCard({
     catch (e) { toast.error(e instanceof Error ? e.message : "Something went wrong"); }
     finally { setBusy(false); }
   };
+
+  const confirmButton = (
+    <Button size="sm" disabled={busy}
+      onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}`, "PATCH", { action: "confirm" }), "Thank you, recorded.")}>
+      Yes, I received {formatCurrency(slip.amount)}
+    </Button>
+  );
 
   return (
     <Card>
@@ -39,27 +50,14 @@ export function SlipCard({
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {mine && isOpen(slip) && !slip.confirmed_at && (
+        {life && <SlipLifecycle life={life} action={life.confirmNow && confirmButton} />}
+        {!life?.confirmNow && mine && isOpen(slip) && slip.kind === "cash" && !slip.confirmed_at && (
           <div className="flex flex-wrap items-center gap-2 rounded-md bg-amber-50 text-amber-800 text-sm px-3 py-2">
             {slip.method === "cash" ? "Did you get this cash?" : "Did this money reach your account?"}
-            <Button size="sm" disabled={busy}
-              onClick={() => run(() => send(`/api/petty-cash/slips/${slip.id}`, "PATCH", { action: "confirm" }), "Thank you, recorded.")}>
-              Yes, I received {formatCurrency(slip.amount)}
-            </Button>
+            {confirmButton}
           </div>
         )}
-        {!mine && notAcknowledged(slip) && (
-          <p className="rounded-md bg-purple-50 text-purple-800 text-sm px-3 py-2">
-            <strong>Not acknowledged.</strong> {slip.person_name} has not confirmed receiving {formatCurrency(slip.amount)}. Ask them to open
-            Petty Cash → My spends and tap &quot;Yes, I received&quot;.
-          </p>
-        )}
         {(isOpen(slip) || slip.status === "cleared" || slip.status === "to_repay") && <SlipProgress slip={slip} today={today} you={mine} />}
-        {slip.status === "to_repay" && (
-          <p className="rounded-md bg-blue-50 text-blue-800 text-sm px-3 py-2">
-            {mine ? "Accounts will pay you back" : "To pay back"} {formatCurrency(amountOwed(slip))}.
-          </p>
-        )}
         {slip.paid_back_at && (
           <p className="text-xs text-muted-foreground">
             {formatCurrency(slip.payback_amount ?? 0)} paid back on {formatDate(slip.paid_back_at)}
