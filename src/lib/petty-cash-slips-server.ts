@@ -94,6 +94,7 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   SELF_CHECK: [403, "This is your own spending, so someone else must check it."],
   HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
   REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
+  BOX_SHORT: [409, "There is not enough cash in the box. Pay by UPI or bank transfer, or request more cash."],
   NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 

@@ -524,7 +524,7 @@ export async function loadWaitingForMe(
               const owed = ((r.lines as { amount: number; status: string }[] | null) ?? [])
                 .filter((l) => l.status === "accepted")
                 .reduce((t, l) => t + Number(l.amount), 0) - Number(r.amount);
-              return mk("petty_payback", "Petty cash pay-back", r.id, `${str(r.person_name, "Someone")} — pay back past the limit`, inr(owed), "/petty-cash?tab=cash-desk", r.updated_at, false, {
+              return mk("petty_payback", "Petty cash pay-back", r.id, `${str(r.person_name, "Someone")} — pay back past the limit`, inr(owed), "/accounting?tab=vendor-payments", r.updated_at, false, {
                 approve: patch(`/api/petty-cash/slips/${r.id}`, { action: "approve_payback" }),
                 reject: { request: patch(`/api/petty-cash/slips/${r.id}`, { action: "reject_payback" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
               }, undefined, {
@@ -535,6 +535,33 @@ export async function loadWaitingForMe(
                 warning: "Already spent from their own money; paying it passes this month's petty cash limit",
               });
             }),
+      ),
+    );
+
+  // 10d. Petty cash box top-ups that Accounts asked for.
+  if (isAdmin)
+    jobs.push(
+      kind(
+        "petty_box",
+        () =>
+          admin
+            .from("petty_cash_box_requests")
+            .select("id, request_number, amount, reason, created_at, requester:users!petty_cash_box_requests_requested_by_fkey(full_name)")
+            .eq("status", "waiting")
+            .order("created_at", { ascending: true })
+            .limit(20),
+        (rows) =>
+          rows.map((r) =>
+            mk("petty_box", "Petty cash top-up", r.id, `${str(r.request_number, "Request")} — cash for the petty cash box`, inr(r.amount), "/petty-cash?tab=cash-desk", r.created_at, false, {
+              approve: patch(`/api/petty-cash/box/${r.id}`, { action: "approve" }),
+              reject: { request: patch(`/api/petty-cash/box/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
+            }, undefined, {
+              never_expires: true,
+              purpose: join(r.reason),
+              requested_by: nameOf(r.requester),
+              amount: Number(r.amount),
+            }),
+          ),
       ),
     );
 

@@ -1315,7 +1315,7 @@ export type AuditEntityType =
   | "vendor_bill"
   | "pc_request"
   | "pc_entry"
-  | "pc_slip"
+  | "pc_slip" | "pc_box_request"
   | "support_ticket"
   | "prepaid_package"
   | "prepaid_purchase"
