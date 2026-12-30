@@ -87,6 +87,7 @@ function settleStatements(employee, timestamp, nowMs) {
     { sql: 'DELETE FROM sessions WHERE employee_id = ?', args: [id] },
     { sql: `UPDATE login_codes SET used_at = ? WHERE used_at IS NULL AND ${users}`, args: [nowMs, id] },
     { sql: `UPDATE email_codes SET used_at = ? WHERE used_at IS NULL AND ${users}`, args: [nowMs, id] },
+    { sql: `UPDATE email_verifications SET closed_at = ? WHERE closed_at IS NULL AND ${users}`, args: [nowMs, id] },
     // Whoever takes over may be on the team (they can't report to themselves), or may
     // have been marked as leaving since they were chosen.
     {
@@ -175,7 +176,7 @@ function deleteStatements(id) {
         AND NOT EXISTS (${ACTED})`,
       args: [id, ...tables.map(() => id), id, id],
     },
-    ...['login_codes', 'email_codes'].map(table => ({ sql: `DELETE FROM ${table} WHERE ${users} AND ${gone}`, args: [id, id] })),
+    ...['login_codes', 'email_codes', 'email_verifications'].map(table => ({ sql: `DELETE FROM ${table} WHERE ${users} AND ${gone}`, args: [id, id] })),
     ...['sessions', 'leave_balances', 'notifications', 'users'].map(table => ({ sql: `DELETE FROM ${table} WHERE employee_id = ? AND ${gone}`, args: [id, id] })),
     { sql: `UPDATE employees SET handover_to = NULL WHERE handover_to = ? AND ${gone}`, args: [id, id] },
     { sql: `UPDATE activity_log SET employee_id = ? WHERE employee_id = ? AND ${gone}`, args: [retired, id, id] },

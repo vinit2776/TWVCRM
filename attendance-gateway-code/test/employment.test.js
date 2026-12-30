@@ -18,6 +18,7 @@ function setup() {
     CREATE TABLE sessions (token TEXT, employee_id TEXT);
     CREATE TABLE login_codes (user_id INTEGER, used_at INTEGER);
     CREATE TABLE email_codes (user_id INTEGER, used_at INTEGER);
+    CREATE TABLE email_verifications (user_id INTEGER, closed_at INTEGER);
     CREATE TABLE notifications (employee_id TEXT);
     CREATE TABLE leave_balances (employee_id TEXT);
     CREATE TABLE activity_log (category TEXT, employee_id TEXT, actor_username TEXT);
@@ -32,6 +33,7 @@ function setup() {
     INSERT INTO sessions VALUES ('a', 'EMP-001'), ('m', 'EMP-002');
     INSERT INTO login_codes VALUES (1, NULL), (2, NULL);
     INSERT INTO email_codes VALUES (2, NULL);
+    INSERT INTO email_verifications VALUES (1, NULL), (2, NULL);
   `);
   for (const table of ['permission_requests', 'overtime_requests', 'correction_requests', 'field_trips']) {
     db.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, employee_id TEXT, date TEXT, leave_time TEXT, kind TEXT, status TEXT DEFAULT 'pending', decided_at TEXT, decided_by TEXT, decision_note TEXT)`);
