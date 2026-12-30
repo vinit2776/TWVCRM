@@ -189,3 +189,13 @@ test('a day after the last day is not employed, even with a punch; the last day 
   assert.equal((await computeDayStatus('EMP-001', '2026-12-17')).status, 'Not Employed');
   assert.equal((await computeDayStatus('EMP-002', '2026-12-17')).status, 'Absent', 'everyone else is unaffected');
 });
+
+test('days worked between a wrong last day and coming back are counted, so the page can warn', async () => {
+  const db = setup();
+  db.exec(`INSERT INTO punches (employee_id, timestamp, direction, source) VALUES
+    ('EMP-001', '2026-12-22 18:30:00', 'out', 'web'), ('EMP-001', '2026-12-23 09:30:00', 'in', 'web'), ('EMP-001', '2026-12-23 18:30:00', 'out', 'web'),
+    ('EMP-001', '2026-12-24 09:30:00', 'in', 'device'), ('EMP-001', '2026-12-25 18:30:00', 'out', 'auto'), ('EMP-001', '2026-12-29 00:00:00', 'in', 'web')`);
+  assert.equal(await E.daysPunchedAfter(db, 'EMP-001', '2026-12-22', '2026-12-29'), 2, 'not the last day, the first day back or an automatic punch-out');
+  assert.equal(await E.daysPunchedAfter(db, 'EMP-001', '2026-12-22', '2026-12-23'), 0, 'back the next day: nothing is lost');
+  assert.equal(await E.daysPunchedAfter(db, 'EMP-001', '2026-12-22'), 3);
+});

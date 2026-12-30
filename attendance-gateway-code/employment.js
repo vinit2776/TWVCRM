@@ -118,11 +118,11 @@ async function pendingRequestsOf(db, employeeId) {
   ).all(employeeId, employeeId, employeeId, employeeId, employeeId);
 }
 // Days after `lastDay` with a real punch: a sign the wrong last day was picked, since
-// those days would stop counting.
-async function daysPunchedAfter(db, employeeId, lastDay) {
+// those days would stop counting. `before` leaves out that day and later ones.
+async function daysPunchedAfter(db, employeeId, lastDay, before = '9999-12-31') {
   const row = await db.prepare(
-    "SELECT COUNT(DISTINCT substr(timestamp, 1, 10)) AS c FROM punches WHERE employee_id = ? AND source <> 'auto' AND timestamp > ?"
-  ).get(employeeId, `${lastDay} 23:59:59`);
+    "SELECT COUNT(DISTINCT substr(timestamp, 1, 10)) AS c FROM punches WHERE employee_id = ? AND source <> 'auto' AND timestamp > ? AND timestamp < ?"
+  ).get(employeeId, `${lastDay} 23:59:59`, before);
   return Number(row.c);
 }
 

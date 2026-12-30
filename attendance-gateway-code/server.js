@@ -5633,9 +5633,12 @@ async function renderRemoveEmployee(employee, user, { error = '', form = {}, lat
   return pageShell('Remove Employee', '', 'employee-registration', body, user);
 }
 
-async function renderBringBack(employee, user, error = '') {
+// `from` is the first day back; `workedDays` is how many days before it they punched on,
+// which stop counting unless an earlier day is chosen. No page can undo that later.
+async function renderBringBack(employee, user, { error = '', from = '', workedDays = 0 } = {}) {
   const earliest = addDays(employee.last_day, 1);
   const today = todayStr();
+  const firstDay = isDate(from) ? from : today > earliest ? today : earliest;
   const body = `${EMPLOYEE_FORM_CSS}
     ${error ? `<div class="card" role="alert" style="color:#C62828;">${escapeHtml(error)}</div>` : ''}
     <div class="card emp-form">
@@ -5643,7 +5646,9 @@ async function renderBringBack(employee, user, error = '') {
       <p style="margin:0;">Their last working day was ${dayText(employee.last_day)}. They keep the same employee ID and all their past records.</p>
       <form method="POST" action="/admin/employee/bring-back">
         <input type="hidden" name="employee_id" value="${escapeHtml(employee.id)}">
-        <div class="field"><label for="from">First day back</label><input type="date" id="from" name="from" required min="${earliest}" value="${today > earliest ? today : earliest}"></div>
+        <div class="field"><label for="from">First day back</label><input type="date" id="from" name="from" required min="${earliest}" value="${firstDay}"></div>
+        ${workedDays ? `<div class="note"><strong>They punched on ${workedDays} day${workedDays === 1 ? '' : 's'} between ${dayText(employee.last_day)} and ${dayText(firstDay)}.</strong> ${workedDays === 1 ? "That day won't" : "Those days won't"} count in attendance or salary reports, and this can't be changed later. If they never really left, choose ${dayText(earliest)} above. Otherwise tick this to go ahead.
+          <label class="option" style="display:flex;gap:8px;padding-top:6px;"><input type="checkbox" name="confirm_away" value="${escapeHtml(firstDay)}"> Yes, they were away until ${dayText(firstDay)}</label></div>` : ''}
         <ul class="what">
           <li>They can log in again with their ID and an emailed code.</li>
           <li>The days they were away are not counted as absent.</li>
@@ -8502,7 +8507,11 @@ async function handleRequest(req, res) {
       if (!hasLeft(employee, today)) return backToList({});
       if (!isPost) return sendHtml(res, await renderBringBack(employee, user));
       if (!isDate(form.from) || form.from <= employee.last_day) {
-        return sendHtml(res, await renderBringBack(employee, user, `Choose a day after ${dayText(employee.last_day)}, their last working day.`));
+        return sendHtml(res, await renderBringBack(employee, user, { error: `Choose a day after ${dayText(employee.last_day)}, their last working day.` }));
+      }
+      const workedDays = await daysPunchedAfter(db, id, employee.last_day, form.from);
+      if (workedDays && form.confirm_away !== form.from) {
+        return sendHtml(res, await renderBringBack(employee, user, { error: 'Please check the first day back.', from: form.from, workedDays }));
       }
       await db.batch([returnStatement(employee, form.from)]);
       await logAdminAction(user.username, 'bring_back', 'employee', id, `${name}: back from ${form.from}, last working day was ${employee.last_day}`);
