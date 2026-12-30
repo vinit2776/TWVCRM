@@ -780,8 +780,20 @@ The box above the two tabs searches pending and closed invoices, booking invoice
 The uploaded Tally receipt is in the private `crm-documents` bucket. It downloads
 from the Accounted list and from the contract page ("Deposit receipts") through
 `GET /api/deposit-receipts/[kind]/[id]`, which signs a five-minute link. Admin,
-manager, accounts, office admin and sales reps can open it. Uploading or
-downloading sends nothing to the customer.
+manager, accounts, office admin and sales reps can open it. Downloading sends
+nothing to the customer.
+
+## Emailing the receipt to the customer
+
+Upload Receipt asks whether to save only or to save and email; neither is
+pre-selected. An email can be edited (To, CC, subject, a note) and is sent only
+after a second confirmation. A receipt saved without sending has "Email receipt
+to customer" on the Accounted list. `POST /api/accounting/inbox/deposits/[kind]/[id]/email`
+(inbox roles) previews with `preview: true` and otherwise sends the saved file.
+The send is logged in `communications_log` with the receipt's storage path as
+`attachment_url`, which is how the list knows it went and why one receipt is
+sent once. To send to a corrected address, admin reopens and the receipt is
+uploaded again.
 
 ## Opening a payment proof
 

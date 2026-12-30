@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import {
-  Upload, Loader2, ExternalLink, RotateCcw, CheckCircle2, ShieldAlert,
+  Upload, Loader2, ExternalLink, RotateCcw, CheckCircle2, ShieldAlert, Mail,
   ChevronDown, ChevronRight, ArrowUpDown, Link2, Banknote, FileWarning,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { depositReceiptHref } from "@/lib/deposit-receipt-files";
 import { paymentProofHref } from "@/lib/payment-proof-files";
+import { tallyCopyText } from "@/lib/deposit-receipt-email";
+import { DepositReceiptDialog } from "./deposit-receipt-dialog";
 import { ShowingOnly } from "./showing-only";
 import { DEPOSIT_TOPUP_CATEGORY_LABELS, type DepositInboxRow } from "@/types";
 import { QueryThreadPanel } from "@/components/queries/query-thread-panel";
@@ -41,6 +43,7 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
   const [rows, setRows] = useState<DepositInboxRow[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploadTarget, setUploadTarget] = useState<DepositInboxRow | null>(null);
+  const [emailTarget, setEmailTarget] = useState<DepositInboxRow | null>(null);
   const [reopenTarget, setReopenTarget] = useState<DepositInboxRow | null>(null);
   const [search, setSearch] = useState(initialSearch);
     const [expanded, setExpanded] = useState<string | null>(null);
@@ -216,6 +219,40 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
                     )}
                   </div>
                 </div>
+                {subTab === "open" && (
+                  <div className="mx-3 mb-3 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-xs">
+                    <strong>What to do:</strong> make the receipt voucher in Tally for{" "}
+                    {row.amount == null ? "this deposit" : formatCurrency(row.amount)}, save it as a PDF, then press Upload Receipt.{" "}
+                    <button type="button" className="text-primary underline" onClick={() => copyForTally(row)}>
+                      Copy details for Tally
+                    </button>
+                  </div>
+                )}
+                {subTab === "closed" && (
+                  <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 text-xs">
+                    {row.receipt_email ? (
+                      <>
+                        <Badge variant="outline" className="border-green-300 bg-green-50 text-green-700">Accounted and emailed</Badge>
+                        <span className="text-muted-foreground break-all">
+                          Sent to {row.receipt_email.to}
+                          {row.receipt_email.cc.length > 0 ? `, CC ${row.receipt_email.cc.join(", ")}` : ""}
+                          {" · "}{formatDate(row.receipt_email.at)}
+                          {row.receipt_email.by_name ? `, by ${row.receipt_email.by_name}` : ""}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">Accounted · customer not told</Badge>
+                        <span className="text-muted-foreground">Receipt filed. Nothing was sent from here.</span>
+                        {row.proof_path && (
+                          <Button size="sm" variant="outline" className="h-7 gap-1" onClick={() => setEmailTarget(row)}>
+                            <Mail className="h-3.5 w-3.5" /> Email receipt to customer
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
                 {isOpen && <VerificationPanel row={row} />}
                 {queryOpen === key && (
                   <div className="border-t px-3 py-2.5">
@@ -234,10 +271,19 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
       )}
 
       {uploadTarget && (
-        <UploadReceiptDialog
+        <DepositReceiptDialog
           row={uploadTarget}
+          mode="upload"
           onClose={() => setUploadTarget(null)}
-          onDone={() => { setUploadTarget(null); load(subTab, search); }}
+          onDone={() => { setUploadTarget(null); setSubTab("closed"); if (subTab === "closed") load("closed", search); }}
+        />
+      )}
+      {emailTarget && (
+        <DepositReceiptDialog
+          row={emailTarget}
+          mode="email"
+          onClose={() => setEmailTarget(null)}
+          onDone={() => { setEmailTarget(null); load(subTab, search); }}
         />
       )}
       {reopenTarget && (
@@ -249,6 +295,23 @@ export function DepositAccountingInbox({ currentUserRole, onOpenCountChange, ini
       )}
     </div>
   );
+}
+
+async function copyForTally(row: DepositInboxRow) {
+  try {
+    await navigator.clipboard.writeText(tallyCopyText({
+      partyName: row.party_name,
+      amount: row.amount,
+      paidAt: row.paid_at,
+      mode: row.payment_medium ?? null,
+      reference: row.payment_reference ?? null,
+      proposalNumber: row.proposal_number ?? null,
+      contractNumber: row.contract_number ?? null,
+    }));
+    toast.success("Details copied");
+  } catch {
+    toast.error("Could not copy. Open the row and copy the details by hand.");
+  }
 }
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
@@ -361,61 +424,6 @@ function VerificationPanel({ row }: { row: DepositInboxRow }) {
         </div>
       )}
     </div>
-  );
-}
-
-function UploadReceiptDialog({ row, onClose, onDone }: {
-  row: DepositInboxRow; onClose: () => void; onDone: () => void;
-}) {
-  const [file, setFile] = useState<File | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  async function submit() {
-    if (!file) { toast.error("Choose the Tally receipt PDF first"); return; }
-    setSubmitting(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch(`/api/accounting/inbox/deposits/${row.kind}/${row.id}/account`, {
-        method: "POST", body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Upload failed");
-      toast.success("Deposit accounted");
-      onDone();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Upload failed");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Upload Tally Receipt</DialogTitle>
-          <DialogDescription>
-            {row.party_name} · {amountLabel(row.amount)} — uploading marks this deposit as accounted.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2">
-          <Label>Tally receipt / voucher PDF</Label>
-          <input
-            type="file"
-            accept="application/pdf,image/*"
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
-            className="block w-full text-sm border rounded-md p-2"
-          />
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={submitting}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting || !file}>
-            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Mark Accounted"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 

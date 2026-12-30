@@ -5,6 +5,7 @@ import type { DepositInboxRow, DepositTopupCategory } from "@/types";
 import { requiredDeposit } from "@/lib/deposit-instalments";
 import { pickContractNumber } from "@/lib/global-search";
 import { inboxMatches } from "@/lib/inbox-search";
+import { receiptStoragePath } from "@/lib/deposit-receipt-files";
 
 /**
  * GET /api/accounting/inbox/deposits?tab=open|closed&q=<search>
@@ -311,6 +312,29 @@ export async function GET(request: NextRequest) {
     row.open_query_count = row.kind === "topup"
       ? topupCounts.get(row.id) ?? 0
       : depositCounts.get(row.kind === "part" ? (row.proposal_id as string) : row.id) ?? 0;
+  }
+
+  // Whether each accounted receipt was emailed: the send is logged against the
+  // receipt's own storage path, so a reopened and re-uploaded receipt starts again.
+  if (tab === "closed") {
+    const paths = rows.map((r) => receiptStoragePath(r.proof_path)).filter((p): p is string => !!p);
+    const { data: sends } = paths.length
+      ? await admin.from("communications_log")
+          .select("attachment_url, recipient, cc, created_at, sent_by")
+          .eq("channel", "email").eq("status", "sent").like("attachment_url", "deposits/%")
+      : { data: [] };
+    const senderIds = Array.from(new Set((sends || []).map((s) => s.sent_by).filter(Boolean))) as string[];
+    const { data: senders } = senderIds.length
+      ? await admin.from("users").select("id, full_name").in("id", senderIds)
+      : { data: [] };
+    const senderName = new Map((senders || []).map((u) => [u.id, u.full_name as string]));
+    const byPath = new Map((sends || []).map((s) => [s.attachment_url as string, s]));
+    for (const row of rows) {
+      const send = byPath.get(receiptStoragePath(row.proof_path) ?? "");
+      row.receipt_email = send
+        ? { to: send.recipient, cc: send.cc ?? [], at: send.created_at, by_name: senderName.get(send.sent_by) ?? null }
+        : null;
+    }
   }
 
   return NextResponse.json({ tab, rows, open_count: openCount });

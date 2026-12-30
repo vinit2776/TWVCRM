@@ -1061,6 +1061,8 @@ export interface DepositInboxRow {
   accounted_by_name?: string | null;
   /** The Tally receipt attached when this was accounted. */
   proof_path?: string | null;
+  /** The email that took that receipt to the customer; null when none was sent. */
+  receipt_email?: { to: string; cc: string[]; at: string; by_name: string | null } | null;
   /** How the money came in — drives which verification details the inbox shows. */
   collection_method?: "razorpay" | "manual" | null;
   /** Customer-supplied payment proof captured at collection time (manual mode). */
