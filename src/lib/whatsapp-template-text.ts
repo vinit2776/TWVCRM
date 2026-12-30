@@ -41,9 +41,12 @@ async function loadTemplates(): Promise<Map<string, TemplateText>> {
     data?: Array<{
       name?: string;
       languages?: Array<{
-        code?: string;
+        language?: string;
         status?: string;
-        components?: Array<{ type?: string; format?: string; text?: string }>;
+        // MSG91 returns the template's parts under "code" (checked against the
+        // live account on 22 Dec 2026); "components" is Meta's own name for them.
+        code?: unknown;
+        components?: unknown;
       }>;
     }>;
   };
@@ -52,8 +55,9 @@ async function loadTemplates(): Promise<Map<string, TemplateText>> {
   for (const t of json.data ?? []) {
     if (!t.name) continue;
     // Only English is ever sent.
-    const lang = (t.languages ?? []).find((l) => l.code === "en") ?? (t.languages ?? [])[0];
-    const comps = lang?.components ?? [];
+    const lang = (t.languages ?? []).find((l) => l.language === "en") ?? (t.languages ?? [])[0];
+    const raw = Array.isArray(lang?.code) ? lang?.code : Array.isArray(lang?.components) ? lang?.components : [];
+    const comps = raw as Array<{ type?: string; format?: string; text?: string }>;
     const body = comps.find((c) => (c.type || "").toUpperCase() === "BODY")?.text;
     if (!body) continue;
     byName.set(t.name, {
