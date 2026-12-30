@@ -240,11 +240,15 @@ export function CommandPalette() {
                                 : "hover:bg-muted"
                             )}
                           >
-                            <result.icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                            <result.icon
+                              className={cn("h-4 w-4 shrink-0", index !== activeIndex && "text-muted-foreground")}
+                            />
                             <div className="min-w-0 flex-1 text-left">
                               <span className="block">{result.label}</span>
                               {result.description && (
-                                <span className="block text-xs text-muted-foreground">
+                                <span
+                                  className={cn("block text-xs", index !== activeIndex && "text-muted-foreground")}
+                                >
                                   {result.description}
                                 </span>
                               )}
