@@ -68,7 +68,7 @@ export function SlipCard({
         )}
         {(isOpen(slip) || slip.lines.length > 0) && <SlipLines slip={slip} viewer={viewer} onChanged={onChanged} />}
         {editable && (adding ? (
-          <AddLineForm slip={slip} onDone={() => { setAdding(false); onChanged(); }} onClose={() => setAdding(false)} />
+          <AddLineForm slip={slip} confirmFirst={confirmFirst} onDone={() => { setAdding(false); onChanged(); }} onClose={() => setAdding(false)} />
         ) : (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => setAdding(true)}>

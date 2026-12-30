@@ -1551,9 +1551,9 @@ export const HELP_CONTENT: HelpContentData = {
         {
           title: "When you are given money",
           steps: [
-            { step: 1, title: "Confirm you got it", description: "Go to Petty Cash → My spends and tap \"Yes, I received\"." },
+            { step: 1, title: "Confirm you got it", description: "Go to Petty Cash → My spends and tap \"Yes, I received\". If you skip this, adding your first spend confirms it." },
             { step: 2, title: "Add what you spent", description: "Press \"+ Add what was spent or returned\" for each bill, spend without a bill, or cash handed back. Attach a photo where you have one." },
-            { step: 3, title: "Submit to Accounts", description: "Press Submit. Accounts checks only what you have submitted. If you have not yet confirmed the money, the button confirms it as you submit.", hint: "Do this by the date shown on the slip." },
+            { step: 3, title: "Submit to Accounts", description: "Press Submit. Accounts checks only what you have submitted.", hint: "Do this by the date shown on the slip." },
             { step: 4, title: "Fix anything sent back", description: "If Accounts sends a line back, the reason is shown on it. Correct it and submit again." },
           ],
         },
