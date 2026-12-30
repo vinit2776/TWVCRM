@@ -1,4 +1,4 @@
--- Migration 00840: petty cash slips phase 2 — Accounts checks lines, accounting heads,
+-- Migration 00841: petty cash slips phase 2 — Accounts checks lines, accounting heads,
 -- pay-backs (including "I paid with my own money" claims) and Tally posting.
 -- Builds on 00839. Rollback: drop the pc_* functions below and petty_cash_heads, drop the added
 -- columns, restore the status/amount checks and pc_slip_month_used() from 00839.
