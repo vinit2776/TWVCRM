@@ -35,6 +35,9 @@ export interface PcSlipLine {
   added_by_name: string | null;
   voucher_no: string | null;
   created_at: string;
+  /** Who approved or rejected it, and when. */
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
   /** Set on a copy made with "Use again". */
   reused_from_id: string | null;
   /** A rejected line that has already been used again. */

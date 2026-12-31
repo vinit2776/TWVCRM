@@ -165,8 +165,8 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
           <TableHeader>
             <TableRow>
               <TableHead>Date</TableHead><TableHead>Particulars</TableHead><TableHead>Status</TableHead>
-              <TableHead className="text-right">Debit (given)</TableHead>
-              <TableHead className="text-right">Credit (spent/returned)</TableHead>
+              <TableHead className="bg-green-100 text-right text-green-800">Debit (given)</TableHead>
+              <TableHead className="bg-orange-100 text-right text-orange-800">Credit (spent/returned)</TableHead>
               <TableHead className="text-right">Balance</TableHead>
             </TableRow>
           </TableHeader>
@@ -222,12 +222,18 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
   );
 }
 
+/** "by Name · 31 Dec 2026", once someone has approved or rejected the line. */
+const reviewedText = (l: { status: string; reviewed_by_name?: string | null; reviewed_at?: string | null }) =>
+  (l.status === "accepted" || l.status === "sent_back") && l.reviewed_at
+    ? `by ${l.reviewed_by_name ?? "unknown"} · ${formatDate(l.reviewed_at)}`
+    : "";
+
 function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; viewer: SlipViewer; onOpen: () => void }) {
   const { line, slip } = row;
   const toReview = line?.status === "sent" && canReview(viewer.role, viewer.id, slip).ok;
   return (
-    <TableRow className={`cursor-pointer ${row.counted ? "" : "bg-red-50"}`} onClick={onOpen}>
-      <TableCell className="whitespace-nowrap align-top">{formatDate(row.at)}</TableCell>
+    <TableRow className={`cursor-pointer ${!row.counted ? "bg-red-50" : row.debit ? "bg-green-50" : "bg-orange-50"}`} onClick={onOpen}>
+      <TableCell className={`whitespace-nowrap border-l-4 align-top ${!row.counted ? "border-l-red-600" : row.debit ? "border-l-green-600" : "border-l-orange-500"}`}>{formatDate(row.at)}</TableCell>
       <TableCell className="align-top">
         <button type="button" className="text-left" onClick={onOpen}>
           {mine || line ? row.text : row.text.replace("to you", "to them")}
@@ -242,9 +248,10 @@ function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; vie
       </TableCell>
       <TableCell className="whitespace-nowrap align-top">
         {line && <Badge variant="secondary" className={`text-xs ${STATUS_TONE[line.status]}`}>{PC_LINE_STATUS_LABELS[line.status]}</Badge>}
+        {line && reviewedText(line) && <p className="mt-0.5 text-xs text-muted-foreground">{reviewedText(line)}</p>}
       </TableCell>
-      <TableCell className="text-right align-top tabular-nums">{row.debit ? formatCurrency(row.debit) : ""}</TableCell>
-      <TableCell className={`text-right align-top tabular-nums ${row.counted ? "" : "line-through text-red-800"}`}>{row.credit ? formatCurrency(row.credit) : ""}</TableCell>
+      <TableCell className="text-right align-top font-semibold tabular-nums text-green-700">{row.debit ? formatCurrency(row.debit) : ""}</TableCell>
+      <TableCell className={`text-right align-top tabular-nums font-semibold ${row.counted ? "text-orange-700" : "line-through text-red-800"}`}>{row.credit ? formatCurrency(row.credit) : ""}</TableCell>
       <TableCell className="text-right align-top tabular-nums">{signed(row.balance)}</TableCell>
     </TableRow>
   );
@@ -279,7 +286,7 @@ function Details({ row, viewer, today, onClose, onChanged }: {
           <div className="space-y-1 text-sm">
             {line ? (
               <>
-                <p><span className="text-muted-foreground">Status:</span> {PC_LINE_STATUS_LABELS[line.status]}</p>
+                <p><span className="text-muted-foreground">Status:</span> {PC_LINE_STATUS_LABELS[line.status]}{reviewedText(line) ? ` ${reviewedText(line)}` : ""}</p>
                 <p><span className="text-muted-foreground">Type:</span> {PC_LINE_KIND_LABELS[line.kind]}</p>
                 {line.head_name && <p><span className="text-muted-foreground">Head:</span> {line.head_name}{line.voucher_no ? ` · Tally ${line.voucher_no}` : ""}</p>}
                 {line.no_bill_reason && <p><span className="text-muted-foreground">Why no bill:</span> {line.no_bill_reason}</p>}
