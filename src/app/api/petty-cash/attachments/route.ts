@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
-import { canEditLines, canHandleCash, type PcSlipStatus } from "@/lib/petty-cash-slips";
+import { getSlipSettings } from "@/lib/petty-cash-slips-server";
+import { canApproveSpend, canEditLines, canHandleCash, type PcSlipStatus } from "@/lib/petty-cash-slips";
 import { normalizeUploadServer, UploadValidationError } from "@/lib/uploads/normalize-upload-server";
 import {
   PC_ATTACHMENT_KINDS,
@@ -21,11 +22,11 @@ const targetSchema = z.object({ slip_line_id: z.string().uuid() });
 /** The slip line a file hangs on, with who holds the slip. */
 async function slipLine(id: string) {
   const { data } = await createAdminClient().from("petty_cash_slip_lines")
-    .select("id, status, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(id, person_id, status, kind)")
+    .select("id, status, amount, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey(id, person_id, status, kind)")
     .eq("id", id).maybeSingle();
   if (!data) return null;
   const slip = (Array.isArray(data.slip) ? data.slip[0] : data.slip) as { id: string; person_id: string | null; status: PcSlipStatus; kind: string };
-  return { status: data.status as string, slip };
+  return { status: data.status as string, amount: Number(data.amount), slip };
 }
 
 async function currentUser() {
@@ -52,7 +53,9 @@ export async function GET(request: NextRequest) {
   const { slip_line_id } = parsed.data;
 
   const line = await slipLine(slip_line_id);
-  if (!line || !(canHandleCash(dbUser.role) || line.slip.person_id === dbUser.id)) {
+  // A manager reads the bill of a spend they may have to approve.
+  const approver = !!line && canApproveSpend(dbUser.role) && line.amount > (await getSlipSettings(createAdminClient())).approvalAbove;
+  if (!line || !(approver || canHandleCash(dbUser.role) || line.slip.person_id === dbUser.id)) {
     return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
 

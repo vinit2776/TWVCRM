@@ -42,7 +42,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .update({ status: "sent", sent_at: new Date().toISOString() })
     .eq("slip_id", id).eq("status", "draft");
   if (only) update = update.eq("id", only);
-  const { data: sent, error } = await update.select("amount");
+  const { data: sent, error } = await update.select("id, amount");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!sent?.length) return NextResponse.json({ error: "Add at least one line before sending." }, { status: 400 });
 
@@ -56,5 +56,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     type: "petty_cash_slip_sent", title: `${slip.person_name} sent ${formatCurrency(total)} of petty cash bills`,
     body: `${slip.slip_number}: ${slip.purpose}.`, url: "/petty-cash?tab=cash-desk", entityType: "pc_slip", entityId: id,
   });
+  const large = slip.lines.filter((l) => l.needs_approval && sent.some((s) => s.id === l.id));
+  if (large.length) {
+    const approvers = (await usersWithRole(ctx.admin, ["admin", "manager"])).filter((u) => u !== ctx.user.id && u !== slip.person_id);
+    await createNotificationsForUsers(approvers, {
+      type: "petty_cash_slip_sent", title: `Approve ${slip.person_name}'s spend of ${formatCurrency(large.reduce((t, l) => t + l.amount, 0))}`,
+      body: large.map((l) => l.description).join(", "), url: "/petty-cash", entityType: "pc_slip", entityId: id,
+    });
+  }
   return NextResponse.json({ success: true });
 }

@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { useFetch } from "@/hooks/use-fetch";
 import { buildLedger, ledgerMonth, ledgerTotals, monthOf, slipForNewLine, type LedgerRow } from "@/lib/petty-cash-ledger";
 import {
-  PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, canEditLines, canHandleCash, canReview, needsReceiptConfirm, notAcknowledged, slipFigures,
+  PC_LINE_KIND_LABELS, lineStatusLabel, canEditLines, canHandleCash, canReview, needsReceiptConfirm, notAcknowledged, slipFigures,
   type PcLineKind, type PcSlip,
 } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -230,7 +230,7 @@ const reviewedText = (l: { status: string; reviewed_by_name?: string | null; rev
 
 function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; viewer: SlipViewer; onOpen: () => void }) {
   const { line, slip } = row;
-  const toReview = line?.status === "sent" && canReview(viewer.role, viewer.id, slip).ok;
+  const toReview = line?.status === "sent" && !line.needs_approval && canReview(viewer.role, viewer.id, slip).ok;
   return (
     <TableRow className={`cursor-pointer ${!row.counted ? "bg-red-50" : row.debit ? "bg-green-50" : "bg-orange-50"}`} onClick={onOpen}>
       <TableCell className={`whitespace-nowrap border-l-4 align-top ${!row.counted ? "border-l-red-600" : row.debit ? "border-l-green-600" : "border-l-orange-500"}`}>{formatDate(row.at)}</TableCell>
@@ -247,8 +247,9 @@ function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; vie
         {toReview && <p className="text-xs font-medium">Press to approve or reject</p>}
       </TableCell>
       <TableCell className="whitespace-nowrap align-top">
-        {line && <Badge variant="secondary" className={`text-xs ${STATUS_TONE[line.status]}`}>{PC_LINE_STATUS_LABELS[line.status]}</Badge>}
+        {line && <Badge variant="secondary" className={`text-xs ${STATUS_TONE[line.status]}`}>{lineStatusLabel(line)}</Badge>}
         {line && reviewedText(line) && <p className="mt-0.5 text-xs text-muted-foreground">{reviewedText(line)}</p>}
+        {line?.approved_at && <p className="mt-0.5 text-xs text-muted-foreground">Spend approved by {line.approved_by_name ?? "unknown"} · {formatDate(line.approved_at)}</p>}
       </TableCell>
       <TableCell className="text-right align-top font-semibold tabular-nums text-green-700">{row.debit ? formatCurrency(row.debit) : ""}</TableCell>
       <TableCell className={`text-right align-top tabular-nums font-semibold ${row.counted ? "text-orange-700" : "line-through text-red-800"}`}>{row.credit ? formatCurrency(row.credit) : ""}</TableCell>
@@ -286,7 +287,7 @@ function Details({ row, viewer, today, onClose, onChanged }: {
           <div className="space-y-1 text-sm">
             {line ? (
               <>
-                <p><span className="text-muted-foreground">Status:</span> {PC_LINE_STATUS_LABELS[line.status]}{reviewedText(line) ? ` ${reviewedText(line)}` : ""}</p>
+                <p><span className="text-muted-foreground">Status:</span> {lineStatusLabel(line)}{reviewedText(line) ? ` ${reviewedText(line)}` : ""}</p>
                 <p><span className="text-muted-foreground">Type:</span> {PC_LINE_KIND_LABELS[line.kind]}</p>
                 {line.head_name && <p><span className="text-muted-foreground">Head:</span> {line.head_name}{line.voucher_no ? ` · Tally ${line.voucher_no}` : ""}</p>}
                 {line.no_bill_reason && <p><span className="text-muted-foreground">Why no bill:</span> {line.no_bill_reason}</p>}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { BookingCashCard } from "./booking-cash";
 import { LedgerBook } from "./ledger";
 import { PettySearch } from "./history";
 
@@ -11,6 +12,7 @@ export function MyCash() {
   return (
     <div className="space-y-4">
       <PettySearch scope="mine" version={version} onChanged={bump} />
+      <BookingCashCard onChanged={bump} />
       <LedgerBook version={version} onChanged={bump} />
     </div>
   );

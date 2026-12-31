@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { settleBookingPayment } from "@/lib/booking-payment-server";
+import { logAudit } from "@/lib/audit";
+import { rpcError } from "@/lib/petty-cash-slips-server";
 
 // PATCH — verify or reject a payment (UPI screenshot verification).
 // The same settle step backs the Tally Inbox "To verify" card, so both entry
@@ -26,10 +28,20 @@ export async function PATCH(
   // have seen it in the bank. Online payments via the link never come here:
   // the Razorpay webhook marks those paid on its own.
   if (!["admin", "accounts"].includes(dbUser.role)) {
-    return NextResponse.json({ error: "Only admin or accounts can mark a reported payment as paid" }, { status: 403 });
+    return NextResponse.json({ error: "Only admin or accounts can confirm a payment" }, { status: 403 });
   }
 
   const body = await request.json();
+
+  // "I received this cash": also puts it in the petty cash box (00855).
+  if (body.action === "confirm_handover") {
+    const admin = createAdminClient();
+    const { error } = await admin.rpc("pc_handover_confirm", { p_payment_id: id, p_user: dbUser.id, p_notes: null });
+    if (error) return rpcError(error.message);
+    logAudit(supabase, { entityType: "booking_payment", entityId: id, action: "update", performedBy: dbUser.id,
+      changes: { cash_handover_status: { old: "pending_handover", new: "handed_over" } } });
+    return NextResponse.json({ success: true });
+  }
   const { status, verification_notes } = body;
 
   if (!status || !["verified", "rejected"].includes(status)) {

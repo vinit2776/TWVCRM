@@ -14,6 +14,7 @@ import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type P
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
+import { BookingCashCard } from "./booking-cash";
 import { BoxSpendDialog } from "./box-spend";
 import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
 import { CheckQueue, Heads, PostTally, postable } from "./checking";
@@ -50,6 +51,7 @@ export function CashDesk() {
       </div>
       <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
+      <BookingCashCard all onChanged={refetch} />
       <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Not sent yet. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
