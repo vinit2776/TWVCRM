@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * BookingStepTracker — Booked → Paid → Check in → Check out.
+ * BookingStepTracker — Booked → Paid → Check in → Check out. Once the day has
+ * passed and the booking is still open, the last step is Close out.
  *
  * Gives a new staff member a map of where this booking is, next to the
  * NextActionBanner's "what to do now".
@@ -9,6 +10,7 @@
 
 import { Check } from "lucide-react";
 import type { Booking, BookingPayment } from "@/types";
+import { closeOutDecision } from "@/lib/process-registry";
 
 const SETTLED = new Set(["paid", "waived", "prepaid", "posted_to_bill"]);
 
@@ -29,11 +31,14 @@ export function BookingStepTracker({ booking, payments }: Props) {
   const checkedIn = status === "checked_in" || status === "checked_out";
   const checkedOut = status === "checked_out";
 
+  // Neither Check In nor Check Out is offered then, so don't name them as next.
+  const needsCloseOut = closeOutDecision(booking, new Date()).allowed;
+
   const steps = [
     { label: "Booked", done: true },
     { label: "Paid", done: paid },
-    { label: "Check in", done: checkedIn },
-    { label: "Check out", done: checkedOut },
+    ...(needsCloseOut && !checkedIn ? [] : [{ label: "Check in", done: checkedIn }]),
+    { label: needsCloseOut ? "Close out" : "Check out", done: checkedOut },
   ];
   const current = steps.findIndex((s) => !s.done);
 
