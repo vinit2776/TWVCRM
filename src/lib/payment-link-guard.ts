@@ -352,10 +352,12 @@ export async function insertReminderHistory(
   const { error } = await admin.from(table).insert(rows);
   // Columns added by later migrations: until a database has them, save the row
   // without them rather than lose the send record.
-  if (!error || !/pay_link|subject|body|'cc'|"cc"|\bcc\b/.test(error.message || "")) return;
+  if (!error || !/pay_link|provider_message_id|channel_check|subject|body|'cc'|"cc"|\bcc\b/.test(error.message || "")) return;
   const stripped = rows.map((r) => {
     const copy = { ...r };
     delete copy.pay_link_url; delete copy.pay_link_created_at; delete copy.pay_link_outcome;
+    delete copy.provider_message_id;
+    if (copy.channel === "sms") copy.channel = "whatsapp"; // before 00856 'sms' was refused for some kinds
     delete copy.subject; delete copy.body; delete copy.cc;
     return copy;
   });

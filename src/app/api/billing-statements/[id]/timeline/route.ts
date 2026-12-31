@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { withReminderDelivery } from "@/lib/reminder-delivery";
 import { formatCurrency } from "@/lib/utils";
 import { STATEMENT_PAYMENT_MODE_LABELS as PAYMENT_MODE_LABEL } from "@/lib/constants";
 import { HANDOFF_STATE_LABELS, type HandoffState } from "@/lib/tally-handoff";
@@ -89,7 +90,7 @@ export async function GET(
       .select("id, send_type, recipient, status, error, triggered_by, triggered_by_user_id, sent_at")
       .eq("billing_statement_id", id),
     admin.from("billing_reminder_sends")
-      .select("id, stage_index, stage_label, channel, recipient, status, error, triggered_by, triggered_by_user_id, sent_at, opened_at")
+      .select("*")
       .eq("billing_statement_id", id),
     admin.from("billing_payments")
       .select("id, amount, tds_amount, payment_date, payment_mode, payment_reference, razorpay_payment_id, notes, recorded_by, created_at, tally_receipt_number")
@@ -245,12 +246,13 @@ export async function GET(
   }
 
   // ── 3. Reminder ladder ────────────────────────────────────────────────────
-  for (const r of remindersRes.data || []) {
+  for (const r of await withReminderDelivery(admin, remindersRes.data || [])) {
     push({
       id: `rem-${r.id}`, at: r.sent_at, kind: "reminder",
       label: r.stage_label ? `Reminder — ${r.stage_label}` : "Reminder sent",
       channel: r.channel, recipient: r.recipient,
       status: r.opened_at ? "opened" : r.status, error: r.error,
+      detail: r.delivery_note,
       actor: r.triggered_by === "cron"
         ? "Cron"
         : actorName(r.triggered_by_user_id) ?? "Manual",

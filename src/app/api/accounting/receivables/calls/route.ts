@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/server";
+import { withReminderDelivery } from "@/lib/reminder-delivery";
 import { logAudit } from "@/lib/audit";
 import { todayIST } from "@/lib/accounts-queue";
 import { CALL_OUTCOMES, type CallOutcome } from "@/lib/collection-calls";
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
       : Promise.resolve({ data: [], error: null }),
     seesMessages
       ? admin.from("billing_reminder_sends")
-          .select("id, sent_at, stage_label, channel, recipient, status")
+          .select("*")
           .in("billing_statement_id", ids.data).order("sent_at", { ascending: false }).limit(100)
       : Promise.resolve({ data: [], error: null }),
   ]);
@@ -78,7 +79,10 @@ export async function GET(request: NextRequest) {
     available: !calls.error,
     calls: (calls.data ?? []).map((c) => toCall(c as unknown as Parameters<typeof toCall>[0])),
     emails: emails.data ?? [],
-    reminders: reminders.data ?? [],
+    reminders: (await withReminderDelivery(admin, reminders.data ?? [])).map((r) => ({
+      id: r.id, sent_at: r.sent_at, stage_label: r.stage_label, channel: r.channel,
+      recipient: r.recipient, status: r.status, delivery_note: r.delivery_note,
+    })),
   });
 }
 

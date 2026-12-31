@@ -4,11 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
+import { ReminderStatus } from "@/components/shared/reminder-status";
 import { Button } from "@/components/ui/button";
 import {
   Loader2, FileText, Send, Bell, IndianRupee, BadgeIndianRupee, Receipt,
-  GitCommitHorizontal, Eye, AlertTriangle,
+  GitCommitHorizontal, AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
@@ -46,28 +46,6 @@ const KIND_STYLE: Record<StatementTimelineKind, string> = {
   gst: "bg-violet-100 text-violet-700 border-violet-200",
   audit: "bg-gray-100 text-gray-500 border-gray-200",
 };
-
-function StatusBadge({ status, error }: { status: string | null; error: string | null }) {
-  if (!status || status === "ok") return null;
-  if (status === "opened") {
-    return (
-      <Badge className="bg-teal-100 text-teal-800 border-teal-300 text-[10px] flex items-center gap-1 w-fit">
-        <Eye className="h-2.5 w-2.5" /> OPENED
-      </Badge>
-    );
-  }
-  if (status === "delivered") {
-    return <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px]">DELIVERED</Badge>;
-  }
-  if (status === "sent") {
-    return <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">SENT</Badge>;
-  }
-  return (
-    <Badge className="bg-red-100 text-red-800 border-red-300 text-[10px]" title={error || ""}>
-      {status.toUpperCase()}
-    </Badge>
-  );
-}
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString("en-IN", {
@@ -146,7 +124,7 @@ export function StatementTimelineDialog({
                             <span className="text-emerald-700">{formatCurrency(e.amount)}</span>
                           )}
                         </p>
-                        <StatusBadge status={e.status} error={e.error} />
+                        {e.status && e.status !== "ok" && <ReminderStatus status={e.status} />}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
                         {fmtWhen(e.at)}

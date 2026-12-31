@@ -281,6 +281,13 @@ export interface SendResult {
   channel: "whatsapp" | "sms";
 }
 
+/** What reminder history keeps about a phone send: the channel that really carried it, and its message id. */
+export function phoneSendRecord(r: SendResult | null | undefined): { channel: "whatsapp" | "sms"; provider_message_id: string | null } {
+  return r?.success
+    ? { channel: r.channel, provider_message_id: r.requestId ?? null }
+    : { channel: "whatsapp", provider_message_id: null };
+}
+
 // ---------------------------------------------------------------------------
 // WhatsApp via MSG91
 // ---------------------------------------------------------------------------
@@ -781,10 +788,13 @@ export const messaging = {
     invoiceNumber: string,
     amount: string,
     dueDate: string,
-    statementId: string
+    entityId: string,
+    // The delivery webhook finds the customer through this, so it must name the
+    // table entityId belongs to.
+    entityType: "billing_statement" | "proposal" | "invoice" | "deposit_topup" = "billing_statement"
   ) {
     return sendTemplate(
-      { to, template: "payment_reminder", params: [invoiceNumber, amount, dueDate], entityType: "billing_statement", entityId: statementId },
+      { to, template: "payment_reminder", params: [invoiceNumber, amount, dueDate], entityType, entityId },
       { template: "payment_reminder", variables: [customerName, amount] }
     );
   },

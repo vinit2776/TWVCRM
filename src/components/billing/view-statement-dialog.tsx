@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ReminderStatus } from "@/components/shared/reminder-status";
 
 import { Skeleton } from "@/components/shared/loading-skeleton";
 import { Loader2, CheckCircle, Upload, Plus, X, Send, FileCheck, Ban, RotateCcw, AlertTriangle, Trash2, IndianRupee, ExternalLink, Bell, Clock, Copy, Download, Mail, FileMinus2, PauseCircle, PlayCircle } from "lucide-react";
@@ -98,6 +99,7 @@ interface ReminderRecord {
   recipient: string;
   status: string;
   error?: string | null;
+  delivery_note?: string | null;
   triggered_by: string;
   sent_at: string;
   triggered_by_user?: { full_name: string } | null;
@@ -2226,11 +2228,7 @@ export function ViewStatementDialog({
                     <td className="px-3 py-2 text-xs uppercase">{h.channel}</td>
                     <td className="px-3 py-2 text-xs">{h.recipient}</td>
                     <td className="px-3 py-2">
-                      {h.status === "sent" ? (
-                        <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px]">SENT</Badge>
-                      ) : (
-                        <Badge className="bg-red-100 text-red-800 border-red-300 text-[10px]" title={h.error || ""}>FAILED</Badge>
-                      )}
+                      <ReminderStatus status={h.status} error={h.error} note={h.delivery_note} />
                     </td>
                     <td className="px-3 py-2 text-xs text-muted-foreground">
                       {h.triggered_by === "cron" ? "Cron" : (h.triggered_by_user?.full_name || "Manual")}

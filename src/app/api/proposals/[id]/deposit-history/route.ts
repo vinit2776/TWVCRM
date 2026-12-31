@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { withReminderDelivery } from "@/lib/reminder-delivery";
 import { resolveAttachmentUrls } from "@/lib/communications-log";
 import type { DepositHistoryItem } from "@/types";
 
@@ -58,7 +59,7 @@ export async function GET(
   }
 
   const commRows = await resolveAttachmentUrls(commRes.data || []);
-  const reminderRows = reminderRes.data || [];
+  const reminderRows = await withReminderDelivery(createAdminClient(), reminderRes.data || []);
 
   const userIds = Array.from(new Set([
     ...commRows.map((r) => r.sent_by),
@@ -103,6 +104,7 @@ export async function GET(
       attachment_name: null,
       error_message: r.error,
       reminder_label: r.stage_label,
+      delivery_note: r.delivery_note,
     })),
   ];
 

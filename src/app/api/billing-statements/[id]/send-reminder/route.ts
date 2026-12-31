@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rejectIfBookingPiStatement } from "@/lib/booking-pi-statement-server";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { withReminderDelivery } from "@/lib/reminder-delivery";
 import { logAudit } from "@/lib/audit";
 import { loadVoReminderContext, readVoRemindersMode } from "@/lib/vo-reminder-send";
 import { ownedByVoReminder } from "@/lib/vo-adhoc-statements";
@@ -180,7 +181,7 @@ export async function GET(
   const [remindersRes, sendLogRes] = await Promise.all([
     supabase
       .from("billing_reminder_sends")
-      .select("id, stage_index, stage_label, channel, recipient, status, error, triggered_by, sent_at, triggered_by_user:users!billing_reminder_sends_triggered_by_user_id_fkey(full_name)")
+      .select("*, triggered_by_user:users!billing_reminder_sends_triggered_by_user_id_fkey(full_name)")
       .eq("billing_statement_id", id),
     supabase
       .from("billing_send_log")
@@ -199,6 +200,7 @@ export async function GET(
     for (const u of users || []) userNameById.set(u.id, u.full_name);
   }
 
+  const reminders = await withReminderDelivery(createAdminClient(), remindersRes.data || []);
   const sendLogHistory = sendLogRows.map((r) => ({
     id: r.id,
     stage_index: -1,
@@ -214,7 +216,7 @@ export async function GET(
       : null,
   }));
 
-  const history = [...(remindersRes.data || []), ...sendLogHistory]
+  const history = [...reminders, ...sendLogHistory]
     .sort((a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime());
 
   return NextResponse.json({ history });

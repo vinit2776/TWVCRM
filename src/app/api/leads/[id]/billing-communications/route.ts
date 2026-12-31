@@ -19,8 +19,9 @@
  * Auth: admin, manager, accounts — mirrors billing_send_log / billing_reminder_sends RLS.
  */
 
+import { withReminderDelivery, type ReminderDeliveryStatus } from "@/lib/reminder-delivery";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { CALL_OUTCOMES, type CallOutcome } from "@/lib/collection-calls";
 import { FOLLOW_UP_MARKER } from "@/lib/follow-up-email";
 import { resolveAttachmentUrls } from "@/lib/communications-log";
@@ -39,7 +40,9 @@ interface CommEvent {
   contract_number: string | null;
   detail: string;
   recipient?: string;
-  status?: "sent" | "failed";
+  status?: ReminderDeliveryStatus;
+  /** Reminders: when WhatsApp delivered it and the customer read it. */
+  delivery_note?: string | null;
   amount?: number;
   /** Full content (subject/body/attachment) when this send went through
    *  logCommunication() — lets the timeline row expand to show exactly what
@@ -221,7 +224,7 @@ export async function GET(
       .in("billing_statement_id", statementIds),
     supabase
       .from("billing_reminder_sends")
-      .select("billing_statement_id, stage_label, channel, recipient, status, sent_at")
+      .select("*")
       .in("billing_statement_id", statementIds),
     supabase
       .from("billing_payments")
@@ -296,7 +299,7 @@ export async function GET(
     });
   }
 
-  for (const row of reminderRes.data || []) {
+  for (const row of await withReminderDelivery(createAdminClient(), reminderRes.data || [])) {
     const meta = statementMeta.get(row.billing_statement_id);
     events.push({
       kind: "reminder_sent",
@@ -306,7 +309,8 @@ export async function GET(
       contract_number: meta?.contract_number ?? null,
       detail: `${row.stage_label} (${row.channel})`,
       recipient: row.recipient,
-      status: row.status as "sent" | "failed",
+      status: row.status as ReminderDeliveryStatus,
+      delivery_note: row.delivery_note,
     });
   }
 

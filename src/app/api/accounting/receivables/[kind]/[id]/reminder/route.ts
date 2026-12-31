@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { withReminderDelivery } from "@/lib/reminder-delivery";
 import { fetchCcPools, daysOverdueFromDueDate } from "@/lib/payment-reminder";
 import { pickStageForKind, sendReceivableReminder } from "@/lib/receivable-reminder";
 import { fetchDunnableReceivables, type DunnableKind } from "@/lib/receivable-fetch";
@@ -108,8 +109,7 @@ export async function GET(
   const { data, error } = await admin
     .from("receivable_reminder_sends")
     .select(`
-      id, stage_index, stage_label, channel, recipient, status, error,
-      triggered_by, created_at,
+      *,
       triggered_by_user:users!receivable_reminder_sends_triggered_by_user_id_fkey(full_name)
     `)
     .eq("kind", kind)
@@ -118,7 +118,7 @@ export async function GET(
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const items = (data || []).map((r) => ({
+  const items = (await withReminderDelivery(admin, data || [])).map((r) => ({
     ...r,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     triggered_by_name: (r.triggered_by_user as any)?.full_name ?? null,
