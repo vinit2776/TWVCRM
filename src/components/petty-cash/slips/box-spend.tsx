@@ -14,31 +14,33 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { PcSlip, PcSlipLine } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { useHeads } from "./checking";
-import { send } from "./shared";
+import { send, VoucherFill } from "./shared";
 
 /** Accounts pays something straight from the box: no slip to a person, no admin check of the bill. */
-export function BoxSpendDialog({ open, onOpenChange, onDone, leftThisMonth }: {
-  open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void; leftThisMonth: number;
+export function BoxSpendDialog({ open, onOpenChange, onDone, leftThisMonth, approvalAbove }: {
+  open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void; leftThisMonth: number; approvalAbove: number;
 }) {
   const heads = useHeads();
   const [amount, setAmount] = useState("");
   const [what, setWhat] = useState("");
   const [head, setHead] = useState("");
+  const [voucher, setVoucher] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const value = parseFloat(amount) || 0;
   const over = value > 0 && value > leftThisMonth;
+  const waits = over || value > approvalAbove;
 
   const save = async () => {
     setSaving(true);
     try {
       const { data } = await send<{ data: { line_id: string; status: string } }>("/api/petty-cash/slips/box-spends", "POST", {
-        amount: value, purpose: what.trim(), head_id: head, has_bill: files.length > 0,
+        amount: value, purpose: what.trim(), head_id: head, has_bill: files.length > 0, voucher_no: waits ? undefined : voucher.trim(),
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.line_id }) : 0;
       if (failed) toast.warning("Recorded, but the photo did not upload. Press \"Add photo\" under Spent from box.");
       else toast.success(data.status === "waiting_admin" ? "Sent to admin. Do not pay until it is approved." : "Recorded.");
-      setAmount(""); setWhat(""); setHead(""); setFiles([]);
+      setAmount(""); setWhat(""); setHead(""); setFiles([]); setVoucher("");
       onOpenChange(false);
       onDone();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not record it"); }
@@ -69,14 +71,23 @@ export function BoxSpendDialog({ open, onOpenChange, onDone, leftThisMonth }: {
             </SelectContent>
           </Select>
         </div>
+        {!waits && (
+          <div className="space-y-1">
+            <Label htmlFor="spend-voucher">Tally voucher number</Label>
+            <Input id="spend-voucher" value={voucher} onChange={(e) => setVoucher(e.target.value)} placeholder="Enter it in Tally first, e.g. PV-231" />
+          </div>
+        )}
         <AttachmentPicker files={files} onChange={setFiles} label="Bill photo or PDF" help="You can also add it later." />
         {over && (
           <p className="rounded-md bg-amber-50 text-amber-800 text-sm px-3 py-2">
             This goes {formatCurrency(value - leftThisMonth)} past the monthly limit. An admin must approve before you pay.
           </p>
         )}
-        <Button disabled={saving || value <= 0 || what.trim().length < 3 || !head} onClick={save}>
-          {saving ? "Saving…" : over ? "Send to admin" : "Record spend"}
+        {!over && waits && (
+          <p className="rounded-md bg-amber-50 text-amber-800 text-sm px-3 py-2">Above {formatCurrency(approvalAbove)}, an admin must approve before you pay.</p>
+        )}
+        <Button disabled={saving || (!waits && !voucher.trim()) || value <= 0 || what.trim().length < 3 || !head} onClick={save}>
+          {saving ? "Saving…" : waits ? "Send to admin" : "Record spend"}
         </Button>
       </DialogContent>
     </Dialog>
@@ -128,6 +139,7 @@ export function BoxSpends({ slips, onChanged, emptyText }: { slips: PcSlip[]; on
                 <p className="text-xs text-muted-foreground">{s.slip_number} · {line?.head_name} · entered by {s.created_by_name} · {formatDate(s.given_at ?? s.due_date)}</p>
                 {dead && s.decision_note && <p className="text-xs text-red-600">{s.decision_note}</p>}
                 {posted && <p className="text-xs text-muted-foreground">Tally {line.voucher_no}</p>}
+                {!posted && line?.status === "accepted" && <VoucherFill lineId={line.id} onChanged={onChanged} />}
                 {line?.kind === "bill" && line.attachment_count === 0 && !dead && (
                   <p className="text-xs text-amber-700">No photo attached. Press &quot;Add photo&quot; to attach it.</p>
                 )}
@@ -140,7 +152,7 @@ export function BoxSpends({ slips, onChanged, emptyText }: { slips: PcSlip[]; on
               <div className="text-right space-y-1">
                 <p className={`font-semibold ${dead ? "line-through" : ""}`}>{formatCurrency(s.amount)}</p>
                 {state && <Badge variant="secondary" className={`text-xs ${state[1]}`}>{state[0]}</Badge>}
-                {!dead && !posted && <div><Button size="sm" variant="outline" onClick={() => setCancelling(s)}>Cancel entry</Button></div>}
+                {!dead && <div><Button size="sm" variant="outline" onClick={() => setCancelling(s)}>Cancel entry</Button></div>}
               </div>
             </div>
           );
@@ -151,7 +163,7 @@ export function BoxSpends({ slips, onChanged, emptyText }: { slips: PcSlip[]; on
           <DialogHeader>
             <DialogTitle>Cancel this entry</DialogTitle>
             <DialogDescription>
-              {cancelling?.given_at ? `${formatCurrency(cancelling.amount)} goes back into the box. ` : ""}The entry stays on record with your reason.
+              {cancelling?.given_at ? `${formatCurrency(cancelling.amount)} goes back into the box. ` : ""}The entry stays on record with your reason.{cancelling?.lines[0]?.voucher_no ? ` Reverse ${cancelling.lines[0].voucher_no} in Tally.` : ""}
             </DialogDescription>
           </DialogHeader>
           <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why is it wrong?" />

@@ -11,11 +11,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { useFetch } from "@/hooks/use-fetch";
 import { PC_PAGE_SIZE, monthLabel, shiftMonth, type PcSearchRow } from "@/lib/petty-cash-history";
-import { PC_LINE_KIND_LABELS, todayIST, type PcLineKind, type PcSlip } from "@/lib/petty-cash-slips";
+import { PC_LINE_KIND_LABELS, canHandleCash, todayIST, type PcLineKind, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { BoxSpends } from "./box-spend";
 import { CancelHandover, ReopenLine } from "./corrections";
-import type { SlipViewer } from "./shared";
+import { VoucherFill, type SlipViewer } from "./shared";
 import { SlipCard } from "./slip-card";
 
 interface Page<T> { data: T[]; total: number }
@@ -160,7 +160,7 @@ function SlipDialog({ id, mine, onClose, onChanged }: { id: string; mine: boolea
             {!mine && (
               <>
                 {/* Only lines that can still be reopened. */}
-                {!slip.paid_back_at && slip.lines.filter((l) => l.status === "accepted" && !l.voucher_no).map((l) => (
+                {!slip.paid_back_at && slip.lines.filter((l) => l.status === "accepted").map((l) => (
                   <div key={l.id} className="flex items-center justify-end gap-2 text-xs text-muted-foreground">
                     <span>{l.description} · {formatCurrency(l.amount)}</span>
                     <ReopenLine slip={slip} line={l} viewer={data.viewer} onChanged={changed} />
@@ -210,7 +210,9 @@ export function AccountedHistory({ viewer, version, onChanged }: { viewer: SlipV
                       <td className="py-2">{r.description}</td>
                       <td className="py-2">{r.head_name}</td>
                       <td className="py-2">{PC_LINE_KIND_LABELS[r.line_kind as PcLineKind]}</td>
-                      <td className="py-2">{r.voucher_no ?? <span className="text-muted-foreground">not posted</span>}</td>
+                      <td className="py-2">{r.voucher_no ?? (r.line_kind === "return" ? "—"
+                        : canHandleCash(viewer.role) && r.line_id ? <VoucherFill compact lineId={r.line_id} onChanged={onChanged} />
+                        : <span className="text-amber-700">missing</span>)}</td>
                       <td className="py-2 text-right font-medium">{formatCurrency(r.amount)}</td>
                       <td className="py-2 text-right">
                         {r.paid_back_at && !r.voucher_no && <span className="text-xs text-muted-foreground">paid back</span>}

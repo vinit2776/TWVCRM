@@ -19,7 +19,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { AddLineForm } from "./add-line-form";
 import { LineReview } from "./checking";
 import { CancelHandover, ReopenLine } from "./corrections";
-import { UseAgain, send, slipSubtitle, useRefetchOn, type SlipViewer } from "./shared";
+import { VoucherFill, UseAgain, send, slipSubtitle, useRefetchOn, type SlipViewer } from "./shared";
 
 interface Book { viewer: SlipViewer; today: string; slips: PcSlip[] }
 
@@ -244,6 +244,9 @@ function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; vie
         {!line && slip.kind === "cash" && slip.status === "with_person" && row.debit === slip.amount && (
           <p className="text-xs text-muted-foreground">Submit bills by {formatDate(slip.due_date)}</p>
         )}
+        {line?.status === "accepted" && line.kind !== "return" && !line.voucher_no && canHandleCash(viewer.role) && (
+          <p className="text-xs font-medium text-amber-700">Voucher number missing. Press to add it.</p>
+        )}
         {toReview && <p className="text-xs font-medium">Press to approve or reject</p>}
       </TableCell>
       <TableCell className="whitespace-nowrap align-top">
@@ -312,6 +315,9 @@ function Details({ row, viewer, today, onClose, onChanged }: {
           {line && reviewable && (reviewable.ok
             ? <LineReview slip={slip} line={line} onChanged={() => { onClose(); onChanged(); }} />
             : <p className="text-sm text-muted-foreground">{reviewable.reason}</p>)}
+          {line?.status === "accepted" && line.kind !== "return" && !line.voucher_no && canHandleCash(viewer.role) && (
+            <VoucherFill lineId={line.id} onChanged={() => { onClose(); onChanged(); }} />
+          )}
           {line?.status === "accepted" && <ReopenLine slip={slip} line={line} viewer={viewer} onChanged={() => { onClose(); onChanged(); }} />}
           {!line && row.key.startsWith("given:") && <CancelHandover slip={slip} viewer={viewer} onChanged={() => { onClose(); onChanged(); }} />}
         </DialogContent>

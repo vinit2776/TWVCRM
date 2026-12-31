@@ -161,3 +161,11 @@ export function rpcError(message: string): NextResponse {
   const hit = Object.entries(RPC_ERRORS).find(([code]) => message.includes(code));
   return NextResponse.json({ error: hit ? hit[1][1] : message }, { status: hit ? hit[1][0] : 500 });
 }
+
+/** Records the Tally voucher number against accepted lines that have none. */
+export async function saveVoucher(ctx: SlipContext, lineIds: string[], voucher: string) {
+  const { error } = await ctx.admin.from("petty_cash_slip_lines")
+    .update({ voucher_no: voucher, posted_by: ctx.user.id, posted_at: new Date().toISOString() })
+    .in("id", lineIds).eq("status", "accepted").is("voucher_no", null).neq("kind", "return");
+  if (error) console.error("petty cash voucher not saved:", error.message);
+}

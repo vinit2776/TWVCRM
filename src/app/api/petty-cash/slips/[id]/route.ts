@@ -3,13 +3,13 @@ import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotification, createNotificationsForUsers } from "@/lib/in-app-notifications";
 import { PC_SLIP_METHODS, amountOwed, canDecideSlip, canGiveCash, canHandleCash, slipFigures, todayIST, addDays } from "@/lib/petty-cash-slips";
-import { loadSlip, rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
+import { saveVoucher, loadSlip, rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("approve"), note: z.string().trim().max(500).optional() }),
   z.object({ action: z.literal("reject"), note: z.string().trim().min(3, "Say why, so Accounts can tell them").max(500) }),
-  z.object({ action: z.literal("hand"), reference: z.string().trim().max(120).optional() }),
+  z.object({ action: z.literal("hand"), voucher_no: z.string().trim().max(60).optional(), reference: z.string().trim().max(120).optional() }),
   z.object({ action: z.literal("cancel") }),
   z.object({ action: z.literal("confirm") }),
   z.object({ action: z.literal("cancel_spend"), reason: z.string().trim().min(3, "Say why this entry is wrong").max(300) }),
@@ -100,9 +100,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (!handler) return NextResponse.json({ error: "Only Accounts or Admin can do this." }, { status: 403 });
 
   if (body.action === "cancel_spend") {
+    const vouchers = slip.lines.map((l) => l.voucher_no).filter(Boolean).join(", ");
     const { error } = await admin.rpc("pc_cancel_box_spend", { p_slip_id: id, p_user: user.id, p_reason: body.reason });
     if (error) return rpcError(error.message);
-    return done("cancelled");
+    return done(vouchers ? `cancelled, had Tally ${vouchers}` : "cancelled");
   }
 
   if (body.action === "cancel_given") {
@@ -137,6 +138,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   if (body.action === "hand") {
     if (!canGiveCash(user.role)) return NextResponse.json({ error: "Only Accounts can hand over cash. They hold it." }, { status: 403 });
+    if (slip.kind === "box" && !body.voucher_no) return NextResponse.json({ error: "Enter the Tally voucher number." }, { status: 400 });
     const due = addDays(todayIST(), ctx.settings.dueDays);
     const { error } = await admin.rpc("pc_hand_slip", { p_slip_id: id, p_user: user.id, p_reference: body.reference || null, p_due_date: due });
     if (error) return rpcError(error.message);
@@ -144,6 +146,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       await tell(slip.person_id, `You were given ${formatCurrency(slip.amount)} petty cash`,
         `${slip.purpose}. Confirm you received it and send your bills.`, "my-cash");
     }
+    if (slip.kind === "box" && body.voucher_no) await saveVoucher(ctx, slip.lines.map((l) => l.id), body.voucher_no);
     return done(slip.kind === "box" ? "paid" : "with_person");
   }
 
