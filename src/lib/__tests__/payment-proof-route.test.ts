@@ -82,6 +82,13 @@ describe("GET /api/payment-proofs/[kind]/[id]", () => {
     expect((await open("credit")).status).toBe(307);
   });
 
+  it("opens a usage charge photo for any signed-in staff member", async () => {
+    Object.assign(state, { role: "floor_manager", saved: "usage/1/photo.jpg" });
+    expect((await open("usage")).status).toBe(307);
+    state.signedIn = false;
+    expect((await open("usage")).status).toBe(401);
+  });
+
   it("says so when nothing was uploaded", async () => {
     state.saved = null;
     expect((await open("part")).status).toBe(404);

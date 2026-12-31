@@ -1,5 +1,6 @@
 "use client";
 
+import { paymentProofHref } from "@/lib/payment-proof-files";
 import { memo } from "react";
 import { AlertTriangle } from "lucide-react";
 import { useBookingForm } from "./booking-form-context";
@@ -62,7 +63,7 @@ export const OutstandingChargesSection = memo(function OutstandingChargesSection
                     {c.charge_date && <p><span className="text-muted-foreground">Charged:</span> {c.charge_date}</p>}
                     {c.quantity && c.unit_price ? <p><span className="text-muted-foreground">Breakdown:</span> {c.quantity} × ₹{c.unit_price.toLocaleString("en-IN")} = ₹{c.total.toLocaleString("en-IN")}</p> : null}
                     {c.notes && <p><span className="text-muted-foreground">Reason:</span> {c.notes}</p>}
-                    {c.proof_path && <p><a href={`/api/documents/view?path=${encodeURIComponent(c.proof_path)}`} target="_blank" rel="noopener noreferrer" className="text-primary underline">View Proof Photo</a></p>}
+                    {c.proof_path && <p><a href={paymentProofHref("usage", c.id)} target="_blank" rel="noopener noreferrer" className="text-primary underline">View Proof Photo</a></p>}
                   </div>
                 )}
               </div>
