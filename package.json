@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "NODE_OPTIONS=--max-old-space-size=6144 next build",
+    "build": "npm run typecheck && TYPECHECK_PASSED=1 NODE_OPTIONS=--max-old-space-size=6144 next build",
+    "typecheck": "next typegen && node scripts/typecheck.mjs",
     "start": "next start",
     "lint": "eslint",
     "health": "node scripts/health-check.mjs",

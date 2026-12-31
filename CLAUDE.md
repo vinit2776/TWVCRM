@@ -104,7 +104,8 @@ The browser UI cannot catch PDF rendering bugs — only the PDF itself can.
 
 ```bash
 npm run dev          # Start dev server (Next.js 16, Turbopack)
-npm run build        # Production build — CI runs this on every push to main
+npm run build        # Type check, then production build — CI and Vercel both run this
+npm run typecheck    # Type check only, in slices to stay within Vercel's 8 GB (scripts/typecheck.mjs)
 npm run lint         # ESLint — must pass clean (0 errors) before merging
 npm test             # Vitest — CI runs this on every push to main
 
