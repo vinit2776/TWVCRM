@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
     ctx.admin.rpc("pc_slip_month_used"),
     ctx.admin.from("users").select("id, full_name, phone, role").eq("is_active", true).order("full_name"),
   ]);
-  return NextResponse.json({ ...base, budget: { limit: ctx.settings.budget, used: Number(used ?? 0) }, people: people ?? [] });
+  return NextResponse.json({ ...base, budget: { limit: ctx.settings.budget, used: Number(used ?? 0) }, people: people ?? [], approvalAbove: ctx.settings.approvalAbove });
 }
 
 const giveSchema = z.object({

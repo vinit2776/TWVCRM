@@ -90,7 +90,7 @@ export function slipLifecycle(slip: PcSlip, handler: boolean, today: string): Li
     else next = handler ? `Pay ${person} back ${formatCurrency(owed)} from Acc Payables.` : `Accounts will pay you back ${formatCurrency(owed)}.`;
   } else if (handler && unposted.length) {
     at = "tally"; turn = "you";
-    next = "Approved. Enter it in Tally and record the voucher number.";
+    next = "Approved, but a Tally voucher number is missing. Add it on the line.";
   } else {
     next = "All accounted for. Nothing more to do.";
   }

@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Paperclip } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { AttachmentDialog } from "@/components/petty-cash/attachments";
 import { useFetch } from "@/hooks/use-fetch";
 import {
@@ -22,6 +24,7 @@ export interface SlipsResponse {
   slips: PcSlip[];
   budget?: { limit: number; used: number };
   people?: SlipPerson[];
+  approvalAbove?: number;
 }
 
 /** Fetch again when `version` changes: something else on the page changed the data. */
@@ -242,5 +245,29 @@ export function SlipLines({
         />
       )}
     </ul>
+  );
+}
+
+/** For a line approved without its Tally voucher number: says so, and takes it there. */
+export function VoucherFill({ lineId, onChanged, compact }: { lineId: string; onChanged: () => void; compact?: boolean }) {
+  const [voucher, setVoucher] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await send("/api/petty-cash/slips/post", "POST", { line_ids: [lineId], voucher_no: voucher.trim() });
+      toast.success("Voucher number saved.");
+      onChanged();
+    } catch (e) { toast.error(e instanceof Error ? e.message : "Could not save it"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-1">
+      {!compact && <p className="text-xs text-amber-700">Voucher number missing. Enter it in Tally, then save the number here.</p>}
+      <div className="flex gap-2">
+        <Input className={compact ? "h-8 w-28" : "h-8 w-44"} value={voucher} onChange={(e) => setVoucher(e.target.value)} placeholder={compact ? "Missing" : "Tally voucher no"} aria-label="Tally voucher number" />
+        <Button size="sm" disabled={busy || !voucher.trim()} onClick={save}>Save</Button>
+      </div>
+    </div>
   );
 }

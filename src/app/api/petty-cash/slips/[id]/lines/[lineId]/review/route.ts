@@ -3,11 +3,11 @@ import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotification } from "@/lib/in-app-notifications";
 import { canReview } from "@/lib/petty-cash-slips";
-import { loadSlip, rpcError, slipContext } from "@/lib/petty-cash-slips-server";
+import { loadSlip, rpcError, saveVoucher, slipContext } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
 const schema = z.discriminatedUnion("accept", [
-  z.object({ accept: z.literal(true), head_id: z.string().uuid().optional() }),
+  z.object({ accept: z.literal(true), head_id: z.string().uuid().optional(), voucher_no: z.string().trim().max(60).optional() }),
   z.object({ accept: z.literal(false), note: z.string().trim().min(3, "Say what is wrong, so they can fix it").max(500) }),
 ]);
 
@@ -26,14 +26,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const allowed = canReview(ctx.user.role, ctx.user.id, slip);
   if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
 
+  // Approving is the moment it is entered in Tally, so it cannot be left for later.
+  const voucher = body.accept && line.kind !== "return" ? body.voucher_no : undefined;
+  if (body.accept && line.kind !== "return" && !voucher) {
+    return NextResponse.json({ error: "Enter it in Tally, then type the voucher number here." }, { status: 400 });
+  }
+
   const { data: status, error } = await ctx.admin.rpc("pc_review_line", {
     p_line_id: lineId, p_user: ctx.user.id, p_accept: body.accept,
     p_head_id: body.accept ? body.head_id ?? null : null, p_note: body.accept ? null : body.note,
   });
   if (error) return rpcError(error.message);
+  // If this fails the line shows "Voucher number missing", where it can be filled in.
+  if (voucher) await saveVoucher(ctx, [lineId], voucher);
 
   logAudit(ctx.supabase, { entityType: "pc_slip", entityId: id, action: "update", performedBy: ctx.user.id,
-    changes: { line: { old: `${line.kind} ${line.amount}`, new: body.accept ? "accepted" : "rejected" } } });
+    changes: { line: { old: `${line.kind} ${line.amount}`, new: body.accept ? `accepted${voucher ? `, Tally ${voucher}` : ""}` : "rejected" } } });
 
   if (slip.person_id && (!body.accept || status === "cleared")) {
     await createNotification({

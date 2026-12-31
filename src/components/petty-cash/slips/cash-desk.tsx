@@ -17,7 +17,7 @@ import { BoxCard } from "./box";
 import { BookingCashCard, useBookingCash } from "./booking-cash";
 import { BoxSpendDialog } from "./box-spend";
 import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
-import { CheckQueue, Heads, PostTally, postable } from "./checking";
+import { CheckQueue, Heads } from "./checking";
 import { send, useRefetchOn, useSlips, type SlipsResponse } from "./shared";
 import { LedgerBook } from "./ledger";
 import { deskLine, type LedgerPerson } from "@/lib/petty-cash-ledger";
@@ -37,7 +37,6 @@ export function CashDesk() {
   const waiting = data.slips.filter((s) => s.status === "waiting_admin");
   const ready = data.slips.filter((s) => s.status === "ready");
   const toCheck = data.slips.reduce((n, s) => n + s.lines.filter((l) => l.status === "sent").length, 0);
-  const toPost = postable(data.slips).length;
 
   return (
     <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
@@ -69,19 +68,17 @@ export function CashDesk() {
           <TabsTrigger value="who">Cash books</TabsTrigger>
           <TabsTrigger value="spends">Spent from box</TabsTrigger>
           <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
-          <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
           <TabsTrigger value="done">Accounted</TabsTrigger>
           <TabsTrigger value="heads">Accounting heads</TabsTrigger>
         </TabsList>
         <TabsContent value="who" className="mt-3"><Holders data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="spends" className="mt-3"><BoxSpendHistory version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="check" className="mt-3"><CheckQueue data={data} onChanged={refetch} /></TabsContent>
-        <TabsContent value="post" className="mt-3"><PostTally data={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="done" className="mt-3"><AccountedHistory viewer={data.viewer} version={data} onChanged={refetch} /></TabsContent>
         <TabsContent value="heads" className="mt-3"><Heads /></TabsContent>
       </Tabs>
       <BoxSpendDialog open={spending} onOpenChange={setSpending} onDone={refetch}
-        leftThisMonth={Math.max(0, (data.budget?.limit ?? 0) - (data.budget?.used ?? 0))} />
+        leftThisMonth={Math.max(0, (data.budget?.limit ?? 0) - (data.budget?.used ?? 0))} approvalAbove={data.approvalAbove ?? 5000} />
       <GiveCashDialog data={data} open={giving} onOpenChange={setGiving} onDone={refetch} />
     </div>
   );
@@ -209,6 +206,7 @@ function Waiting({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespo
 
 function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsResponse; onChanged: () => void }) {
   const [refs, setRefs] = useState<Record<string, string>>({});
+  const [vouchers, setVouchers] = useState<Record<string, string>>({});
   const act = async (slip: PcSlip, body: object, done: string) => {
     try {
       await send(`/api/petty-cash/slips/${slip.id}`, "PATCH", body);
@@ -237,10 +235,15 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
               ) : s.person_id === data.viewer.id ? (
                 <span className="text-xs text-muted-foreground">This is for you, so someone else must hand it over.</span>
               ) : (
-                <Button size="sm" disabled={s.method !== "cash" && !refs[s.id]?.trim()}
-                  onClick={() => act(s, { action: "hand", reference: refs[s.id]?.trim() || undefined }, "Recorded as given.")}>
+                <>
+                {s.kind === "box" && (
+                  <Input className="h-8 w-44" placeholder="Tally voucher no" aria-label="Tally voucher number" value={vouchers[s.id] ?? ""} onChange={(e) => setVouchers({ ...vouchers, [s.id]: e.target.value })} />
+                )}
+                <Button size="sm" disabled={(s.method !== "cash" && !refs[s.id]?.trim()) || (s.kind === "box" && !vouchers[s.id]?.trim())}
+                  onClick={() => act(s, { action: "hand", reference: refs[s.id]?.trim() || undefined, voucher_no: vouchers[s.id]?.trim() || undefined }, "Recorded as given.")}>
                   {s.kind === "box" ? "I have paid it" : s.method === "cash" ? "I have handed it over" : "I have transferred it"}
                 </Button>
+                </>
               )}
               <Button size="sm" variant="ghost" onClick={() => window.confirm("Cancel this slip? No money will be recorded.") && act(s, { action: "cancel" }, "Cancelled.")}>Cancel</Button>
             </div>
@@ -291,6 +294,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
       weOwe: slips.reduce((t, s) => t + amountOwed(s), 0),
       unconfirmed: slips.filter(notAcknowledged),
+      noVoucher: slips.flatMap((s) => s.lines).filter((l) => l.status === "accepted" && l.kind !== "return" && !l.voucher_no).length,
     };
   }).sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(b.toSend > 0) - Number(a.toSend > 0) || (a.since ?? "").localeCompare(b.since ?? ""));
 
@@ -357,6 +361,7 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 )}
                 {r.overdue && <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>}
                 {r.line.toApprove + r.line.toReceive + r.line.withAdmin === 0 && <Badge variant="secondary" className="text-xs">Nothing waiting</Badge>}
+                {r.noVoucher > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">{r.noVoucher} missing voucher number</Badge>}
                 {r.weOwe > 0 && <Link className="text-xs font-medium underline" href="/accounting?tab=vendor-payments">Pay {formatCurrency(r.weOwe)} in Acc Payables</Link>}
                 {r.unconfirmed.length > 0 && <Button size="sm" variant="outline" onClick={() => askToConfirm(r)}>Ask to confirm</Button>}
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}

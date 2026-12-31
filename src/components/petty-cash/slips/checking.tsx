@@ -27,12 +27,6 @@ export function useHeads() {
 }
 
 /** Accepted spends not yet entered in Tally (returned money needs no voucher line here). */
-export function postable(slips: PcSlip[]) {
-  return slips.flatMap((slip) => slip.lines
-    .filter((l) => l.status === "accepted" && l.kind !== "return" && !l.voucher_no)
-    .map((line) => ({ slip, line })));
-}
-
 const Empty = ({ children }: { children: React.ReactNode }) => (
   <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">{children}</CardContent></Card>
 );
@@ -42,12 +36,15 @@ const Empty = ({ children }: { children: React.ReactNode }) => (
 export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSlipLine; onChanged: () => void }) {
   const heads = useHeads();
   const [head, setHead] = useState("");
+  const [voucher, setVoucher] = useState("");
   const [adding, setAdding] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const isReturn = line.kind === "return";
   const waitingApproval = !!line.needs_approval;
+  const chosen = heads.data.find((h) => h.id === head);
+  const paidFrom = (slip.kind === "claim" ? slip.payback_method ?? "cash" : slip.method) === "cash" ? "Cash" : "Bank";
 
   const review = async (body: object, done: string) => {
     setBusy(true);
@@ -76,9 +73,17 @@ export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSl
           <option value="__new">+ Add a new head…</option>
         </select>
       )}
+      {!isReturn && !waitingApproval && (
+        <>
+          <Input className="h-8 w-56" value={voucher} onChange={(e) => setVoucher(e.target.value)} placeholder="Tally voucher no, e.g. PV-231" aria-label={`Tally voucher number for ${line.description}`} />
+          <p className="max-w-xs text-right text-xs text-muted-foreground">
+            Enter it in Tally first: {chosen ? <strong>{chosen.tally_ledger_name || chosen.name}</strong> : "the head's ledger"}, paid from <strong>{paidFrom}</strong>.
+          </p>
+        </>
+      )}
       <div className="flex gap-2">
-        {!waitingApproval && <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Approved.")}>
-          {isReturn ? "I received this money back" : "Approve"}
+        {!waitingApproval && <Button size="sm" disabled={busy || (!isReturn && (!head || !voucher.trim()))} onClick={() => review({ accept: true, head_id: head, voucher_no: voucher.trim() || undefined }, "Approved.")}>
+          {isReturn ? "I received this money back" : "Approve & record voucher"}
         </Button>}
         <Button size="sm" variant="outline" className="text-red-600" disabled={busy} onClick={() => { setNote(""); setRejecting(true); }}>
           {isReturn ? "Not received" : "Reject"}
@@ -112,7 +117,7 @@ export function CheckQueue({ data, onChanged }: Props) {
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Approve each line under an accounting head, or reject it with a reason. A slip clears by itself once everything given is explained. Entering it in Tally comes afterwards.
+        Approve each line under an accounting head, or reject it with a reason. A slip clears by itself once everything given is explained. Enter each one in Tally as you approve it, and type the voucher number.
       </p>
       {waiting.map((slip) => {
         const allowed = canReview(data.viewer.role, data.viewer.id, slip);
@@ -245,64 +250,6 @@ export function PayBacks({ data, onChanged }: Props) {
             </div>
           );
         })}
-      </CardContent>
-    </Card>
-  );
-}
-
-/* ─────────────── To post in Tally ─────────────── */
-
-export function PostTally({ data, onChanged }: Props) {
-  const rows = postable(data.slips);
-  const [skip, setSkip] = useState<Record<string, boolean>>({});
-  const [voucher, setVoucher] = useState("");
-  const [busy, setBusy] = useState(false);
-  const chosen = rows.filter((r) => !skip[r.line.id]);
-
-  const post = async () => {
-    setBusy(true);
-    try {
-      const { posted } = await send<{ posted: number }>("/api/petty-cash/slips/post", "POST", { line_ids: chosen.map((r) => r.line.id), voucher_no: voucher.trim() });
-      toast.success(`${posted} line${posted === 1 ? "" : "s"} marked as posted under ${voucher.trim()}.`);
-      setVoucher("");
-      setSkip({});
-      onChanged();
-    } catch (e) { say(e); }
-    finally { setBusy(false); }
-  };
-
-  if (!rows.length) return <Empty>Everything accepted has been posted.</Empty>;
-
-  return (
-    <Card>
-      <CardContent className="pt-4 space-y-3">
-        <p className="text-xs text-muted-foreground">Tick the lines you entered in Tally, type the voucher number, then mark them posted. &quot;Paid from&quot; tells you whether the voucher credits cash or the bank.</p>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th className="pb-2 w-8" /><th className="pb-2 font-medium">Head</th><th className="pb-2 font-medium">Slip · person</th>
-                <th className="pb-2 font-medium">For</th><th className="pb-2 font-medium">Paid from</th><th className="pb-2 font-medium text-right">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(({ slip, line }) => (
-                <tr key={line.id} className="border-b last:border-0">
-                  <td className="py-2"><input type="checkbox" aria-label={`Include ${line.description}`} checked={!skip[line.id]} onChange={(e) => setSkip({ ...skip, [line.id]: !e.target.checked })} /></td>
-                  <td className="py-2">{line.head_name}</td>
-                  <td className="py-2">{slip.slip_number} · {slip.person_name}</td>
-                  <td className="py-2">{line.description}</td>
-                  <td className="py-2">{(slip.kind === "claim" ? slip.payback_method ?? "cash" : slip.method) === "cash" ? "Cash" : "Bank"}</td>
-                  <td className="py-2 text-right font-medium">{formatCurrency(line.amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Input className="max-w-xs" value={voucher} onChange={(e) => setVoucher(e.target.value)} placeholder="Tally voucher number, e.g. PV-231" />
-          <Button disabled={busy || !voucher.trim() || !chosen.length} onClick={post}>Mark {chosen.length} as posted</Button>
-        </div>
       </CardContent>
     </Card>
   );

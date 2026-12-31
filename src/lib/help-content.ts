@@ -1583,7 +1583,7 @@ export const HELP_CONTENT: HelpContentData = {
           steps: [
             { step: 1, title: "Give petty cash or spend from the box", description: "Accounts holds the cash, so only they see these: \"Give petty cash\" for money handed to a person, and \"Spend from box\" for something paid straight out of the box. Admin approves and checks. Only Accounts count the box and deposit to the bank. Each person's line shows the cash they hold and what is waiting for Accounts." },
             { step: 2, title: "Check submitted lines", description: "Open To check. Accept each line under an accounting head, or send it back with a reason." },
-            { step: 3, title: "Post in Tally", description: "Enter the Tally voucher number against accepted lines." },
+            { step: 3, title: "Tally while approving", description: "Enter it in Tally first, then type the voucher number as you approve. To correct one, reopen it and reverse the Tally entry." },
             { step: 4, title: "Count the box", description: "Count the notes and enter the figure. A difference found by Accounts waits for an admin." },
           ],
         },

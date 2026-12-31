@@ -77,12 +77,12 @@ export function ReopenLine({ slip, line, viewer, onChanged }: {
   viewer: SlipViewer; onChanged: () => void;
 }) {
   if (!canHandleCash(viewer.role) || slip.person_id === viewer.id) return null;
-  if (slip.kind === "box" || line.voucher_no || slip.paid_back_at) return null;
+  if (slip.kind === "box" || slip.paid_back_at) return null;
   return (
     <WithReason
       label="Reopen"
       title="Reopen this line"
-      description={`"${line.description}" goes back to To check, where you can choose another head or reject it.`}
+      description={`"${line.description}" goes back to To check, where you can choose another head or reject it.${line.voucher_no ? ` Reverse or edit ${line.voucher_no} in Tally.` : ""}`}
       confirm="Reopen" placeholder="e.g. Wrong accounting head"
       url={`/api/petty-cash/slips/${slip.id}/lines/${line.id}/reopen`} method="POST" body={{}}
       done="Reopened. It is under To check." onChanged={onChanged}

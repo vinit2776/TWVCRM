@@ -18,9 +18,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const allowed = canReview(ctx.user.role, ctx.user.id, slip);
   if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
 
+  const { data: before } = await ctx.admin.from("petty_cash_slip_lines").select("voucher_no").eq("id", lineId).maybeSingle();
   const { error } = await ctx.admin.rpc("pc_reopen_line", { p_line_id: lineId, p_user: ctx.user.id, p_reason: parsed.data.reason });
   if (error) return rpcError(error.message);
   logAudit(ctx.supabase, { entityType: "pc_slip", entityId: id, action: "update", performedBy: ctx.user.id,
-    changes: { line_reopened: { old: "accepted", new: parsed.data.reason } } });
+    changes: { line_reopened: { old: before?.voucher_no ? `accepted, Tally ${before.voucher_no}` : "accepted", new: parsed.data.reason } } });
   return NextResponse.json({ success: true });
 }
