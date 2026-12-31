@@ -113,6 +113,28 @@ export function PaymentReportCard({
     })();
     return () => { cancelled = true; };
   }, [isDeposit, entityType, entityId, report.status, report.amount]);
+  // The deposit may have been recorded from the proposal, without anyone
+  // coming through this card. Then there is nothing to record, only to confirm.
+  const [depositRecorded, setDepositRecorded] = useState(false);
+  useEffect(() => {
+    if (!canReview || !isDeposit) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/queries/payment-reports?entity_type=${entityType}&entity_id=${encodeURIComponent(entityId)}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as { balance?: { outstanding: number } };
+        if (!cancelled) setDepositRecorded(json.balance?.outstanding === 0);
+      } catch {
+        // Left as not recorded: Record payment refuses a deposit already paid.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [canReview, isDeposit, entityType, entityId]);
+
   const [mode, setMode] = useState<"idle" | "not_found" | "rejected">("idle");
   const [note, setNote] = useState("");
 
@@ -198,7 +220,7 @@ export function PaymentReportCard({
   // behind a deliberate click instead of beside the safe one.
   const exactMatch = acceptable.length === 1 ? acceptable[0] : null;
   const [recordAsNew, setRecordAsNew] = useState(false);
-  const showVerifyAndRecord = !exactMatch || recordAsNew;
+  const showVerifyAndRecord = !depositRecorded && (!exactMatch || recordAsNew);
 
   const settle = useCallback(
     async (outcome: "verified" | "not_found" | "rejected", billingPaymentId?: string, noteOverride?: string) => {
@@ -373,6 +395,21 @@ export function PaymentReportCard({
                     </Button>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {mode === "idle" && depositRecorded && (
+              <div className="space-y-1.5 rounded border border-green-300 bg-green-50 p-2">
+                <p className="text-[11px] font-medium text-green-900">This deposit is already recorded</p>
+                <p className="text-[11px] text-green-900/80">Check the bank statement before confirming.</p>
+                <Button
+                  size="sm"
+                  className="h-7 text-xs bg-green-600 hover:bg-green-700"
+                  disabled={busy}
+                  onClick={() => void settle("verified")}
+                >
+                  <Link2 className="h-3 w-3 mr-1" /> Confirm payment already recorded
+                </Button>
               </div>
             )}
 

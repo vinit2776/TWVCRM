@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { PAYMENT_RECORDING_ROLES } from "@/lib/constants";
+import { closeDepositReportForRecordedPayment } from "@/lib/queries/close-report-on-payment";
 
 // office_admin is a deliberate pre-existing carve-out here and is left
 // alone; only `manager` is dropped, in line with every other payment gate.
@@ -96,6 +97,10 @@ export async function POST(
       payment_mode: { old: null, new: paymentMode },
       payment_reference: { old: null, new: reference },
     },
+  });
+
+  await closeDepositReportForRecordedPayment(admin, {
+    entityType: "deposit_topup", entityId: topupId, amount: Number(topup.amount), actorId: actor.id,
   });
 
   return NextResponse.json({ data: { id: topupId, status: "paid" } });

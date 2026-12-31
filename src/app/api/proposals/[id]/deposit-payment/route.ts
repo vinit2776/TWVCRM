@@ -8,6 +8,7 @@ import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
 import { COMPANY_BANK_DETAILS } from "@/lib/constants";
 import { logAudit, diffChanges } from "@/lib/audit";
 import { canRecordPayments } from "@/lib/constants";
+import { closeDepositReportForRecordedPayment } from "@/lib/queries/close-report-on-payment";
 
 /**
  * POST /api/proposals/[id]/deposit-payment
@@ -70,6 +71,7 @@ export async function POST(
   if ((await hasLiveInstalments(admin, id)) || (expectedAmount > 0 && amount < expectedAmount)) {
     const result = await recordDepositReceipt(supabase, admin, { proposalId: id, instalmentId: null, actorId: actor.id, input });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+    await closeDepositReportForRecordedPayment(admin, { entityType: "proposal_deposit", entityId: id, amount, actorId: actor.id });
     return NextResponse.json({
       message: result.complete ? "Deposit is now fully paid" : "Receipt recorded. The balance stays due.",
       data: result,
@@ -101,6 +103,8 @@ export async function POST(
     console.error("[deposit-payment] update error:", updateError);
     return NextResponse.json({ error: "Failed to update proposal" }, { status: 500 });
   }
+
+  await closeDepositReportForRecordedPayment(admin, { entityType: "proposal_deposit", entityId: id, amount, actorId: actor.id });
 
   logAudit(supabase, {
     entityType: "proposal",
