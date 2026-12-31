@@ -46,7 +46,7 @@ import {
 } from "@/lib/constants";
 import { BillingLifecycleStatus } from "@/components/billing/billing-lifecycle-status";
 import { RecordPaymentDialog } from "@/components/billing/record-payment-dialog";
-import { PaidStatementsPanel } from "@/components/billing/paid-statements-panel";
+import { PaidTab } from "@/components/billing/paid-tab";
 import { WrittenOffStatementsPanel } from "@/components/billing/written-off-statements-panel";
 import { CancelledStatementsPanel } from "@/components/billing/cancelled-statements-panel";
 import { CancelInvoiceDialog } from "@/components/billing/cancel-invoice-dialog";
@@ -1124,7 +1124,7 @@ export default function AccountsReceivablePage() {
       <Card>
         <CardContent className="p-0">
           {filter === "paid" ? (
-            <PaidStatementsPanel search={search} onOpenHistory={openHistory} />
+            <PaidTab search={search} onOpenHistory={openHistory} />
           ) : filter === "written_off" ? (
             <WrittenOffStatementsPanel search={search} onOpenHistory={openHistory} />
           ) : filter === "cancelled" ? (

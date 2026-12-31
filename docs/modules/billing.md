@@ -664,3 +664,11 @@ The `/billing` page fetches monthly summary (`/api/accounting/monthly-summary`) 
 
 ### Auto-billing GET is permanently disabled
 `GET /api/billing/auto-generate` returns `{ disabled: true }` always. Do not rely on it for any automated billing. The cron entry in vercel.json has been removed. All billing generation is triggered manually via POST.
+
+## Deposits received (Receivables, Paid tab)
+
+Open receivables list a deposit only while it is unpaid. Once recorded, it is
+kept under Paid → "Deposits received": deposits, parts and top-ups, newest
+first, with who recorded it and the Tally receipt. It follows the page's search
+box. `GET /api/accounting/receivables/deposits-received` (admin, manager,
+accounts, sales).
