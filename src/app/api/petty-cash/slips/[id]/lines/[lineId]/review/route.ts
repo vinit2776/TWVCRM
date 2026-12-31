@@ -33,12 +33,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (error) return rpcError(error.message);
 
   logAudit(ctx.supabase, { entityType: "pc_slip", entityId: id, action: "update", performedBy: ctx.user.id,
-    changes: { line: { old: `${line.kind} ${line.amount}`, new: body.accept ? "accepted" : "sent back" } } });
+    changes: { line: { old: `${line.kind} ${line.amount}`, new: body.accept ? "accepted" : "rejected" } } });
 
   if (slip.person_id && (!body.accept || status === "cleared")) {
     await createNotification({
       userId: slip.person_id, type: "petty_cash_slip",
-      title: body.accept ? `${slip.slip_number} is cleared` : `Accounts sent back ${formatCurrency(line.amount)}`,
+      title: body.accept ? `${slip.slip_number} is cleared` : `Accounts rejected ${formatCurrency(line.amount)}`,
       body: body.accept ? `${slip.purpose}: nothing more to do.` : `${body.note} (${line.description})`,
       url: "/petty-cash?tab=my-cash", entityType: "pc_slip", entityId: id,
     });

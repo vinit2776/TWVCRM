@@ -13,7 +13,7 @@ export const PC_LINE_KIND_LABELS: Record<PcLineKind, string> = {
 };
 export type PcLineStatus = "draft" | "sent" | "accepted" | "sent_back";
 export const PC_LINE_STATUS_LABELS: Record<PcLineStatus, string> = {
-  draft: "Pending to send", sent: "Sent to Accounts", accepted: "Accepted", sent_back: "Sent back",
+  draft: "Not sent", sent: "Not approved yet", accepted: "Approved", sent_back: "Rejected",
 };
 export const PC_NO_BILL_FLAG_AMOUNT = 500;
 
@@ -34,6 +34,14 @@ export interface PcSlipLine {
   /** Set when someone other than the receiver entered the line. */
   added_by_name: string | null;
   voucher_no: string | null;
+  created_at: string;
+  /** Who approved or rejected it, and when. */
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+  /** Set on a copy made with "Use again". */
+  reused_from_id: string | null;
+  /** A rejected line that has already been used again. */
+  reused?: boolean;
 }
 
 export interface PcHead {
@@ -90,7 +98,7 @@ export interface SlipFigures {
   accepted: number;
   /** Sent by the person, not yet checked by Accounts. */
   sent: number;
-  /** Added but not sent, or sent back. */
+  /** Added but not sent. */
   draft: number;
   /** What the person still has to send. Only this can be overdue or be chased. */
   toSend: number;
@@ -100,7 +108,7 @@ export interface SlipFigures {
 export function slipFigures(s: Pick<PcSlip, "amount" | "status" | "due_date" | "lines">, today: string): SlipFigures {
   const accepted = sumWhere(s.lines, ["accepted"]);
   const sent = sumWhere(s.lines, ["sent"]);
-  const draft = sumWhere(s.lines, ["draft", "sent_back"]);
+  const draft = sumWhere(s.lines, ["draft"]);
   const toSend = isOpen(s) ? Math.max(0, paise(Number(s.amount) - accepted - sent)) : 0;
   return { accepted, sent, draft, toSend, overdue: toSend > 0 && s.due_date < today };
 }

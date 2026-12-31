@@ -14,6 +14,7 @@ import {
   PC_LINE_KIND_LABELS, PC_SLIP_METHODS, PC_SLIP_METHOD_LABELS, amountOwed, canReview,
   type PcHead, type PcSlip, type PcSlipLine, type PcSlipMethod,
 } from "@/lib/petty-cash-slips";
+import { personKey, unexplained } from "@/lib/petty-cash-ledger";
 import { formatCurrency } from "@/lib/utils";
 import { SlipProgress, SlipStatusChips, send, type SlipsResponse } from "./shared";
 
@@ -36,36 +37,80 @@ const Empty = ({ children }: { children: React.ReactNode }) => (
   <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">{children}</CardContent></Card>
 );
 
-/* ─────────────── To check ─────────────── */
+/* ─────────────── Accept or reject one line ─────────────── */
 
-export function CheckQueue({ data, onChanged }: Props) {
+export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSlipLine; onChanged: () => void }) {
   const heads = useHeads();
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  const [proof, setProof] = useState<PcSlipLine | null>(null);
-  const [backing, setBacking] = useState<{ slip: PcSlip; line: PcSlipLine } | null>(null);
+  const [head, setHead] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
-  const [adding, setAdding] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const waiting = data.slips.filter((s) => s.lines.some((l) => l.status === "sent"));
+  const isReturn = line.kind === "return";
 
-  const review = async (slip: PcSlip, line: PcSlipLine, body: object, done: string) => {
+  const review = async (body: object, done: string) => {
     setBusy(true);
     try {
       await send(`/api/petty-cash/slips/${slip.id}/lines/${line.id}/review`, "POST", body);
       toast.success(done);
-      setBacking(null);
+      setRejecting(false);
       setNote("");
       onChanged();
     } catch (e) { say(e); }
     finally { setBusy(false); }
   };
 
+  return (
+    <div className="flex flex-col items-end gap-2">
+      {!isReturn && (
+        <select
+          aria-label={`Accounting head for ${line.description}`}
+          className="h-8 rounded-md border bg-background px-2 text-sm"
+          value={head}
+          onChange={(e) => e.target.value === "__new" ? setAdding(true) : setHead(e.target.value)}
+        >
+          <option value="">Accounted under which head?</option>
+          {heads.data.filter((h) => h.is_active).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+          <option value="__new">+ Add a new head…</option>
+        </select>
+      )}
+      <div className="flex gap-2">
+        <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Approved.")}>
+          {isReturn ? "I received this money back" : "Approve"}
+        </Button>
+        <Button size="sm" variant="outline" className="text-red-600" disabled={busy} onClick={() => { setNote(""); setRejecting(true); }}>
+          {isReturn ? "Not received" : "Reject"}
+        </Button>
+      </div>
+      <Dialog open={rejecting} onOpenChange={setRejecting}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject this line</DialogTitle>
+            <DialogDescription>{slip.person_name} reads your reason. The line stays on record; they can use it again as a new one.</DialogDescription>
+          </DialogHeader>
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. The photo is unreadable" />
+          <Button variant="destructive" disabled={busy || note.trim().length < 3}
+            onClick={() => review({ accept: false, note: note.trim() }, "Rejected.")}>Reject</Button>
+        </DialogContent>
+      </Dialog>
+      <HeadDialog open={adding} onClose={() => setAdding(false)}
+        onSaved={(id) => { if (id) setHead(id); setAdding(false); heads.refetch(); }} />
+    </div>
+  );
+}
+
+/* ─────────────── To check ─────────────── */
+
+export function CheckQueue({ data, onChanged }: Props) {
+  const [proof, setProof] = useState<PcSlipLine | null>(null);
+  const waiting = data.slips.filter((s) => s.lines.some((l) => l.status === "sent"));
+
   if (!waiting.length) return <Empty>Nothing is waiting to be checked.</Empty>;
 
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Accept each line under an accounting head, or send it back with a reason. A slip clears by itself once everything given is explained. Entering it in Tally comes afterwards.
+        Approve each line under an accounting head, or reject it with a reason. A slip clears by itself once everything given is explained. Entering it in Tally comes afterwards.
       </p>
       {waiting.map((slip) => {
         const allowed = canReview(data.viewer.role, data.viewer.id, slip);
@@ -93,34 +138,10 @@ export function CheckQueue({ data, onChanged }: Props) {
                     {(line.kind === "bill" || line.kind === "payment_proof") && (
                       line.attachment_count > 0
                         ? <Button size="sm" variant="outline" className="h-7 mt-1 text-xs" onClick={() => setProof(line)}><Paperclip className="h-3 w-3 mr-1" />Look at the {line.kind === "bill" ? "bill" : "screenshot"}</Button>
-                        : <p className="text-xs text-amber-700">Nothing is attached. Send it back and ask for the photo, or accept if you have seen it.</p>
+                        : <p className="text-xs text-amber-700">Nothing is attached. Reject it and ask for the photo, or approve if you have seen it.</p>
                     )}
                   </div>
-                  {allowed.ok && (
-                    <div className="flex flex-col items-end gap-2">
-                      {line.kind !== "return" && (
-                        <select
-                          aria-label={`Accounting head for ${line.description}`}
-                          className="h-8 rounded-md border bg-background px-2 text-sm"
-                          value={picked[line.id] ?? ""}
-                          onChange={(e) => e.target.value === "__new" ? setAdding(line.id) : setPicked({ ...picked, [line.id]: e.target.value })}
-                        >
-                          <option value="">Choose accounting head…</option>
-                          {heads.data.filter((h) => h.is_active).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-                          <option value="__new">+ Add a new head…</option>
-                        </select>
-                      )}
-                      <div className="flex gap-2">
-                        <Button size="sm" disabled={busy || (line.kind !== "return" && !picked[line.id])}
-                          onClick={() => review(slip, line, { accept: true, head_id: picked[line.id] }, "Accepted.")}>
-                          {line.kind === "return" ? "I received this money back" : "Accept"}
-                        </Button>
-                        <Button size="sm" variant="outline" className="text-red-600" disabled={busy} onClick={() => { setNote(""); setBacking({ slip, line }); }}>
-                          {line.kind === "return" ? "Not received" : "Send back"}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
+                  {allowed.ok && <LineReview slip={slip} line={line} onChanged={onChanged} />}
                 </div>
               ))}
             </CardContent>
@@ -133,22 +154,6 @@ export function CheckQueue({ data, onChanged }: Props) {
           description={`${formatCurrency(proof.amount)} claimed. Check the amount on it.`} target={{ slipLineId: proof.id }}
           canAdd={false} canRemove={() => false} addLabel="" emptyText="Nothing is attached to this line." />
       )}
-      <Dialog open={!!backing} onOpenChange={(o) => !o && setBacking(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Send this line back</DialogTitle>
-            <DialogDescription>{backing?.slip.person_name} sees your reason, can remove the line and add it again.</DialogDescription>
-          </DialogHeader>
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. The photo is unreadable" />
-          <Button variant="destructive" disabled={busy || note.trim().length < 3}
-            onClick={() => backing && review(backing.slip, backing.line, { accept: false, note: note.trim() }, "Sent back.")}>Send back</Button>
-        </DialogContent>
-      </Dialog>
-      <HeadDialog
-        open={!!adding}
-        onClose={() => setAdding(null)}
-        onSaved={(id) => { if (adding && id) setPicked({ ...picked, [adding]: id }); setAdding(null); heads.refetch(); }}
-      />
     </div>
   );
 }
@@ -173,6 +178,9 @@ export function PayBacks({ data, onChanged }: Props) {
   };
 
   if (!owed.length) return <Empty>We do not owe anyone.</Empty>;
+  const stillHolds = (slip: PcSlip) => data.slips
+    .filter((x) => x.id !== slip.id && personKey(x) === personKey(slip))
+    .reduce((t, x) => t + unexplained(x), 0);
 
   return (
     <Card>
@@ -191,6 +199,11 @@ export function PayBacks({ data, onChanged }: Props) {
                 {s.payback_note && <p className="text-xs text-red-600">Admin did not approve: {s.payback_note}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {stillHolds(s) > 0 && (
+                  <span className="w-full text-right text-xs text-amber-700">
+                    They still hold {formatCurrency(stillHolds(s))} of company cash. Open their cash book before paying.
+                  </span>
+                )}
                 <span className="font-semibold">{formatCurrency(amount)}</span>
                 {s.person_id === data.viewer.id ? (
                   <span className="text-xs text-muted-foreground">This is owed to you, so someone else must pay it.</span>

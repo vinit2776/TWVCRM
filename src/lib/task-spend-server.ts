@@ -114,7 +114,7 @@ export async function loadSpendRows(
       if (slip?.status === "cancelled") continue;
       row?.petty?.push({
         id: line.id as string, entry_number: slip?.slip_number ?? "cash slip", amount: Number(line.amount),
-        status: line.status === "accepted" ? "approved" : "pending_slip", slip: line.status as SpendPettyEntry["slip"],
+        status: line.status === "accepted" ? "approved" : line.status === "sent_back" ? "rejected" : "pending_slip", slip: line.status as SpendPettyEntry["slip"],
         rejection_note: line.status === "sent_back" ? (line.review_note as string | null) : null, created_at: line.created_at as string,
       });
     }

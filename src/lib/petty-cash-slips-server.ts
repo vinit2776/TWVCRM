@@ -40,6 +40,7 @@ const SELECT = `*,
   giver:users!petty_cash_slips_given_by_fkey(full_name),
   lines:petty_cash_slip_lines(*, head:petty_cash_heads!petty_cash_slip_lines_head_id_fkey(name),
     adder:users!petty_cash_slip_lines_created_by_fkey(full_name),
+    reviewer:users!petty_cash_slip_lines_reviewed_by_fkey(full_name),
     attachments:petty_cash_attachments!petty_cash_attachments_slip_line_id_fkey(id))`;
 
 type Named = { full_name?: string } | { full_name?: string }[] | null;
@@ -58,6 +59,7 @@ export function toSlip(row: any): PcSlip {
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map((l) => ({
         ...l, amount: Number(l.amount), attachment_count: l.attachments?.length ?? 0, head_name: l.head?.name ?? null,
+        reviewed_by_name: name(l.reviewer ?? null),
         // Named only when somebody else entered it for the person who took the money.
         added_by_name: l.created_by === row.person_id ? null : l.adder?.full_name ?? null,
       })),
@@ -72,7 +74,7 @@ export async function loadSlipsByIds(ctx: SlipContext, ids: string[]): Promise<P
     if (error) throw new Error(error.message);
     found.push(...(data ?? []));
   }
-  return found.sort((a, b) => b.created_at.localeCompare(a.created_at)).map(toSlip);
+  return markReused(ctx, found.sort((a, b) => b.created_at.localeCompare(a.created_at)).map(toSlip));
 }
 
 /**
@@ -106,7 +108,21 @@ export async function loadSlips(ctx: SlipContext, personId: string | null): Prom
 
 export async function loadSlip(ctx: SlipContext, id: string): Promise<PcSlip | null> {
   const { data } = await ctx.admin.from("petty_cash_slips").select(SELECT).eq("id", id).maybeSingle();
-  return data ? toSlip(data) : null;
+  return data ? (await markReused(ctx, [toSlip(data)]))[0] : null;
+}
+
+/** Flags rejected lines that already have a copy (which may sit on another slip). */
+async function markReused(ctx: SlipContext, slips: PcSlip[]): Promise<PcSlip[]> {
+  const rejected = slips.flatMap((s) => s.lines).filter((l) => l.status === "sent_back");
+  for (let i = 0; i < rejected.length; i += 100) {
+    const batch = rejected.slice(i, i + 100);
+    const { data, error } = await ctx.admin.from("petty_cash_slip_lines").select("reused_from_id")
+      .in("reused_from_id", batch.map((l) => l.id));
+    if (error) throw new Error(error.message);
+    const used = new Set((data ?? []).map((r) => r.reused_from_id as string));
+    for (const l of batch) l.reused = used.has(l.id);
+  }
+  return slips;
 }
 
 export async function usersWithRole(admin: SupabaseClient, roles: string[]): Promise<string[]> {
@@ -121,7 +137,9 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   REFERENCE_REQUIRED: [400, "Enter the transaction reference for a UPI or bank transfer."],
   SELF_CHECK: [403, "This is your own spending, so someone else must check it."],
   HEAD_REQUIRED: [400, "Choose an accounting head before accepting."],
-  REASON_REQUIRED: [400, "Say what is wrong, so they can fix it."],
+  REASON_REQUIRED: [400, "Say why it is rejected. The person will read it."],
+  ALREADY_REUSED: [409, "This rejected line has already been used again."],
+  RETURN_TOO_BIG: [409, "That is more than is left to return."],
   BOX_SHORT: [409, "There is not enough cash in the box. Pay by UPI or bank transfer, or request more cash."],
   ALREADY_POSTED: [409, "This is already entered in Tally, so it cannot be changed here."],
   HAS_ACCEPTED: [409, "A bill or returned cash on this slip is already accepted. Reopen it first, under Accounted."],

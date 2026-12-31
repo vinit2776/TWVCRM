@@ -17,9 +17,10 @@ import { BoxCard } from "./box";
 import { BoxSpendDialog } from "./box-spend";
 import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
 import { CheckQueue, Heads, PostTally, postable } from "./checking";
-import { send, useSlips, type SlipsResponse } from "./shared";
-import { SlipCard } from "./slip-card";
-import { CancelHandover } from "./corrections";
+import { send, useRefetchOn, useSlips, type SlipsResponse } from "./shared";
+import { LedgerBook, balanceWords } from "./ledger";
+import type { LedgerPerson } from "@/lib/petty-cash-ledger";
+import { useFetch } from "@/hooks/use-fetch";
 
 /** Who has company money, how much, since when — and giving more. */
 export function CashDesk() {
@@ -50,7 +51,7 @@ export function CashDesk() {
       <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
+        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Not sent yet. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
         <Stat label="Overdue from staff" value={overdue.reduce((t, x) => t + x.f.toSend, 0)} note={`${overdue.length} slip${overdue.length === 1 ? "" : "s"} past the date`} tone="text-red-600" />
       </div>
@@ -59,7 +60,7 @@ export function CashDesk() {
       {ready.length > 0 && <Ready slips={ready} data={data} onChanged={refetch} />}
       <Tabs defaultValue="who">
         <TabsList className="flex-wrap h-auto">
-          <TabsTrigger value="who">Balance by person</TabsTrigger>
+          <TabsTrigger value="who">Cash books</TabsTrigger>
           <TabsTrigger value="spends">Spent from box</TabsTrigger>
           <TabsTrigger value="check">To check ({toCheck})</TabsTrigger>
           <TabsTrigger value="post">To post in Tally ({toPost})</TabsTrigger>
@@ -246,19 +247,29 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [reminder, setReminder] = useState<{ name: string; phone: string | null; text: string; note: string } | null>(null);
 
+  // Everyone who has ever had a book, so a settled person can still be opened.
+  const books = useFetch<LedgerPerson[]>("/api/petty-cash/slips/ledger", {
+    params: { scope: "people" },
+    initialData: [],
+    select: (json) => (json as unknown as { people: LedgerPerson[] }).people,
+  });
+  useRefetchOn(data, books.refetch);
+
   const groups = new Map<string, PcSlip[]>();
   for (const s of data.slips.filter((x) => isOpen(x) || x.status === "to_repay")) {
     const key = s.person_id ?? `name:${s.person_name}`;
     groups.set(key, [...(groups.get(key) ?? []), s]);
   }
+  for (const b of books.data) if (!groups.has(b.key)) groups.set(b.key, []);
   const rows = [...groups.entries()].map(([key, slips]) => {
+    const book = books.data.find((b) => b.key === key);
     const figures = slips.map((s) => slipFigures(s, data.today));
     const owing = slips.filter((_, i) => figures[i].toSend > 0);
     const first = slips[0];
     return {
-      key, slips, owing,
-      name: first.person_name,
-      phone: first.person_phone ?? data.people?.find((p) => p.id === first.person_id)?.phone ?? null,
+      key, slips, owing, book,
+      name: first?.person_name ?? book!.name,
+      phone: first?.person_phone ?? data.people?.find((p) => p.id === key)?.phone ?? null,
       toSend: figures.reduce((t, f) => t + f.toSend, 0),
       sent: figures.reduce((t, f) => t + f.sent, 0),
       overdue: figures.some((f) => f.overdue),
@@ -294,11 +305,11 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">Balance by person ({rows.length})</CardTitle>
-        <p className="text-xs text-muted-foreground">People to chase come first. A minus amount is money we owe them. Press a name to see every slip and line.</p>
+        <CardTitle className="text-base">Cash books ({rows.length})</CardTitle>
+        <p className="text-xs text-muted-foreground">People to chase come first. Press a name to open their book: money given is a debit, spends and returns are a credit.</p>
       </CardHeader>
       <CardContent className="divide-y">
-        {rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Nobody is holding petty cash, and we owe nobody.</p>}
+        {rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No cash books yet.</p>}
         {rows.map((r) => (
           <div key={r.key} className="py-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -306,14 +317,16 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                 {openKey === r.key ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{r.name}
               </button>
               <div className="flex flex-wrap items-center gap-4 text-sm">
-                <span>Pending to send: <strong>{r.toSend ? formatCurrency(r.toSend) : "—"}</strong></span>
-                <span className="text-blue-700">To check: {r.sent ? formatCurrency(r.sent) : "—"}</span>
-                {r.weOwe > 0 && (
-                  <span className="inline-flex items-center gap-2">
-                    <strong className="text-red-600">−{formatCurrency(r.weOwe)}</strong>
-                    <Link className="text-xs font-medium underline" href="/accounting?tab=vendor-payments">Pay it in Acc Payables</Link>
-                  </span>
+                {r.book && (
+                  <>
+                    <span>Debit <strong>{formatCurrency(r.book.debit)}</strong></span>
+                    <span>Credit <strong>{formatCurrency(r.book.credit)}</strong></span>
+                    <span>Balance <strong className={r.book.balance < 0 ? "text-red-600" : ""}>{formatCurrency(Math.abs(r.book.balance))}</strong>{" "}
+                      <span className="text-xs text-muted-foreground">{balanceWords(r.book.balance, false)}</span></span>
+                  </>
                 )}
+                {r.sent > 0 && <span className="text-blue-700">To check: {formatCurrency(r.sent)}</span>}
+                {r.weOwe > 0 && <Link className="text-xs font-medium underline" href="/accounting?tab=vendor-payments">Pay {formatCurrency(r.weOwe)} in Acc Payables</Link>}
                 <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">
                   {r.unconfirmed.length > 0 && (
@@ -324,20 +337,14 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
                   {r.overdue
                     ? <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>
                     : r.toSend > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">Waiting on staff</Badge>}
-                  <span className="text-xs text-muted-foreground">{r.slips.length} slip{r.slips.length === 1 ? "" : "s"}</span>
                 </span>
                 {r.unconfirmed.length > 0 && <Button size="sm" variant="outline" onClick={() => askToConfirm(r)}>Ask to confirm</Button>}
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}
               </div>
             </div>
             {openKey === r.key && (
-              <div className="mt-3 space-y-3">
-                {r.slips.map((s) => (
-                  <div key={s.id} className="space-y-1">
-                    <SlipCard slip={s} viewer={data.viewer} today={data.today} onChanged={onChanged} />
-                    <CancelHandover slip={s} viewer={data.viewer} onChanged={onChanged} />
-                  </div>
-                ))}
+              <div className="mt-3">
+                <LedgerBook person={r.key} version={data} onChanged={onChanged} />
               </div>
             )}
           </div>

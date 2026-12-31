@@ -6,10 +6,11 @@ import { canEditLines, needsReceiptConfirm } from "@/lib/petty-cash-slips";
 import { loadSlip, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
-const bodySchema = z.object({ received: z.boolean().optional() });
+// line_id sends just that line, as happens when an expense is added; without it every unsent line goes.
+const bodySchema = z.object({ received: z.boolean().optional(), line_id: z.string().uuid().optional() });
 
 /**
- * POST — send every unsent line on this slip to Accounts. Part of the money can be sent first.
+ * POST — send unsent lines on this slip to Accounts. Part of the money can be sent first.
  * The person holding the money must confirm they got it ({ received: true }) the first time.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -27,7 +28,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (confirming && !body.data.received) {
     return NextResponse.json({ error: `Confirm you received ${formatCurrency(slip.amount)} before submitting.` }, { status: 409 });
   }
-  if (!slip.lines.some((l) => l.status === "draft" || l.status === "sent_back")) {
+  const only = body.data.line_id;
+  if (!slip.lines.some((l) => l.status === "draft" && (!only || l.id === only))) {
     return NextResponse.json({ error: "Add at least one line before sending." }, { status: 400 });
   }
   if (confirming) {
@@ -36,9 +38,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (confirmError) return NextResponse.json({ error: confirmError.message }, { status: 500 });
   }
 
-  const { data: sent, error } = await ctx.admin.from("petty_cash_slip_lines")
+  let update = ctx.admin.from("petty_cash_slip_lines")
     .update({ status: "sent", sent_at: new Date().toISOString() })
-    .eq("slip_id", id).in("status", ["draft", "sent_back"]).select("amount");
+    .eq("slip_id", id).eq("status", "draft");
+  if (only) update = update.eq("id", only);
+  const { data: sent, error } = await update.select("amount");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!sent?.length) return NextResponse.json({ error: "Add at least one line before sending." }, { status: 400 });
 

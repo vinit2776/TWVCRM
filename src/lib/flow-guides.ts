@@ -907,7 +907,7 @@ export const ROUTE_GUIDES: RouteEntry[] = [
       flowName: "Petty Cash",
       step: 1,
       totalSteps: 1,
-      hint: "Add what you spent from company cash, with a photo of the bill, then press Submit.",
+      hint: "Add what you spent from company cash, with a photo of the bill. It goes straight to Accounts.",
     },
   },
 

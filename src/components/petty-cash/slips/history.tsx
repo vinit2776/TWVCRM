@@ -67,8 +67,8 @@ const failed = (error: string) => <p className="text-sm text-red-600">Could not 
 const LINE_STATE: Record<string, [string, string]> = {
   draft: ["Not sent", "bg-orange-100 text-orange-800"],
   sent: ["To check", "bg-blue-100 text-blue-800"],
-  accepted: ["Accepted", "bg-green-100 text-green-800"],
-  sent_back: ["Sent back", "bg-red-100 text-red-800"],
+  accepted: ["Approved", "bg-green-100 text-green-800"],
+  sent_back: ["Rejected", "bg-red-100 text-red-800"],
 };
 const SLIP_STATE: Record<string, [string, string]> = {
   waiting_admin: ["Waiting for admin", "bg-amber-100 text-amber-800"],

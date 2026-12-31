@@ -21,7 +21,7 @@ export function SlipCard({
   const confirmFirst = needsReceiptConfirm(slip, viewer.id);
   // Someone reading their own slip sees the staff steps, even if they also work the cash desk.
   const life = slipLifecycle(slip, !mine && canHandleCash(viewer.role) && slip.person_id !== viewer.id, today);
-  const unsent = slip.lines.filter((l) => l.status === "draft" || l.status === "sent_back");
+  const unsent = slip.lines.filter((l) => l.status === "draft");
 
   // The Submit bar sits at the bottom of the screen, so it sticks only once the steps are in the
   // upper half (or above it) and it cannot cover them.
@@ -89,7 +89,7 @@ export function SlipCard({
             <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
               {slip.kind === "claim" ? "+ Add what was paid for" : "+ Add what was spent or returned"}
             </Button>
-            {slip.kind === "claim" && !slip.lines.some((l) => l.status === "sent" || l.status === "accepted") && (
+            {slip.kind === "claim" && !slip.lines.some((l) => l.status !== "draft") && (
               <Button size="sm" variant="ghost" disabled={busy}
                 onClick={() => window.confirm("Cancel this claim?") && run(() => send(`/api/petty-cash/slips/${slip.id}`, "PATCH", { action: "cancel" }), "Claim cancelled.")}>
                 Cancel claim
@@ -101,7 +101,7 @@ export function SlipCard({
         {editable && !adding && unsent.length > 0 && (
           <div className={cn("rounded-md border-2 border-orange-500 bg-orange-50 p-3 space-y-2", pastSteps && "sticky bottom-0 z-10 shadow-md")}>
             <p className="text-sm text-orange-900">
-              <strong>Pending to send.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
+              <strong>Not sent.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
               {confirmFirst && ` Submitting also confirms you received ${formatCurrency(slip.amount)}. If you did not, do not submit: tell Accounts.`}
             </p>
             <Button className="w-full h-auto whitespace-normal py-2" disabled={busy}

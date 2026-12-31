@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { AttachmentPicker, uploadAttachments } from "@/components/petty-cash/attachments";
 import { returnLimit, type PcLineKind, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency } from "@/lib/utils";
-import { send } from "./shared";
+import { send, sendLine } from "./shared";
 
 const CHOICES: { kind: PcLineKind; label: string }[] = [
   { kind: "bill", label: "I have a bill" },
@@ -17,11 +17,11 @@ const CHOICES: { kind: PcLineKind; label: string }[] = [
   { kind: "return", label: "Returning money" },
 ];
 
-/** One spend (or money going back) on a slip. Saved as "not sent" until the person sends it. */
-export function AddLineForm({ slip, confirmFirst, onDone, onClose }: {
-  slip: PcSlip; confirmFirst: boolean; onDone: () => void; onClose: () => void;
+/** One spend (or money going back) on a slip, sent to Accounts as soon as it is added. */
+export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind = "bill" }: {
+  slip: PcSlip; initialKind?: PcLineKind; confirmFirst: boolean; onDone: () => void; onClose: () => void;
 }) {
-  const [kind, setKind] = useState<PcLineKind>("bill");
+  const [kind, setKind] = useState<PcLineKind>(initialKind);
   const [amount, setAmount] = useState("");
   const [what, setWhat] = useState("");
   const [why, setWhy] = useState("");
@@ -48,8 +48,10 @@ export function AddLineForm({ slip, confirmFirst, onDone, onClose }: {
         received: confirmFirst,
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
-      if (failed) toast.warning("Line saved, but the photo did not upload. Press \"Add photo\" on the line to try again.");
-      else toast.success("Added. Now press Submit to send it to Accounts.");
+      // A photo that did not upload keeps the line unsent, so it can still be attached.
+      if (failed) toast.warning("Saved but not sent: the photo did not upload. Add it on the line, then press Submit.");
+      else if (await sendLine(slip.id, data.id, confirmFirst)) toast.success("Sent to Accounts.");
+      else toast.warning("Saved but not sent. Press Submit to send it to Accounts.");
       onDone();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not add");
@@ -95,15 +97,15 @@ export function AddLineForm({ slip, confirmFirst, onDone, onClose }: {
       {(kind === "bill" || kind === "payment_proof") && (
         <AttachmentPicker files={files} onChange={setFiles}
           label={kind === "bill" ? "Photo or PDF of the bill" : "UPI or bank screenshot"}
-          help="You can add the line without it, but Accounts may send it back." />
+          help="You can send it without one, but Accounts may reject it." />
       )}
       {confirmFirst && (
         <p className="text-sm text-amber-800">
-          Adding this also confirms you received {formatCurrency(slip.amount)}. If you did not, do not add it: tell Accounts.
+          Sending this also confirms you received {formatCurrency(slip.amount)}. If you did not, do not send it: tell Accounts.
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={save} disabled={saving}>{saving ? "Adding…" : confirmFirst ? `Yes, I received ${formatCurrency(slip.amount)} · add line` : "Add line"}</Button>
+        <Button size="sm" onClick={save} disabled={saving}>{saving ? "Sending…" : confirmFirst ? `Yes, I received ${formatCurrency(slip.amount)} · send to Accounts` : "Send to Accounts"}</Button>
         <Button size="sm" variant="outline" onClick={onClose} disabled={saving}>Close</Button>
       </div>
     </div>

@@ -6,16 +6,14 @@ import { cn } from "@/lib/utils";
 const NEXT_TONE: Record<LifeTurn, string> = {
   you: "border-2 border-orange-500 bg-orange-50 text-orange-900",
   wait: "border border-blue-300 bg-blue-50 text-blue-900",
-  back: "border-2 border-red-500 bg-red-50 text-red-800",
   done: "border border-green-300 bg-green-50 text-green-800",
 };
-const NEXT_LEAD: Record<LifeTurn, string> = { you: "Your next step: ", wait: "Waiting: ", back: "Sent back: ", done: "" };
+const NEXT_LEAD: Record<LifeTurn, string> = { you: "Your next step: ", wait: "Waiting: ", done: "" };
 
 function dotTone(step: LifeStep, turn: LifeTurn) {
   if (step.state === "done") return "bg-green-600 text-white";
   if (step.state === "missed") return "bg-amber-100 text-amber-800";
   if (step.state === "later") return "bg-muted text-muted-foreground";
-  if (turn === "back") return "bg-red-500 text-white ring-4 ring-red-200";
   if (turn === "wait") return "bg-blue-600 text-white ring-4 ring-blue-200";
   return "bg-orange-500 text-white ring-4 ring-orange-200";
 }
