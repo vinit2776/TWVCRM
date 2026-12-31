@@ -1,7 +1,7 @@
 'use strict';
 
-// Telling admins and managers that someone has applied for something: the "Waiting for
-// approval" card, the counts in the menu, and the email sent for each new request.
+// Telling admins and managers that someone has applied for something: what is waiting
+// for them, and the email sent for each new request.
 // Kept out of server.js so it can be unit-tested against an in-memory database.
 
 const { hasLeft } = require('./employment');
@@ -82,13 +82,6 @@ function describe(table, row, today) {
 
 // `viewerEmployeeId` is whoever is looking: their own requests are for someone else to
 // decide, so they don't count as waiting for them.
-async function pendingCounts(db, viewerEmployeeId) {
-  const rows = await db.prepare(Object.entries(TYPES)
-    .map(([table, type]) => `SELECT '${type.nav}' AS nav, COUNT(*) AS c FROM ${table} WHERE status = 'pending' AND employee_id <> ?`)
-    .join(' UNION ALL ')).all(...Object.keys(TYPES).map(() => viewerEmployeeId || ''));
-  return Object.fromEntries(rows.map(r => [r.nav, Number(r.c)]));
-}
-
 // Everything waiting, longest-waiting first.
 async function pendingRequests(db, viewerEmployeeId, today) {
   const lists = await Promise.all(Object.keys(TYPES).map(async table =>
@@ -160,26 +153,6 @@ function alertEmail(request, appUrl) {
   return { subject, html, text };
 }
 
-const CARD_LIMIT = 5;
-
-function waitingCardHtml(requests, today, yesterday) {
-  if (requests.length === 0) return '';
-  const rows = requests.slice(0, CARD_LIMIT).map(r => `
-      <div style="display:flex;align-items:center;gap:14px;padding:12px 0;border-top:1px solid #EEF1F3;">
-        <div style="flex:1;min-width:0;">
-          <strong>${escapeHtml(r.employeeName)}</strong> &middot; ${escapeHtml(r.name)}${r.again ? ' (applied again)' : ''}
-          <div style="color:#5F6B78;font-size:0.88em;">${escapeHtml(r.when)} &middot; applied ${escapeHtml(appliedText(r.appliedAt, today, yesterday))}</div>
-        </div>
-        <a href="${escapeHtml(r.path)}" aria-label="Review ${escapeHtml(r.employeeName)}, ${escapeHtml(r.name)}" style="color:#1565C0;font-weight:600;text-decoration:none;padding:10px 0;">Review</a>
-      </div>`).join('');
-  const more = requests.length - CARD_LIMIT;
-  return `
-    <div class="card" id="waitingForApproval" style="border-color:#E3B15A;padding-bottom:8px;">
-      <div style="font-weight:700;margin-bottom:10px;">Waiting for approval (${requests.length})</div>${rows}
-      ${more > 0 ? `<div style="color:#5F6B78;font-size:0.88em;padding:12px 0;border-top:1px solid #EEF1F3;">${more} more. The counts in the menu show where they are.</div>` : ''}
-    </div>`;
-}
-
 module.exports = {
-  TYPES, describe, pendingCounts, pendingRequests, requestForAlert, approverAccounts, alertRecipients, alertEmail, waitingCardHtml, appliedText,
+  TYPES, describe, pendingRequests, requestForAlert, approverAccounts, alertRecipients, alertEmail, appliedText,
 };

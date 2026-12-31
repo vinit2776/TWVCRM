@@ -44,11 +44,10 @@ test('lists what is waiting, longest first, described in plain words', async () 
   assert.equal(list[1].path, '/permission?request=1#request-1');
 });
 
-test('a manager\'s own request is not waiting for them, in the list or the counts', async () => {
+test('a manager\'s own request is not waiting for them, in the list', async () => {
   const db = setup();
   assert.equal((await ALERTS.pendingRequests(db, 'M1', TODAY)).length, 5);
-  assert.equal((await ALERTS.pendingCounts(db, 'M1')).overtime, 0);
-  assert.deepEqual(await ALERTS.pendingCounts(db, null), { leave: 2, permission: 1, corrections: 1, overtime: 1, 'field-trip': 1 });
+  assert.equal((await ALERTS.pendingRequests(db, null, TODAY)).length, 6);
 });
 
 test('every admin and manager is emailed, at the confirmed address when there is one', async () => {
@@ -94,15 +93,6 @@ test('names and reasons are escaped, and a name cannot break the subject line', 
   const request = await ALERTS.requestForAlert(db, 'leave_requests', 1, TODAY);
   const mail = ALERTS.alertEmail(request, 'https://app.example');
   assert.ok(!/[\r\n]/.test(mail.subject));
-  assert.ok(!/<script>|<b>/.test(mail.html + ALERTS.waitingCardHtml([request], TODAY, '2026-12-14')));
+  assert.ok(!/<script>|<b>/.test(mail.html));
 });
 
-test('the card shows five, counts the rest, and is gone when nothing waits', async () => {
-  const list = await ALERTS.pendingRequests(setup(), null, TODAY);
-  const html = ALERTS.waitingCardHtml(list, TODAY, '2026-12-14');
-  assert.match(html, /Waiting for approval \(6\)/);
-  assert.equal(html.match(/>Review</g).length, 5);
-  assert.match(html, /1 more/);
-  assert.match(html, /applied yesterday, 5:10 PM/);
-  assert.equal(ALERTS.waitingCardHtml([], TODAY, '2026-12-14'), '');
-});

@@ -38,4 +38,19 @@ function todayState(dayStatus) {
   return { key: 'staff.today.not_in' };
 }
 
-module.exports = { FIX_KIND, dayTone, monthSummary, todayState };
+// The manager's home screen: people who need a look first, everyone who is fine after.
+// rows: [{ employee, status }] for today.
+function teamGroups(rows) {
+  const groups = { notIn: [], late: [], in: [], leave: [], off: [] };
+  for (const row of rows) {
+    const { status, checkIn, late } = row.status;
+    if (status === 'Not Employed') continue;
+    if (status === 'On Leave') groups.leave.push(row);
+    else if (checkIn) groups[late ? 'late' : 'in'].push(row);
+    else if (status === 'Holiday' || status === 'Week Off') groups.off.push(row);
+    else groups.notIn.push(row);
+  }
+  return groups;
+}
+
+module.exports = { FIX_KIND, dayTone, monthSummary, teamGroups, todayState };

@@ -203,7 +203,7 @@ email on their profile. The main admin login has no profile, so its address goes
 "Extra request alert emails" at `/admin/settings`, which also lists who is and isn't
 reached. Same Resend key and sender as the reports. A failed email never blocks the
 request; it is recorded in the Activity Log. Waiting requests also show on the
-management dashboard and as counts in the menu.
+manager's Today screen and as a count on the Approve tab.
 
 **`/internal/punchin-reminder`** (same `CRON_SECRET`) once emailed punch-in
 reminders, driven by an every-5-minute cron in the CRM. The reminders were removed,

@@ -19,8 +19,8 @@ const {
   countLeaveDaysInRange, leaveUsage,
 } = require('./attendance-logic');
 const { t } = require('./i18n');
-const { FIX_KIND, dayTone, monthSummary, todayState } = require('./staff-view');
-const { STAFF_CSS, STACK_SCRIPT, staffHeader } = require('./staff-shell');
+const { FIX_KIND, dayTone, monthSummary, teamGroups, todayState } = require('./staff-view');
+const { HEADER_CSS, MANAGER_CSS, MENU_SCRIPT, STAFF_CSS, STACK_SCRIPT, managerHeader, staffHeader } = require('./staff-shell');
 const { isOwnRequest, OWN_REQUEST_MESSAGE, cleanNote, ordinal, earlierAttempts, reapplyError, decisionNoteSuffix, refilingWaiverApplies, refileWaiverEnds, refileClosedNoteDate, isDuplicateFollowUp, NOTE_MAX_LENGTH } = require('./request-notes');
 const { CERTIFICATE_RETENTION_DAYS, certificatePurgeCutoff, purgeExpiredCertificates } = require('./certificate-retention');
 const { waitUntil } = require('@vercel/functions');
@@ -1309,13 +1309,13 @@ async function decideEmailApproval(req, user, id, approve) {
   ]);
   await sendAccountEmail(request.email, LOGIN_CODES.emailApprovedEmail(langOf(account), { url: `${siteUrl(req)}/login` }), request.employee_id);
 }
-function emailApprovalsCard(requests) {
+function emailApprovalsCard(requests, extra = {}) {
   if (!requests.length) return '';
   const rows = requests.map(r => `
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 0;border-top:1px solid #EEF1F3;">
         <div style="flex:1;min-width:200px;overflow-wrap:anywhere;"><strong>${escapeHtml(r.name)}</strong> (${escapeHtml(r.employee_id)})<div>${escapeHtml(r.email)}</div></div>
-        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'approve' }, 'Approve', '#2E7D32')}
-        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'decline' }, 'Decline', '#C62828')}
+        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'approve', ...extra }, 'Approve', '#2E7D32')}
+        ${actionButton('/admin/employee/email-approval', { id: r.id, decision: 'decline', ...extra }, 'Decline', '#C62828')}
       </div>`).join('');
   return `
     <div class="card" id="emailApprovals" style="border-color:#E3B15A;padding-bottom:8px;">
@@ -3267,7 +3267,7 @@ async function employeeSwitcher(currentId, basePath) {
   return `<select onchange="location.href='${basePath}?employee_id=' + this.value" style="font-size:0.95em;padding:6px 10px;border-radius:6px;border:1px solid #D0D5DA;">${options}</select>`;
 }
 
-const ADMIN_TABLE_VIEWS = ['dashboard', 'leave', 'remote-punches', 'activity-log', 'permission', 'corrections', 'overtime', 'notifications', 'device-pins', 'field-trip', 'employee-registration', 'reports', 'calendar-company', 'settings']; // table pages — no single-employee switcher here
+const ADMIN_TABLE_VIEWS = ['dashboard', 'leave', 'remote-punches', 'activity-log', 'permission', 'corrections', 'overtime', 'notifications', 'device-pins', 'field-trip', 'employee-registration', 'reports', 'calendar-company', 'settings', 'approve', 'people', 'more']; // table pages — no single-employee switcher here
 
 async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}) {
   const isAdmin = isManagementRole(user);
@@ -3290,11 +3290,8 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
   // languageSet rather than the tour/replay distinction, so it shows exactly
   // once ever, and a mid-tour reload or a later replay never asks again.
   const showLanguagePicker = onboardingKind === 'tour' && !!user && !user.languageSet;
-  const unreadCount = isAdmin ? await unreadNotificationCountAll() : (user ? await unreadNotificationCount(employeeId) : 0);
-  const pendingDeviations = isAdmin ? (await getDeviationDays({ pending: true })).length : 0;
-  const waiting = isAdmin ? await REQUEST_ALERTS.pendingCounts(db, user.employeeId) : {};
-  if (isAdmin) waiting['employee-registration'] = (await pendingEmailApprovals(user.employeeId)).length;
-  const waitingText = nav => waiting[nav] ? ` (${waiting[nav]})` : '';
+  const unreadCount = !isAdmin && user ? await unreadNotificationCount(employeeId) : 0;
+  const waitingTotal = isAdmin ? await decisionsWaiting(user) : 0;
   const pendingDocs = (!isAdmin && employeeId) ? await pendingDocumentCount(employeeId) : 0;
   // A same-page-return POST toggle, same pattern as calendarViewToggle — no separate
   // settings page, just flips the account's language and redirects right back.
@@ -3304,58 +3301,32 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       <button type="submit" name="lang" value="en" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'en' ? '#1565C0' : '#D0D5DA'};background:${lang === 'en' ? '#E3F2FD' : '#fff'};color:${lang === 'en' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">EN</button>
       <button type="submit" name="lang" value="ta" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${lang === 'ta' ? '#1565C0' : '#D0D5DA'};background:${lang === 'ta' ? '#E3F2FD' : '#fff'};color:${lang === 'ta' ? '#1565C0' : '#4C5A68'};font-weight:700;font-size:0.82em;cursor:pointer;">தமிழ்</button>
     </form>` : '';
-  const acctLink = (href, label) => `<a href="${href}" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${label}</a>`;
-  const accountLinks = user ? (!user.employeeId ? acctLink('/change-password', t(lang, 'nav.change_password')) : user.confirmedEmail && accountEmailOn() ? acctLink('/email-setup', t(lang, 'nav.change_email')) : '') : '';
-  // The phone menu has no account section, so the same links appear there as menu items.
-  const railLink = (href, icon, label) => `<a href="${href}" class="phone-only"><span class="ico">${icon}</span> <span class="lbl">${label}</span></a>`;
-  const accountRailLinks = user ? (!user.employeeId ? railLink('/change-password', '🔑', t(lang, 'auth.password')) : user.confirmedEmail && accountEmailOn() ? railLink('/email-setup', '✉️', t(lang, 'auth.email')) : '') : '';
   const emailBanner = user && activeNav === 'dashboard' ? await emailBannerHtml(user) : '';
   const isStaff = !!user && !isAdmin;
   const staffEmployee = isStaff ? await getEmployee(user.employeeId) : null;
+  const logout = user ? { href: '/logout', label: `${t(lang, 'nav.logout')} (${escapeHtml(user.username)})` } : null;
+  // The account link. The main admin login has no employee record and keeps a password;
+  // everyone else signs in by email, so their link is to change it.
+  const emailLink = user && user.confirmedEmail && accountEmailOn() ? [{ href: '/email-setup', label: t(lang, 'nav.change_email') }] : [];
   const staffMenu = isStaff ? [
     { href: '/notifications', label: `${t(lang, 'nav.notifications')}${unreadCount ? ` (${unreadCount})` : ''}` },
     { href: '/documents', label: `${t(lang, 'nav.documents')}${pendingDocs ? ` (${pendingDocs})` : ''}` },
     { href: '/dashboard?tour=1', label: t(lang, 'onboarding.replay_tour') },
-    ...(user.confirmedEmail && accountEmailOn() ? [{ href: '/email-setup', label: t(lang, 'nav.change_email') }] : []),
-    { href: '/logout', label: `${t(lang, 'nav.logout')} (${escapeHtml(user.username)})` },
+    ...emailLink, logout,
   ] : [];
-  const rightSide = isAdmin
-    ? `${showSwitcher ? await employeeSwitcher(employeeId, '/' + activeNav) : ''}<a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">Logout (${escapeHtml(user.username)})</a>`
-    : `<span style="color:#4C5A68;font-size:0.9em;">${escapeHtml((user && user.username) || '')}</span><a href="/logout" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'nav.logout')}</a>`;
+  const managerEmployee = isAdmin && user.employeeId ? await getEmployee(user.employeeId) : null;
+  const managerName = isAdmin ? ((managerEmployee && managerEmployee.name) || user.username) : '';
+  const managerMenu = isAdmin ? [
+    ...(user.employeeId ? emailLink : [{ href: '/change-password', label: t(lang, 'nav.change_password') }]),
+    logout,
+  ] : [];
+  const switcher = showSwitcher ? await employeeSwitcher(employeeId, '/' + activeNav) : '';
   return `<html lang="${lang}"><head><title>${escapeHtml(title)}</title>
     ${PWA_HEAD_TAGS}
     <style>
       body { font-family: -apple-system, "Segoe UI", sans-serif; background: #F5F6F8; color: #1B2430; margin: 0; }
-      /* .main spans the space right of the sidebar and centers .wrap within it,
-         rather than .wrap just starting flush against the sidebar's edge. */
-      .main { margin-left: 208px; display: flex; justify-content: center; }
+      .main { display: flex; justify-content: center; }
       .wrap { max-width: 720px; width: 100%; padding: 24px; box-sizing: border-box; }
-      /* Desktop/tablet default: nav is a persistent left sidebar (not an overlay) —
-         .main's margin-left reserves its column. Collapses into an off-canvas rail
-         under 641px instead, see the media query below. */
-      nav {
-        position: fixed; left: 0; top: 0; bottom: 0; width: 208px;
-        display: flex; flex-direction: column; gap: 4px;
-        background: #fff; border-right: 1px solid #E1E5E9;
-        padding: 20px 14px; overflow-y: auto; box-sizing: border-box; z-index: 10;
-      }
-      nav .brand { font-weight: 700; font-size: 1.05em; padding: 0 8px 18px; }
-      nav .links { display: flex; flex-direction: column; gap: 2px; flex: 1; }
-      nav .links a {
-        display: flex; align-items: center; gap: 10px;
-        text-decoration: none; color: #4C5A68; font-weight: 600; font-size: 0.9em;
-        padding: 9px 10px; border-radius: 8px;
-      }
-      @media (min-width: 641px) { nav .links a.phone-only { display: none; } }
-      nav .links a.active { color: #1565C0; background: #E3F2FD; }
-      nav .acct {
-        border-top: 1px solid #EEF1F3; padding-top: 14px; margin-top: 10px;
-        display: flex; flex-direction: column; gap: 10px; font-size: 0.9em;
-      }
-      nav .acct select { width: 100%; }
-      /* Mobile-only duplicate of the same switcher/logout controls, shown as a top
-         bar instead — the off-canvas rail is too narrow to hold them (see below). */
-      .topbar-mobile { display: none; }
       .card { background: #fff; border: 1px solid #E1E5E9; border-radius: 12px; padding: 20px; margin-bottom: 16px; overflow-x: auto; }
       /* 16px stops iOS Safari's auto-zoom-on-focus; max-width keeps this app's
          several fixed-px-width inputs from overflowing on narrow phones. */
@@ -3378,55 +3349,9 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
       .cal-legend .cal-src { background: #EEF1F3; margin: 0 3px 0 0; }
       .cal-day.has-times { cursor: pointer; }
       .cal-day.cal-selected { box-shadow: inset 0 0 0 2px #1B2430; }
-      #navToggle, #navBackdrop { display: none; }
-      /* Phones: the sidebar becomes an off-canvas rail (translateX(-100%)) by
-         default and only slides into view when #navToggle is tapped, so pages get
-         full width back instead of permanently losing a column to it. It's a
-         vertical rail rather than a bottom bar because a fixed bar along the
-         *bottom* edge was tried first, and on an installed iOS home-screen app
-         that edge is where the system's home-indicator swipe-up gesture lives —
-         it was intercepting taps before they reached the links. */
       @media (max-width: 640px) {
-        .main { margin-left: 0; }
         .activity-changes { grid-template-columns: 1fr !important; }
-        .wrap { padding: calc(56px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
-        .topbar-mobile { display: flex; justify-content: flex-end; align-items: center; gap: 14px; margin-bottom: 10px; }
-        nav {
-          /* Top padding clears #navToggle's own height (40px + its 12px offset)
-             plus a gap, so the first item (Dashboard) doesn't render underneath it. */
-          padding: calc(64px + env(safe-area-inset-top)) 4px 14px calc(4px + env(safe-area-inset-left));
-          width: calc(70px + env(safe-area-inset-left));
-          overflow-x: hidden; -webkit-overflow-scrolling: touch;
-          transform: translateX(-100%); transition: transform 0.22s ease;
-          /* Must beat #navBackdrop's z-index (55) — nav inherits z-index:10 from the
-             desktop-sidebar base rule otherwise, so the open backdrop would sit visually
-             on top of the open rail and swallow every tap before it reached a link. */
-          z-index: 56;
-        }
-        nav.open { transform: translateX(0); }
-        /* No room for the brand/account controls in a 70px rail — the account
-           controls reappear via .topbar-mobile above instead. */
-        nav .brand, nav .acct { display: none; }
-        #navToggle {
-          display: flex; align-items: center; justify-content: center;
-          position: fixed; z-index: 60;
-          top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
-          width: 40px; height: 40px; border-radius: 10px;
-          background: #fff; border: 1px solid #E1E5E9; font-size: 1.15em;
-          box-shadow: 0 1px 4px rgba(0,0,0,0.1);
-        }
-        #navBackdrop.open {
-          display: block; position: fixed; inset: 0; z-index: 55; background: rgba(15,20,25,0.35);
-        }
-        /* Fixed-height rows (icon over label) instead of squeezed inline text —
-           flex:1 1 0 with nowrap text let 7 items overlap each other on narrow
-           phones, since the box could shrink below the text's own width. */
-        nav .links a {
-          flex-direction: column; text-align: center; gap: 1px;
-          padding: 8px 2px; border-radius: 10px;
-        }
-        nav .links a .ico { font-size: 1.2em; line-height: 1; }
-        nav .links a .lbl { font-size: 0.6em; font-weight: 600; line-height: 1.15; white-space: nowrap; }
+        .wrap { padding: 12px 16px calc(24px + env(safe-area-inset-bottom)); }
         /* 7 equal columns leave ~45px each on a phone — too tight for the
            dashboard's default padding/font to hold a word like "Upcoming". */
         .cal-grid { gap: 4px; }
@@ -3453,42 +3378,19 @@ async function pageShell(title, employeeId, activeNav, bodyHtml, user, opts = {}
         .decide-form textarea { font-size: 16px !important; min-height: 76px; }
         .decide-form button { flex: 1; min-height: 44px; }
       }
-      ${isStaff ? STAFF_CSS : ''}
+      ${user ? HEADER_CSS : ''}${isStaff ? STAFF_CSS : ''}${isAdmin ? MANAGER_CSS : ''}
     </style></head>
-    <body class="${isStaff ? 'staff' : ''}">
-    ${isStaff ? staffHeader({ activeNav, title, name: staffEmployee && staffEmployee.name, menu: staffMenu, extra: langToggle, hasAlert: unreadCount > 0, t: key => t(lang, key), escapeHtml }) : `<button id="navToggle" aria-label="Menu" onclick="document.querySelector('nav').classList.toggle('open');document.getElementById('navBackdrop').classList.toggle('open');">&#9776;</button>
-    <div id="navBackdrop" onclick="document.querySelector('nav').classList.remove('open');this.classList.remove('open');"></div>
-    <nav>
-      <div class="brand">Attendance Gateway</div>
-      <div class="links">
-        <a href="/dashboard?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'dashboard' ? 'active' : ''}"><span class="ico">🏠</span> <span class="lbl">${t(lang, 'nav.dashboard')}</span></a>
-        <a id="navCalendar" href="/calendar?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'calendar' || activeNav === 'calendar-company' ? 'active' : ''}"><span class="ico">📅</span> <span class="lbl">${t(lang, 'nav.calendar')}</span></a>
-        <a id="navLeave" href="/leave?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'leave' ? 'active' : ''}"><span class="ico">🌴</span> <span class="lbl">${t(lang, 'nav.leave')}${waitingText('leave')}</span></a>
-        <a href="/permission?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'permission' ? 'active' : ''}"><span class="ico">🕓</span> <span class="lbl">${t(lang, 'nav.permission')}${waitingText('permission')}</span></a>
-        <a href="/corrections?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'corrections' ? 'active' : ''}"><span class="ico">✏️</span> <span class="lbl">${t(lang, 'nav.corrections')}${waitingText('corrections')}</span></a>
-        <a href="/overtime?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'overtime' ? 'active' : ''}"><span class="ico">⏱</span> <span class="lbl">${t(lang, 'nav.overtime')}${waitingText('overtime')}</span></a>
-        ${CONFIG.LOCATIONIQ_API_KEY ? `<a href="/field-trip?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'field-trip' ? 'active' : ''}"><span class="ico">🚗</span> <span class="lbl">${t(lang, 'nav.field_trips')}${waitingText('field-trip')}</span></a>` : ''}
-        ${!isAdmin ? `<a id="navDocuments" href="/documents?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'documents' ? 'active' : ''}"><span class="ico">📁</span> <span class="lbl">${t(lang, 'nav.documents')}${pendingDocs ? ` (${pendingDocs})` : ''}</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/employee-registration" class="${activeNav === 'employee-registration' ? 'active' : ''}"><span class="ico">🧑‍💼</span> <span class="lbl">Employee Registration${waitingText('employee-registration')}</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/remote-punches" class="${activeNav === 'remote-punches' ? 'active' : ''}"><span class="ico">📍</span> <span class="lbl">Remote Punches</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/deviations" class="${activeNav === 'deviations' ? 'active' : ''}"><span class="ico">⚠️</span> <span class="lbl">Deviations${pendingDeviations ? ` (${pendingDeviations})` : ''}</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/reports" class="${activeNav === 'reports' ? 'active' : ''}"><span class="ico">📊</span> <span class="lbl">Reports</span></a>` : ''}
-        ${isAdminRole(user) ? `<a href="/admin/activity-log" class="${activeNav === 'activity-log' ? 'active' : ''}"><span class="ico">🗂️</span> <span class="lbl">Activity Log</span></a>` : ''}
-        ${isAdmin ? `<a href="/admin/settings" class="${activeNav === 'settings' ? 'active' : ''}"><span class="ico">⚙️</span> <span class="lbl">Settings</span></a>` : ''}
-        ${isAdmin
-          ? `<a href="/notifications" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">Notifications${unreadCount ? ` (${unreadCount})` : ''}</span></a>`
-          : `<a id="navNotifications" href="/notifications?employee_id=${escapeHtml(employeeId)}" class="${activeNav === 'notifications' ? 'active' : ''}"><span class="ico">🔔</span> <span class="lbl">${t(lang, 'nav.notifications')}${unreadCount ? ` (${unreadCount})` : ''}</span></a>`}
-        ${accountRailLinks}
-      </div>
-      <div class="acct">${langToggle}${(!isAdmin && user) ? `<a href="/dashboard?employee_id=${escapeHtml(employeeId)}&tour=1" style="color:#4C5A68;font-size:0.9em;text-decoration:none;">${t(lang, 'onboarding.replay_tour')}</a>` : ''}${accountLinks}${rightSide}</div>
-    </nav>`}
+    <body class="${isStaff ? 'staff' : isAdmin ? 'mgr' : ''}">
+    ${isStaff
+      ? staffHeader({ activeNav, title, name: staffEmployee && staffEmployee.name, menu: staffMenu, extra: langToggle, hasAlert: unreadCount > 0, t: key => t(lang, key), escapeHtml })
+      : isAdmin ? managerHeader({ activeNav, title, name: managerName, menu: managerMenu, waiting: waitingTotal, escapeHtml }) : ''}
     <div class="main">
       <div class="wrap">
-        ${isStaff ? '' : `<div class="topbar-mobile">${langToggle}${rightSide}</div>`}
+        ${switcher ? `<div style="margin-bottom:12px;">${switcher}</div>` : ''}
         ${emailBanner}${bodyHtml}
       </div>
     </div>
-    ${isStaff ? STACK_SCRIPT : ''}
+    ${isStaff ? STACK_SCRIPT : ''}${isAdmin ? MENU_SCRIPT : ''}
     ${bodyHtml.includes('class="decide-form"') ? DECISION_TABLE_SCRIPT : ''}
     ${bodyHtml.includes('data-file-viewer=') ? fileViewerHtml(lang) : ''}
     ${IOS_INSTALL_SHEET_HTML}
@@ -4165,6 +4067,187 @@ async function renderStaffRequests(employee, user) {
     <a class="staff-btn primary" href="/ask" style="margin-bottom:12px;">＋ ${t(lang, 'staff.today.ask')}</a>
     <div class="card">${rows || `<div style="color:#7C8896;">${t(lang, 'staff.requests.none')}</div>`}</div>`;
   return pageShell(t(lang, 'staff.tab.requests'), employee.id, 'requests', body, user);
+}
+
+// A decision taken on the Approve screen returns there. Only that one fixed address.
+function backTo(form, otherwise) {
+  return form.back === 'approve' ? '/approve' : otherwise;
+}
+
+// Everything this manager could decide right now. Their own requests are for someone else.
+async function pendingDecisions(user) {
+  const today = todayStr();
+  const [requests, emails, deviations] = await Promise.all([
+    REQUEST_ALERTS.pendingRequests(db, user.employeeId, today),
+    pendingEmailApprovals(user.employeeId),
+    getDeviationDays({ pending: true }),
+  ]);
+  return { requests, emails, deviations: deviations.filter(d => !isOwnRequest(user, d.employee_id)) };
+}
+async function decisionsWaiting(user) {
+  const { requests, emails, deviations } = await pendingDecisions(user);
+  return requests.length + emails.length + deviations.length;
+}
+
+async function renderTeamToday(rows, user, { myAttendance, deviceCard }) {
+  const waiting = await decisionsWaiting(user);
+  const groups = teamGroups(rows);
+  const time = ts => escapeHtml(String(ts || '').slice(11, 16));
+  const person = (r, side) => `
+    <a class="mgr-row" href="/calendar?employee_id=${encodeURIComponent(r.employee.id)}">
+      <span><strong>${escapeHtml(r.employee.name)}</strong></span><span class="side">${side}</span>
+    </a>`;
+  const group = (label, list, side, { open = false, alert = false } = {}) => list.length ? `
+    <details class="card mgr-group${alert ? ' alert' : ''}"${open ? ' open' : ''}>
+      <summary>${label} (${list.length})</summary>${list.map(r => person(r, side(r))).join('')}
+    </details>` : '';
+  const inSide = r => `${time(r.status.checkIn)}${r.status.status === 'Active' ? (r.status.onBreak ? ' · on break' : '') : r.status.checkOut ? ` – ${time(r.status.checkOut)}` : ''}${r.status.deviation === 'pending' ? ' · other branch' : ''}`;
+  const body = `
+    <div class="mgr-narrow">
+      ${waiting ? `
+      <div class="card staff-row" id="waitingForApproval" style="border-color:#E3B15A;">
+        <strong>${waiting} waiting for your decision</strong><a class="staff-btn primary" style="padding:10px 18px;" href="/approve">Review</a>
+      </div>` : ''}
+      ${emailApprovalsCard(await pendingEmailApprovals(user.employeeId))}
+      ${deviceCard || ''}
+      ${myAttendance ? myAttendanceCard(myAttendance.employee, myAttendance.dayStatus, langOf(user)) : ''}
+      ${group('Not in', groups.notIn, r => `Due ${escapeHtml(getShiftForDate(r.employee, todayStr(), []).start)}`, { open: true, alert: true })}
+      ${group('Late', groups.late, inSide, { open: true, alert: true })}
+      ${group('In', groups.in, inSide)}
+      ${group('On leave', groups.leave, () => '')}
+      ${group('Day off', groups.off, r => escapeHtml(r.status.status))}
+      ${rows.length ? '' : '<div class="card" style="color:#7C8896;">No staff yet. Add them under People.</div>'}
+      <div class="mgr-links"><a href="/dashboard?date=${todayStr()}">Full day sheet &rarr;</a></div>
+    </div>
+    <script>
+      function tickAll() {
+        document.querySelectorAll('.liveHours').forEach(function (el) {
+          var diff = Math.max(0, Date.now() - new Date(el.dataset.checkin).getTime());
+          var pad = function (n) { return String(Math.floor(n)).padStart(2, '0'); };
+          el.textContent = pad(diff / 3600000) + ':' + pad((diff % 3600000) / 60000) + ':' + pad((diff % 60000) / 1000);
+        });
+      }
+      tickAll(); setInterval(tickAll, 1000);
+    </script>`;
+  return pageShell('Team today', user.employeeId || '', 'dashboard', body, user);
+}
+
+// What a manager should see before deciding, for each kind of request. Shown under the reason.
+async function approvalContext(table, r, name) {
+  if (table === 'leave_requests' && r.leave_type === CERTIFICATE_LEAVE_TYPE) {
+    return certificateCellHtml(r, (await latestCertificatesByRequest([r.id])).get(r.id), name);
+  }
+  if (table === 'permission_requests') {
+    const employee = await getEmployee(r.employee_id);
+    const hours = employee ? computePermissionHours(employee, r.date, r.leave_time) : 0;
+    return `<div style="margin-top:4px;${hours > PERMISSION_DAILY_CAP_HOURS ? 'color:#C62828;font-weight:600;' : 'color:#7C8896;'}">${hours}h before the shift ends${hours > PERMISSION_DAILY_CAP_HOURS ? ` (over the ${PERMISSION_DAILY_CAP_HOURS}h daily limit)` : ''}</div>`;
+  }
+  if (table === 'correction_requests') {
+    const recorded = (await getPunchesForDay(r.employee_id, r.date)).map(p => `${p.timestamp.slice(11, 16)}${p.source === 'auto' ? ' (auto)' : ''}`).join(', ') || 'No punches';
+    const month = await getActiveCorrectionsForMonth(r.employee_id, r.date.slice(0, 7));
+    const limit = r.kind === 'both' ? 'Full-day correction'
+      : correctionOverLimit(month, r) ? '<span style="color:#C62828;font-weight:600;">Over the monthly limit: the day stays Half Day</span>'
+      : `${month.filter(c => c.kind !== 'both').findIndex(c => c.id === r.id) + 1} of ${CORRECTION_MONTHLY_LIMIT} this month`;
+    return `<div style="margin-top:4px;color:#7C8896;">The app recorded: ${escapeHtml(recorded)}<br>${limit}</div>`;
+  }
+  if (table === 'field_trips') {
+    const photos = (await tripPhotoIds([r])).get(r.id) || [];
+    return `<div style="margin-top:6px;">${tripRouteHtml(r, { mapsLink: true })}${photos.length ? `<div style="margin-top:6px;">${tripPhotosHtml(photos, `${name} · ${r.date}`)}</div>` : ''}</div>`;
+  }
+  return '';
+}
+
+async function renderApprove(user) {
+  const { requests, emails, deviations } = await pendingDecisions(user);
+  const tables = new Map(Object.entries(REQUEST_ALERTS.TYPES).map(([table, type]) => [type.nav, table]));
+  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+  const cards = [];
+  for (const item of requests) {
+    const table = tables.get(item.nav);
+    const r = await getRequestById(table, item.id);
+    const earlier = await earlierAttemptsHtml(table, r, new Map(), 'en');
+    cards.push(`
+    <div class="card">
+      <strong>${escapeHtml(item.employeeName)}</strong> · ${escapeHtml(item.name)}${item.again ? ' <span class="staff-tag" style="color:#8A5300;">applied again</span>' : ''}
+      <div>${escapeHtml(item.when)}</div>
+      <div style="margin-top:4px;overflow-wrap:anywhere;">"${escapeHtml(item.reason || '—')}"</div>
+      ${await approvalContext(table, r, item.employeeName)}
+      ${earlier}
+      <div style="margin:8px 0;">${decideFormHtml(`${REQUEST_ALERTS.TYPES[table].page}/decide`, { id: r.id, employee_id: r.employee_id, back: 'approve' })}</div>
+      <div style="font-size:0.85em;color:#7C8896;">Applied ${escapeHtml(REQUEST_ALERTS.appliedText(item.appliedAt, todayStr(), todayStr(yesterday)))} · <a href="${escapeHtml(item.path)}">Open</a></div>
+    </div>`);
+  }
+  for (const d of deviations) {
+    const employee = await getEmployee(d.employee_id);
+    const name = employee ? employee.name : d.employee_id;
+    const where = (await getPunchesForDay(d.employee_id, d.date)).filter(p => p.deviation)
+      .map(p => `${p.timestamp.slice(11, 16)} at ${p.branch || 'another place'}`).join(', ');
+    const button = (decision, label, color) => `<button type="submit" name="decision" value="${decision}" style="flex:1;min-height:44px;border-radius:8px;border:1px solid ${color};background:#fff;color:${color};font-weight:600;cursor:pointer;"${decision === 'absent' ? ` onclick="return confirm('Mark this day absent?')"` : ''}>${label}</button>`;
+    cards.push(`
+    <div class="card">
+      <strong>${escapeHtml(name)}</strong> · Punched at another branch
+      <div>${escapeHtml(d.date)} · ${escapeHtml(where)}</div>
+      <form method="POST" action="/admin/deviations/decide" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+        <input type="hidden" name="employee_id" value="${escapeHtml(d.employee_id)}"><input type="hidden" name="date" value="${escapeHtml(d.date)}"><input type="hidden" name="back" value="approve">
+        ${button('accepted', 'Accept', '#2E7D32')}${button('half_day', 'Half day', '#8A5300')}${button('absent', 'Absent', '#C62828')}
+      </form>
+    </div>`);
+  }
+  const body = `
+    <div class="mgr-narrow">
+      ${emailApprovalsCard(emails, { back: 'approve' })}
+      ${cards.join('')}
+      ${cards.length || emails.length ? '' : '<div class="card" style="text-align:center;color:#7C8896;">Nothing is waiting for you.</div>'}
+      <div class="mgr-links"><a href="/leave">Past leave</a><a href="/permission">Permission</a><a href="/corrections">Corrections</a><a href="/overtime">Overtime</a>${CONFIG.LOCATIONIQ_API_KEY ? '<a href="/field-trip">Field trips</a>' : ''}</div>
+    </div>`;
+  return pageShell('Approve', '', 'approve', body, user);
+}
+
+async function renderPeople(user) {
+  const emails = (await pendingEmailApprovals(user.employeeId)).length;
+  const employees = (await currentEmployees()).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const rows = employees.map(e => {
+    const id = encodeURIComponent(e.id);
+    return `
+      <div class="mgr-row person" data-find="${escapeHtml(`${e.name} ${e.id}`.toLowerCase())}">
+        <a href="/calendar?employee_id=${id}" style="color:inherit;text-decoration:none;flex:1;min-width:0;"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.id)}</small></a>
+        <span class="mgr-links" style="white-space:nowrap;"><a href="/documents?employee_id=${id}">Documents</a><a href="/admin/employee/edit?employee_id=${id}" style="margin-right:0;">Edit</a></span>
+      </div>`;
+  }).join('');
+  const body = `
+    <div class="mgr-narrow">
+      <a class="staff-btn primary" href="/admin/employee-registration" style="margin-bottom:12px;">Add staff, login codes, leavers${emails ? ` (${emails})` : ''}</a>
+      <input type="search" id="find" placeholder="Search by name or ID" style="width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #D0D5DA;font-size:16px;margin-bottom:12px;">
+      <div class="card">${rows || '<div style="color:#7C8896;">No staff yet.</div>'}</div>
+    </div>
+    <script>
+      document.getElementById('find').addEventListener('input', function () {
+        var q = this.value.trim().toLowerCase();
+        document.querySelectorAll('.person').forEach(function (row) { row.style.display = row.dataset.find.indexOf(q) === -1 ? 'none' : ''; });
+      });
+    </script>`;
+  return pageShell('People', '', 'people', body, user);
+}
+
+async function renderMore(user) {
+  const unread = await unreadNotificationCountAll();
+  const sn = CONFIG.ZK_DEVICE_SN;
+  const device = sn ? await getDeviceStatus(sn) : null;
+  const choice = (href, icon, title, hint = '') => `
+    <a class="staff-choice" href="${href}"><span class="ico">${icon}</span><span><strong>${title}</strong>${hint ? `<small>${hint}</small>` : ''}</span></a>`;
+  const body = `
+    <div class="mgr-narrow">
+      ${choice(`/dashboard?date=${todayStr()}`, '📋', 'Day sheet', 'Everyone on any date')}
+      ${choice('/calendar?view=company', '📅', 'Calendar and holidays')}
+      ${choice('/admin/reports', '📊', 'Reports', 'Monthly attendance and leave')}
+      ${choice('/admin/deviations', '⚠️', 'Other-branch punches', 'Past decisions')}
+      ${choice('/admin/remote-punches', '📍', 'Remote punches')}
+      ${choice('/notifications', '🔔', `Notifications${unread ? ` (${unread})` : ''}`, 'Sent to staff')}
+      ${choice('/admin/settings', '⚙️', 'Settings', sn ? `Biometric device: ${!device ? 'never connected' : isDeviceOffline(device.last_seen) ? 'offline' : 'online'}` : '')}
+      ${choice('/admin/device-pins', '🔢', 'Biometric PIN mappings')}
+      ${isAdminRole(user) ? choice('/admin/activity-log', '🗂️', 'Activity log') : ''}
+    </div>`;
+  return pageShell('More', '', 'more', body, user);
 }
 
 // The "Hours worked" box above a tapped day's punches. The figure is computeDayStatus's own
@@ -8182,8 +8265,6 @@ async function handleRequest(req, res) {
       if (selfEmployee) {
         try { await performAutoCheckout({ employeeId: selfEmployee.id }); } catch (err) { console.error('auto punch-out on dashboard failed:', err.message); }
       }
-      const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
-      const waitingCard = emailApprovalsCard(await pendingEmailApprovals(user.employeeId)) + REQUEST_ALERTS.waitingCardHtml(await REQUEST_ALERTS.pendingRequests(db, user.employeeId, todayStr()), todayStr(), todayStr(yesterday));
       const myAttendance = selfEmployee ? { employee: selfEmployee, dayStatus: await computeDayStatus(selfEmployee.id, todayStr()) } : null;
       const sn = CONFIG.ZK_DEVICE_SN;
       const deviceCard = sn ? {
@@ -8191,7 +8272,13 @@ async function handleRequest(req, res) {
         lastCommand: await db.prepare('SELECT * FROM device_commands WHERE sn = ? ORDER BY id DESC LIMIT 1').get(sn),
         resyncNotice: parsed.searchParams.get('resync'),
       } : null;
-      return sendHtml(res, await renderAdminAttendance(dateStr, rows, user, { basePath: '/dashboard', title: 'Dashboard', activeNav: 'dashboard', showStats: true, myAttendance, deviceCard, waitingCard }));
+      // A date in the address asks for the full day sheet; without one, the manager gets Today.
+      if (parsed.searchParams.has('date')) {
+        return sendHtml(res, await renderAdminAttendance(dateStr, rows, user, { basePath: '/dashboard', title: 'Day sheet', activeNav: 'more', showStats: true }));
+      }
+      // The device only takes space on Today when something is wrong, or a re-sync was just asked for.
+      const attention = deviceCard && (deviceCard.resyncNotice || (deviceCard.device && isDeviceOffline(deviceCard.device.last_seen) && shouldShowOfflineAlert(deviceCard.device.last_seen)));
+      return sendHtml(res, await renderTeamToday(rows, user, { myAttendance, deviceCard: attention ? deviceStatusCard(deviceCard) : '' }));
     }
     const employeeId = await resolveEmployeeId();
     const employee = await getEmployee(employeeId);
@@ -8216,6 +8303,12 @@ async function handleRequest(req, res) {
   if (parsed.pathname === '/onboarding/ack' && req.method === 'POST') {
     await db.prepare('UPDATE users SET onboarding_seen_version = ? WHERE id = ?').run(ONBOARDING.CURRENT_VERSION, user.userId);
     return sendJson(res, 200, { ok: true });
+  }
+
+  if (['/approve', '/people', '/more'].includes(parsed.pathname) && req.method === 'GET') {
+    if (!isManagementRole(user)) { res.writeHead(302, { Location: '/dashboard' }); return res.end(); }
+    const render = { '/approve': renderApprove, '/people': renderPeople, '/more': renderMore }[parsed.pathname];
+    return sendHtml(res, await render(user));
   }
 
   if ((parsed.pathname === '/ask' || parsed.pathname === '/requests') && req.method === 'GET') {
@@ -8322,14 +8415,14 @@ async function handleRequest(req, res) {
     const request = await db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id);
     if (!request) { res.writeHead(404); return res.end('Unknown leave request'); }
     const decision = readDecision(form);
-    if (decision.error) return sendDecisionError(res, user, decision.error, '/leave', 'leave');
-    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/leave', 'leave');
+    if (decision.error) return sendDecisionError(res, user, decision.error, backTo(form, '/leave'), 'leave');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, backTo(form, '/leave'), 'leave');
 
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.leave_type} ${request.start_date}–${request.end_date} · ${decision.note}`;
 
     if (!(await claimDecision('leave_requests', id, decision.action === 'approve' ? 'approved' : 'rejected', decision.note, user))) {
-      return sendAlreadyDecided(res, user, 'leave_requests', id, decision.note, '/leave', 'leave');
+      return sendAlreadyDecided(res, user, 'leave_requests', id, decision.note, backTo(form, '/leave'), 'leave');
     }
     if (decision.action === 'approve') {
       // Casual/Sick no longer draw from a balance — see MONTHLY_PAID_LEAVE_TYPES.
@@ -8344,7 +8437,7 @@ async function handleRequest(req, res) {
       await createNotification(request.employee_id, `Your ${request.leave_type} request for ${request.start_date} to ${request.end_date} has been rejected.${suffix} You can apply again from the Leave page.`);
       await logAdminAction(user.username, 'reject', 'leave_request', id, summary, request.employee_id);
     }
-    res.writeHead(302, { Location: '/leave' });
+    res.writeHead(302, { Location: backTo(form, '/leave') });
     return res.end();
   }
 
@@ -8482,14 +8575,14 @@ async function handleRequest(req, res) {
     const request = await db.prepare('SELECT * FROM permission_requests WHERE id = ?').get(id);
     if (!request) { res.writeHead(404); return res.end('Unknown permission request'); }
     const decision = readDecision(form);
-    if (decision.error) return sendDecisionError(res, user, decision.error, '/permission', 'permission');
-    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/permission', 'permission');
+    if (decision.error) return sendDecisionError(res, user, decision.error, backTo(form, '/permission'), 'permission');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, backTo(form, '/permission'), 'permission');
 
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: leave at ${request.leave_time} on ${request.date} · ${decision.note}`;
 
     if (!(await claimDecision('permission_requests', id, decision.action === 'approve' ? 'approved' : 'rejected', decision.note, user))) {
-      return sendAlreadyDecided(res, user, 'permission_requests', id, decision.note, '/permission', 'permission');
+      return sendAlreadyDecided(res, user, 'permission_requests', id, decision.note, backTo(form, '/permission'), 'permission');
     }
     if (decision.action === 'approve') {
       await createNotification(request.employee_id, `Your permission to leave at ${request.leave_time} on ${request.date} has been approved.${suffix}`);
@@ -8498,7 +8591,7 @@ async function handleRequest(req, res) {
       await createNotification(request.employee_id, `Your permission to leave at ${request.leave_time} on ${request.date} has been rejected.${suffix} You can apply again from the Permission page.`);
       await logAdminAction(user.username, 'reject', 'permission_request', id, summary, request.employee_id);
     }
-    res.writeHead(302, { Location: '/permission' });
+    res.writeHead(302, { Location: backTo(form, '/permission') });
     return res.end();
   }
 
@@ -8563,10 +8656,10 @@ async function handleRequest(req, res) {
     const request = await db.prepare('SELECT * FROM correction_requests WHERE id = ?').get(form.id);
     if (!request) { res.writeHead(404); return res.end('Unknown correction request'); }
     const decision = readDecision(form);
-    if (decision.error) return sendDecisionError(res, user, decision.error, '/corrections', 'corrections');
-    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/corrections', 'corrections');
+    if (decision.error) return sendDecisionError(res, user, decision.error, backTo(form, '/corrections'), 'corrections');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, backTo(form, '/corrections'), 'corrections');
 
-    if (request.status !== 'pending') return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, '/corrections', 'corrections');
+    if (request.status !== 'pending') return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, backTo(form, '/corrections'), 'corrections');
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.kind} on ${request.date} (${correctionTimesText(request, 'en')}) · ${decision.note}`;
     if (decision.action === 'approve') {
@@ -8580,19 +8673,19 @@ async function handleRequest(req, res) {
       }
       // Claim the request first so a double-click can't insert the punches twice.
       if (!(await claimDecision('correction_requests', request.id, 'approved', decision.note, user))) {
-        return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, '/corrections', 'corrections');
+        return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, backTo(form, '/corrections'), 'corrections');
       }
       if (request.check_in_time) await recordPunch(request.employee_id, `${request.date} ${request.check_in_time}:00`, 'in', 'correction', `Correction #${request.id}`, '', user.username);
       if (request.check_out_time) await recordPunch(request.employee_id, `${request.date} ${request.check_out_time}:00`, 'out', 'correction', `Correction #${request.id}`, '', user.username);
       await createNotification(request.employee_id, `Your correction for ${request.date} (${correctionTimesText(request, 'en')}) has been approved.${suffix}`);
       await logAdminAction(user.username, 'approve', 'correction_request', request.id, summary, request.employee_id);
     } else if (!(await claimDecision('correction_requests', request.id, 'rejected', decision.note, user))) {
-      return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, '/corrections', 'corrections');
+      return sendAlreadyDecided(res, user, 'correction_requests', request.id, decision.note, backTo(form, '/corrections'), 'corrections');
     } else {
       await createNotification(request.employee_id, `Your correction for ${request.date} (${correctionTimesText(request, 'en')}) has been rejected.${suffix} You can apply again from the Corrections page.`);
       await logAdminAction(user.username, 'reject', 'correction_request', request.id, summary, request.employee_id);
     }
-    res.writeHead(302, { Location: '/corrections' });
+    res.writeHead(302, { Location: backTo(form, '/corrections') });
     return res.end();
   }
 
@@ -8692,14 +8785,14 @@ async function handleRequest(req, res) {
     const request = await db.prepare('SELECT * FROM overtime_requests WHERE id = ?').get(id);
     if (!request) { res.writeHead(404); return res.end('Unknown overtime request'); }
     const decision = readDecision(form);
-    if (decision.error) return sendDecisionError(res, user, decision.error, '/overtime', 'overtime');
-    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, '/overtime', 'overtime');
+    if (decision.error) return sendDecisionError(res, user, decision.error, backTo(form, '/overtime'), 'overtime');
+    if (isOwnRequest(user, request.employee_id)) return sendOwnRequest(res, user, backTo(form, '/overtime'), 'overtime');
 
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${request.employee_id}: ${request.date}, ${request.planned_hours}h planned · ${decision.note}`;
 
     if (!(await claimDecision('overtime_requests', id, decision.action === 'approve' ? 'approved' : 'rejected', decision.note, user))) {
-      return sendAlreadyDecided(res, user, 'overtime_requests', id, decision.note, '/overtime', 'overtime');
+      return sendAlreadyDecided(res, user, 'overtime_requests', id, decision.note, backTo(form, '/overtime'), 'overtime');
     }
     if (decision.action === 'approve') {
       await createNotification(request.employee_id, `Your overtime request for ${request.date} has been approved.${suffix}`);
@@ -8708,7 +8801,7 @@ async function handleRequest(req, res) {
       await logAdminAction(user.username, 'reject', 'overtime_request', id, summary, request.employee_id);
       await createNotification(request.employee_id, `Your overtime request for ${request.date} has been rejected.${suffix} You can apply again from the Overtime page.`);
     }
-    res.writeHead(302, { Location: '/overtime' });
+    res.writeHead(302, { Location: backTo(form, '/overtime') });
     return res.end();
   }
 
@@ -8775,7 +8868,7 @@ async function handleRequest(req, res) {
     }
     const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
     const back = isDate(form.from) && isDate(form.to) ? `?from=${form.from}&to=${form.to}` : '';
-    res.writeHead(303, { Location: `/admin/deviations${back}` });
+    res.writeHead(303, { Location: backTo(form, `/admin/deviations${back}`) });
     return res.end();
   }
 
@@ -8817,15 +8910,15 @@ async function handleRequest(req, res) {
     const trip = await db.prepare('SELECT * FROM field_trips WHERE id = ?').get(id);
     if (!trip) { res.writeHead(404); return res.end('Unknown field trip'); }
     const decision = readDecision(form);
-    if (decision.error) return sendDecisionError(res, user, decision.error, '/field-trip', 'field-trip');
-    if (isOwnRequest(user, trip.employee_id)) return sendOwnRequest(res, user, '/field-trip', 'field-trip');
+    if (decision.error) return sendDecisionError(res, user, decision.error, backTo(form, '/field-trip'), 'field-trip');
+    if (isOwnRequest(user, trip.employee_id)) return sendOwnRequest(res, user, backTo(form, '/field-trip'), 'field-trip');
 
     const suffix = decisionNoteSuffix(decision.note, user.username);
     const summary = `${trip.employee_id}: ${trip.date}, ${trip.distance_km}km${trip.amount != null ? ` (${formatInr(trip.amount)})` : ''} · ${decision.note}`;
     const described = tripSummaryText(trip);
 
     if (!(await claimDecision('field_trips', id, decision.action === 'approve' ? 'approved' : 'rejected', decision.note, user))) {
-      return sendAlreadyDecided(res, user, 'field_trips', id, decision.note, '/field-trip', 'field-trip');
+      return sendAlreadyDecided(res, user, 'field_trips', id, decision.note, backTo(form, '/field-trip'), 'field-trip');
     }
     if (decision.action === 'approve') {
       await createNotification(trip.employee_id, `Your field trip on ${trip.date} (${described}) has been approved for reimbursement.${suffix}`);
@@ -8834,7 +8927,7 @@ async function handleRequest(req, res) {
       await createNotification(trip.employee_id, `Your field trip on ${trip.date} (${described}) was not approved for reimbursement.${suffix} You can submit it again from the Field Trips page.`);
       await logAdminAction(user.username, 'reject', 'field_trip', id, summary, trip.employee_id);
     }
-    res.writeHead(302, { Location: '/field-trip' });
+    res.writeHead(302, { Location: backTo(form, '/field-trip') });
     return res.end();
   }
 
@@ -9057,7 +9150,7 @@ async function handleRequest(req, res) {
     const form = await readFormBody(req);
     if (form.decision !== 'approve' && form.decision !== 'decline') { res.writeHead(400); return res.end('Unknown decision'); }
     await decideEmailApproval(req, user, Number(form.id), form.decision === 'approve');
-    res.writeHead(302, { Location: '/admin/employee-registration' });
+    res.writeHead(302, { Location: backTo(form, '/admin/employee-registration') });
     return res.end();
   }
 
