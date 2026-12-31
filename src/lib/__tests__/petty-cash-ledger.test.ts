@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLedger, ledgerMonth, ledgerPeople, ledgerTotals, slipForNewLine, unexplained } from "@/lib/petty-cash-ledger";
+import { deskLine, buildLedger, ledgerMonth, ledgerPeople, ledgerTotals, slipForNewLine, unexplained } from "@/lib/petty-cash-ledger";
 import { needsSpendApproval, type PcSlip, type PcSlipLine, type PcLineStatus } from "@/lib/petty-cash-slips";
 
 const line = (amount: number, status: PcLineStatus, created_at = "2026-12-02T05:00:00Z", id = `${amount}-${status}`) =>
@@ -74,5 +74,22 @@ describe("needsSpendApproval", () => {
     expect(needsSpendApproval({ ...spend, task_spend_pr_id: "pr" }, "cash", 5000)).toBe(false);
     expect(needsSpendApproval({ ...spend, approved_at: "2026-12-31" }, "cash", 5000)).toBe(false);
     expect(needsSpendApproval(spend, "box", 5000)).toBe(false);
+  });
+});
+
+describe("deskLine", () => {
+  const lines = [
+    { status: "sent", amount: 100 }, { status: "sent", amount: 6000, needs_approval: true }, { status: "accepted", amount: 50 },
+  ];
+  const slips = [{ lines }] as unknown as Parameters<typeof deskLine>[1];
+  const booking = [{ amount: 590, handover_requested_at: null }, { amount: 10, handover_requested_at: "2026-12-31" }];
+
+  it("adds booking cash to what they hold and splits what is waiting", () => {
+    expect(deskLine(1200, slips, booking)).toMatchObject({
+      onHand: 1800, petty: 1200, bookingCash: 600, owed: 0, toApprove: 1, toApproveAmount: 100, toReceive: 1, withAdmin: 1,
+    });
+  });
+  it("shows money we owe apart from cash held", () => {
+    expect(deskLine(-750, [], booking)).toMatchObject({ onHand: 600, petty: 0, owed: 750 });
   });
 });

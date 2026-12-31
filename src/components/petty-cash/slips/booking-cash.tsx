@@ -20,7 +20,7 @@ interface Item {
 }
 interface BookingCash { items: Item[]; box_opened_at: string | null; viewer: { id: string; role: string } }
 
-const useBookingCash = (all: boolean) => useFetch<BookingCash | null>("/api/petty-cash/booking-cash", {
+export const useBookingCash = (all: boolean) => useFetch<BookingCash | null>("/api/petty-cash/booking-cash", {
   params: all ? { scope: "all" } : {},
   initialData: null,
   select: (json) => json as unknown as BookingCash,

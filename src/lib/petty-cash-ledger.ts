@@ -96,3 +96,23 @@ export function slipForNewLine(slips: PcSlip[], returning = false): PcSlip | nul
   if (holding || returning) return holding ?? null;
   return open.find((s) => s.kind === "claim") ?? null;
 }
+
+/**
+ * What a closed line on the Cash desk says about one person: the notes they hold now (company cash
+ * plus booking cash, which cannot be spent) and what is waiting for Accounts to act on.
+ */
+export function deskLine(
+  balance: number, slips: PcSlip[], booking: { amount: number; handover_requested_at: string | null }[],
+) {
+  const sent = slips.flatMap((s) => s.lines).filter((l) => l.status === "sent");
+  const approve = sent.filter((l) => !l.needs_approval);
+  const total = (list: { amount: number }[]) => paise(list.reduce((t, l) => t + Number(l.amount), 0));
+  const petty = Math.max(0, balance);
+  const bookingCash = total(booking);
+  return {
+    petty, bookingCash, onHand: paise(petty + bookingCash), owed: Math.max(0, -balance),
+    toApprove: approve.length, toApproveAmount: total(approve),
+    toReceive: booking.filter((b) => b.handover_requested_at).length,
+    withAdmin: sent.length - approve.length,
+  };
+}

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { canHandleCash } from "@/lib/petty-cash-slips";
+import { canGiveCash } from "@/lib/petty-cash-slips";
 import { rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
@@ -15,12 +15,12 @@ const schema = z.object({
 export async function POST(request: NextRequest) {
   const ctx = await slipContext();
   if (ctx instanceof NextResponse) return ctx;
-  if (!canHandleCash(ctx.user.role)) return NextResponse.json({ error: "Only Accounts or Admin count the box." }, { status: 403 });
+  if (!canGiveCash(ctx.user.role)) return NextResponse.json({ error: "Only Accounts count the box. They hold it." }, { status: 403 });
   const parsed = schema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
 
   const { data, error } = await ctx.admin.rpc("pc_box_count", {
-    p_counted: parsed.data.counted, p_reason: parsed.data.reason ?? null, p_user: ctx.user.id, p_is_admin: ctx.user.role === "admin",
+    p_counted: parsed.data.counted, p_reason: parsed.data.reason ?? null, p_user: ctx.user.id, p_is_admin: false,
   });
   if (error?.code === "23505") return NextResponse.json({ error: "A count is already waiting for admin. It has to be decided first." }, { status: 409 });
   if (error) return rpcError(error.message);

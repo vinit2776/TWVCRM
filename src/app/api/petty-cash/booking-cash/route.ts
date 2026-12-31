@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { canHandleCash } from "@/lib/petty-cash-slips";
+import { canGiveCash, canHandleCash } from "@/lib/petty-cash-slips";
 import { rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
@@ -40,6 +40,10 @@ export async function POST(request: NextRequest) {
   const body = parsed.data;
   if (body.action !== "hand" && !canHandleCash(ctx.user.role)) {
     return NextResponse.json({ error: "Only Accounts or Admin can do this." }, { status: 403 });
+  }
+
+  if (body.action === "deposit" && !canGiveCash(ctx.user.role)) {
+    return NextResponse.json({ error: "Only Accounts can deposit box cash. They hold it." }, { status: 403 });
   }
 
   if (body.action === "hand") {
