@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
+import { canGiveCash, amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFigures, type PcSlip } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
@@ -46,8 +46,12 @@ export function CashDesk() {
           // A plain link so the page reloads and shows the tab, which Accounts otherwise does not see.
           <a className="mr-auto text-sm underline text-muted-foreground" href="/petty-cash?tab=my-cash">Paid with your own money? Claim it</a>
         )}
-        <Button variant="outline" onClick={() => setSpending(true)}>Spend from box</Button>
-        <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
+        {canGiveCash(data.viewer.role) && (
+          <>
+            <Button variant="outline" onClick={() => setSpending(true)}>Spend from box</Button>
+            <Button onClick={() => setGiving(true)}><Plus className="h-4 w-4 mr-1" />Give petty cash</Button>
+          </>
+        )}
       </div>
       <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
@@ -215,7 +219,7 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
 
   return (
     <Card>
-      <CardHeader className="pb-2"><CardTitle className="text-base">Approved by admin — hand over now ({slips.length})</CardTitle></CardHeader>
+      <CardHeader className="pb-2"><CardTitle className="text-base">Approved by admin — {canGiveCash(data.viewer.role) ? "hand over now" : "for Accounts to hand over"} ({slips.length})</CardTitle></CardHeader>
       <CardContent className="divide-y">
         {slips.map((s) => (
           <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
@@ -228,7 +232,9 @@ function Ready({ slips, data, onChanged }: { slips: PcSlip[]; data: SlipsRespons
               {s.method !== "cash" && (
                 <Input className="h-8 w-44" placeholder="Transaction reference" value={refs[s.id] ?? ""} onChange={(e) => setRefs({ ...refs, [s.id]: e.target.value })} />
               )}
-              {s.person_id === data.viewer.id ? (
+              {!canGiveCash(data.viewer.role) ? (
+                <span className="text-xs text-muted-foreground">Accounts hands this over.</span>
+              ) : s.person_id === data.viewer.id ? (
                 <span className="text-xs text-muted-foreground">This is for you, so someone else must hand it over.</span>
               ) : (
                 <Button size="sm" disabled={s.method !== "cash" && !refs[s.id]?.trim()}
