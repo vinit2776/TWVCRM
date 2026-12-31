@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotification, createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { PC_SLIP_METHODS, canHandleCash, todayIST, addDays } from "@/lib/petty-cash-slips";
+import { PC_SLIP_METHODS, canGiveCash, canHandleCash, todayIST, addDays } from "@/lib/petty-cash-slips";
 import { loadSlips, rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
@@ -44,7 +44,7 @@ const giveSchema = z.object({
 export async function POST(request: NextRequest) {
   const ctx = await slipContext();
   if (ctx instanceof NextResponse) return ctx;
-  if (!canHandleCash(ctx.user.role)) return NextResponse.json({ error: "Only Accounts or Admin can give petty cash." }, { status: 403 });
+  if (!canGiveCash(ctx.user.role)) return NextResponse.json({ error: "Only Accounts can give petty cash. They hold the cash." }, { status: 403 });
 
   const parsed = giveSchema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });

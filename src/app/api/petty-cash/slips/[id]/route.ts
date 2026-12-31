@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { createNotification, createNotificationsForUsers } from "@/lib/in-app-notifications";
-import { PC_SLIP_METHODS, amountOwed, canDecideSlip, canHandleCash, slipFigures, todayIST, addDays } from "@/lib/petty-cash-slips";
+import { PC_SLIP_METHODS, amountOwed, canDecideSlip, canGiveCash, canHandleCash, slipFigures, todayIST, addDays } from "@/lib/petty-cash-slips";
 import { loadSlip, rpcError, slipContext, usersWithRole } from "@/lib/petty-cash-slips-server";
 import { formatCurrency } from "@/lib/utils";
 
@@ -136,6 +136,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   }
 
   if (body.action === "hand") {
+    if (!canGiveCash(user.role)) return NextResponse.json({ error: "Only Accounts can hand over cash. They hold it." }, { status: 403 });
     const due = addDays(todayIST(), ctx.settings.dueDays);
     const { error } = await admin.rpc("pc_hand_slip", { p_slip_id: id, p_user: user.id, p_reference: body.reference || null, p_due_date: due });
     if (error) return rpcError(error.message);

@@ -112,7 +112,7 @@ export function BoxSpends({ slips, onChanged, emptyText }: { slips: PcSlip[]; on
   return (
     <Card>
       <CardContent className="divide-y pt-4">
-        {spends.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{emptyText ?? "Nothing has been spent straight from the box. Use Spend from box above."}</p>}
+        {spends.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{emptyText ?? "Nothing has been spent straight from the box."}</p>}
         {spends.map((s) => {
           const line = s.lines[0];
           const dead = s.status === "cancelled" || s.status === "rejected";

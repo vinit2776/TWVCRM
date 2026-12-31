@@ -1581,7 +1581,7 @@ export const HELP_CONTENT: HelpContentData = {
         {
           title: "Cash desk (Accounts and Admin)",
           steps: [
-            { step: 1, title: "Give petty cash or spend from the box", description: "Use \"Give petty cash\" for money handed to a person, and \"Spend from box\" for something paid straight out of the box." },
+            { step: 1, title: "Give petty cash or spend from the box", description: "Accounts holds the cash, so only they see these: \"Give petty cash\" for money handed to a person, and \"Spend from box\" for something paid straight out of the box. Admin approves and checks." },
             { step: 2, title: "Check submitted lines", description: "Open To check. Accept each line under an accounting head, or send it back with a reason." },
             { step: 3, title: "Post in Tally", description: "Enter the Tally voucher number against accepted lines." },
             { step: 4, title: "Count the box", description: "Count the notes and enter the figure. A difference found by Accounts waits for an admin." },
