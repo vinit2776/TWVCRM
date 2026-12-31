@@ -102,6 +102,9 @@ export async function POST(request: NextRequest) {
   const isBoxBill = line.slip.kind === "box" && canHandleCash(dbUser.role) && !["cancelled", "rejected"].includes(line.slip.status);
   const allowed = isBoxBill ? { ok: true as const } : canEditLines(dbUser.role, dbUser.id, line.slip);
   if (!allowed.ok) return NextResponse.json({ error: allowed.reason }, { status: 403 });
+  if (line.status === "sent_back") {
+    return NextResponse.json({ error: "A rejected line is kept as it was. Use it again, then add to the copy." }, { status: 409 });
+  }
   const slipId = line.slip.id;
 
   const admin = createAdminClient();

@@ -26,11 +26,11 @@ describe("slipLifecycle for the person", () => {
     expect(waiting.turn).toBe("wait");
   });
 
-  it("goes back to Submit when a line is sent back, with the reason", () => {
+  it("asks to add again when a line is rejected, with the reason", () => {
     const l = me({ ...confirmed, lines: [line("sent_back", 260, { review_note: "Photo not readable" })] });
-    expect(l.turn).toBe("back");
+    expect(l.turn).toBe("you");
     expect(l.next).toContain("Photo not readable");
-    expect(current(l)).toBe("Submit");
+    expect(current(l)).toBe("Add spends");
   });
 
   it("asks for the rest when only part was submitted", () => {

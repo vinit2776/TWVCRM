@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Paperclip } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { AttachmentDialog } from "@/components/petty-cash/attachments";
 import { useFetch } from "@/hooks/use-fetch";
 import {
   PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, PC_NO_BILL_FLAG_AMOUNT, PC_SLIP_METHOD_LABELS,
-  amountOwed, canEditLines, slipFigures, type PcLineKind, type PcSlip, type PcSlipLine,
+  amountOwed, canEditLines, canHandleCash, slipFigures, type PcLineKind, type PcSlip, type PcSlipLine,
 } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
@@ -22,6 +22,16 @@ export interface SlipsResponse {
   slips: PcSlip[];
   budget?: { limit: number; used: number };
   people?: SlipPerson[];
+}
+
+/** Fetch again when `version` changes: something else on the page changed the data. */
+export function useRefetchOn(version: unknown, refetch: () => void) {
+  const seen = useRef(version);
+  useEffect(() => {
+    if (seen.current === version) return;
+    seen.current = version;
+    refetch();
+  }, [version, refetch]);
 }
 
 export function useSlips(scope: "mine" | "all") {
@@ -128,13 +138,35 @@ export function slipSubtitle(slip: PcSlip): string {
   return `${slip.slip_number} · given ${formatDate(slip.given_at)} by ${slip.given_by_name ?? "Accounts"} ${how} · submit bills by ${formatDate(slip.due_date)}`;
 }
 
+/** A rejected line stays as it is; this copies it, bill included, into a new unsent one. */
+export function UseAgain({ slip, line, viewer, onChanged }: { slip: PcSlip; line: PcSlipLine; viewer: SlipViewer; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  if (line.status !== "sent_back" || (slip.person_id !== viewer.id && !canHandleCash(viewer.role))) return null;
+  if (line.reused) return <p className="text-xs text-muted-foreground">Already used again.</p>;
+  return (
+    <Button size="sm" variant="outline" className="mt-1 h-7 text-xs" disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        const { toast } = await import("sonner");
+        try {
+          await send(`/api/petty-cash/slips/${slip.id}/lines/${line.id}/reuse`, "POST");
+          toast.success("Copied as a new entry. Change nothing or add what was missing, then send it.");
+          onChanged();
+        } catch (e) { toast.error(e instanceof Error ? e.message : "Could not use it again"); }
+        finally { setBusy(false); }
+      }}>
+      {line.attachment_count > 0 ? "Use again (keeps the bill)" : "Use again"}
+    </Button>
+  );
+}
+
 /** The lines on a slip, each with its proof and, when allowed, Remove. */
 export function SlipLines({
   slip, viewer, onChanged,
 }: { slip: PcSlip; viewer: SlipViewer; onChanged: () => void }) {
   const [proofOf, setProofOf] = useState<PcSlipLine | null>(null);
   const editable = canEditLines(viewer.role, viewer.id, slip).ok;
-  const open = (l: PcSlipLine) => editable && (l.status === "draft" || l.status === "sent_back");
+  const open = (l: PcSlipLine) => editable && l.status === "draft";
 
   const remove = async (l: PcSlipLine) => {
     if (!window.confirm(`Remove "${l.description}" (${formatCurrency(l.amount)})?`)) return;
@@ -166,7 +198,10 @@ export function SlipLines({
             {(l.kind === "bill" || l.kind === "payment_proof") && l.attachment_count === 0 && (
               <p className="text-xs text-amber-700">No photo attached. Press &quot;Add photo&quot; to attach it.</p>
             )}
-            {l.review_note && l.status === "sent_back" && <p className="text-xs text-red-600">Accounts says: {l.review_note}</p>}
+            {l.status === "sent_back" && (
+              <p className="text-xs text-red-600">Rejected because: {l.review_note ?? "no reason recorded"}</p>
+            )}
+            <UseAgain slip={slip} line={l} viewer={viewer} onChanged={onChanged} />
             {(l.kind === "bill" || l.kind === "payment_proof") && (
               <Button size="sm" variant="ghost" className="h-7 px-1 text-xs" onClick={() => setProofOf(l)}>
                 <Paperclip className="h-3 w-3 mr-1" />

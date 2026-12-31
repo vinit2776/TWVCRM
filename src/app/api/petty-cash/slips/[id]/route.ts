@@ -74,7 +74,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   // A claim the person opened and no longer wants: allowed while nothing has been sent.
   if (body.action === "cancel" && slip.kind === "claim") {
     if (slip.person_id !== user.id && !handler) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
-    if (slip.status !== "with_person" || slip.lines.some((l) => l.status === "sent" || l.status === "accepted")) {
+    if (slip.status !== "with_person" || slip.lines.some((l) => l.status !== "draft")) {
       return NextResponse.json({ error: "Only a claim that has not been sent can be cancelled." }, { status: 409 });
     }
     await admin.from("petty_cash_slips").update({ status: "cancelled" }).eq("id", id);

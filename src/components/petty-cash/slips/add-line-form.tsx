@@ -18,10 +18,10 @@ const CHOICES: { kind: PcLineKind; label: string }[] = [
 ];
 
 /** One spend (or money going back) on a slip. Saved as "not sent" until the person sends it. */
-export function AddLineForm({ slip, confirmFirst, onDone, onClose }: {
-  slip: PcSlip; confirmFirst: boolean; onDone: () => void; onClose: () => void;
+export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind = "bill" }: {
+  slip: PcSlip; initialKind?: PcLineKind; confirmFirst: boolean; onDone: () => void; onClose: () => void;
 }) {
-  const [kind, setKind] = useState<PcLineKind>("bill");
+  const [kind, setKind] = useState<PcLineKind>(initialKind);
   const [amount, setAmount] = useState("");
   const [what, setWhat] = useState("");
   const [why, setWhy] = useState("");

@@ -27,7 +27,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (confirming && !body.data.received) {
     return NextResponse.json({ error: `Confirm you received ${formatCurrency(slip.amount)} before submitting.` }, { status: 409 });
   }
-  if (!slip.lines.some((l) => l.status === "draft" || l.status === "sent_back")) {
+  if (!slip.lines.some((l) => l.status === "draft")) {
     return NextResponse.json({ error: "Add at least one line before sending." }, { status: 400 });
   }
   if (confirming) {
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const { data: sent, error } = await ctx.admin.from("petty_cash_slip_lines")
     .update({ status: "sent", sent_at: new Date().toISOString() })
-    .eq("slip_id", id).in("status", ["draft", "sent_back"]).select("amount");
+    .eq("slip_id", id).eq("status", "draft").select("amount");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!sent?.length) return NextResponse.json({ error: "Add at least one line before sending." }, { status: 400 });
 

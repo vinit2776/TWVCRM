@@ -21,7 +21,7 @@ export function SlipCard({
   const confirmFirst = needsReceiptConfirm(slip, viewer.id);
   // Someone reading their own slip sees the staff steps, even if they also work the cash desk.
   const life = slipLifecycle(slip, !mine && canHandleCash(viewer.role) && slip.person_id !== viewer.id, today);
-  const unsent = slip.lines.filter((l) => l.status === "draft" || l.status === "sent_back");
+  const unsent = slip.lines.filter((l) => l.status === "draft");
 
   // The Submit bar sits at the bottom of the screen, so it sticks only once the steps are in the
   // upper half (or above it) and it cannot cover them.
@@ -89,7 +89,7 @@ export function SlipCard({
             <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
               {slip.kind === "claim" ? "+ Add what was paid for" : "+ Add what was spent or returned"}
             </Button>
-            {slip.kind === "claim" && !slip.lines.some((l) => l.status === "sent" || l.status === "accepted") && (
+            {slip.kind === "claim" && !slip.lines.some((l) => l.status !== "draft") && (
               <Button size="sm" variant="ghost" disabled={busy}
                 onClick={() => window.confirm("Cancel this claim?") && run(() => send(`/api/petty-cash/slips/${slip.id}`, "PATCH", { action: "cancel" }), "Claim cancelled.")}>
                 Cancel claim
