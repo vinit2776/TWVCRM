@@ -2225,7 +2225,7 @@ function OtherReminderHistoryDialog({ row, onClose }: {
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>Reminder history — {row.reference}</DialogTitle>
         </DialogHeader>
