@@ -446,7 +446,7 @@ test('no email: they add one, verify it, and it does nothing until a manager app
 
   const boss = await bossBrowser();
   assert.match((await boss.get('/dashboard')).html, /Emails waiting for approval \(1\)[\s\S]*mine@example\.com/);
-  assert.match((await boss.get('/admin/employee-registration')).html, /Employee Registration \(1\)/);
+  assert.match((await boss.get('/people')).html, /login codes, leavers \(1\)/);
   mail = [];
   await boss.post('/admin/employee/email-approval', { id, decision: 'approve' });
   assert.equal((await employee('EMP-003')).confirmed_email, 'mine@example.com');
