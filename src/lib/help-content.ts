@@ -1553,15 +1553,15 @@ export const HELP_CONTENT: HelpContentData = {
           steps: [
             { step: 1, title: "Confirm you got it", description: "Go to Petty Cash → My spends and tap \"Yes, I received\". If you skip this, adding your first spend confirms it." },
             { step: 2, title: "Add what you spent", description: "Press \"+ Add what was spent or returned\" for each bill, spend without a bill, or cash handed back. Attach a photo where you have one." },
-            { step: 3, title: "Submit to Accounts", description: "Press Submit. Accounts checks only what you have submitted.", hint: "Do this by the date shown on the slip." },
-            { step: 4, title: "If a line is rejected", description: "The reason is shown on it and the line stays on record. Press Use again to copy it, bill included, into a new entry, then submit that." },
+            { step: 3, title: "It goes to Accounts", description: "Adding it sends it to Accounts straight away. Press Submit only if a line shows as Not sent.", hint: "Add everything by the date shown on the slip." },
+            { step: 4, title: "If a line is rejected", description: "The reason is shown on it and the line stays on record. Press Use again to copy it, bill included, into a new entry, then press Submit." },
           ],
         },
         {
           title: "When you paid with your own money",
           steps: [
             { step: 1, title: "Claim it", description: "Go to Petty Cash → My spends and press \"+ Claim what I paid\"." },
-            { step: 2, title: "Add the bills and submit", description: "Accounts checks them and pays you back." },
+            { step: 2, title: "Add the bills", description: "Each one goes to Accounts, which checks it and pays you back." },
           ],
         },
         {

@@ -301,7 +301,7 @@ function SpendItem({
                 <li key={e.id}>
                   Company cash <Link href="/petty-cash" className="font-mono underline">{e.entry_number}</Link> · {formatCurrency(e.amount)} ·{" "}
                   {e.slip === "accepted" ? "bill accepted by Accounts" : e.slip === "sent" ? "waiting for Accounts to check"
-                    : e.slip === "sent_back" ? <span className="text-red-700">sent back — {e.rejection_note}. <Link href="/petty-cash?tab=my-cash" className="underline">Fix it on My spends</Link></span>
+                    : e.slip === "sent_back" ? <span className="text-red-700">rejected: {e.rejection_note}. <Link href="/petty-cash?tab=my-cash" className="underline">Use it again on My spends</Link></span>
                     : <>not submitted yet. <Link href="/petty-cash?tab=my-cash" className="underline">Submit it on My spends</Link></>}
                 </li>
               );

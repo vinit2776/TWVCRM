@@ -146,7 +146,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
       ))}
       {overdue.map(({ s, f }) => (
         <p key={s.id} className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
-          {formatCurrency(f.toSend)} from {formatDate(s.given_at!)} was due by {formatDate(s.due_date)}. Add the expense or return the cash, then submit.
+          {formatCurrency(f.toSend)} from {formatDate(s.given_at!)} was due by {formatDate(s.due_date)}. Add the expense or return the cash.
         </p>
       ))}
 
@@ -208,7 +208,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{adding?.kind === "return" ? "Return cash" : "Add expense"}</DialogTitle>
-            <DialogDescription>It is saved as not sent until you submit it.</DialogDescription>
+            <DialogDescription>It goes to Accounts as soon as you send it, and cannot be edited after that.</DialogDescription>
           </DialogHeader>
           {addingSlip ? (
             <AddLineForm slip={addingSlip} initialKind={adding!.kind} confirmFirst={needsReceiptConfirm(addingSlip, viewer.id)}

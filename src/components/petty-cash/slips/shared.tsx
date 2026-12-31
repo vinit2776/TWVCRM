@@ -25,6 +25,16 @@ export interface SlipsResponse {
 }
 
 /** Fetch again when `version` changes: something else on the page changed the data. */
+/** Sends a just-added line to Accounts. False when it stays unsent, so the person can press Submit. */
+export async function sendLine(slipId: string, lineId: string, received: boolean) {
+  try {
+    await send(`/api/petty-cash/slips/${slipId}/send`, "POST", { line_id: lineId, received });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function useRefetchOn(version: unknown, refetch: () => void) {
   const seen = useRef(version);
   useEffect(() => {

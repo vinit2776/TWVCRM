@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { AttachmentPicker, uploadAttachments } from "@/components/petty-cash/attachments";
-import { send } from "@/components/petty-cash/slips/shared";
+import { send, sendLine } from "@/components/petty-cash/slips/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -52,8 +52,9 @@ export function UseCashForm({ prId, prNumber, remaining, defaultDescription, sli
         received: !!chosen?.confirm_receipt,
       });
       const failed = files.length ? await uploadAttachments(files, { slipLineId: data.id }) : 0;
-      if (failed) toast.warning("Added, but the photo did not upload. Add it on My spends.");
-      else toast.success("Added. Now press Submit on My spends so Accounts can check it.");
+      if (failed) toast.warning("Saved but not sent: the photo did not upload. Add it on My spends, then press Submit.");
+      else if (await sendLine(slipId, data.id, !!chosen?.confirm_receipt)) toast.success("Sent to Accounts.");
+      else toast.warning("Saved but not sent. Press Submit on My spends.");
       await onSaved();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Could not add it"); }
     finally { setSaving(false); }
