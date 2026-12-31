@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { useFetch } from "@/hooks/use-fetch";
 import { buildLedger, ledgerMonth, ledgerTotals, monthOf, slipForNewLine, type LedgerRow } from "@/lib/petty-cash-ledger";
 import {
-  PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, canEditLines, canReview, needsReceiptConfirm, notAcknowledged, slipFigures,
+  PC_LINE_KIND_LABELS, PC_LINE_STATUS_LABELS, canEditLines, canHandleCash, canReview, needsReceiptConfirm, notAcknowledged, slipFigures,
   type PcLineKind, type PcSlip,
 } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -77,6 +77,8 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
   const overdue = slips.map((s) => ({ s, f: slipFigures(s, today) })).filter((x) => x.f.overdue);
   const addingSlip = slips.find((s) => s.id === adding?.slipId) ?? null;
   const cashInHand = !!slipForNewLine(slips, true);
+  // Accounts may enter for someone, on cash that person already has or a claim they opened.
+  const canAdd = mine || (canHandleCash(viewer.role) && !!slipForNewLine(slips));
 
   const changed = () => { refetch(); onChanged?.(); };
   const run = async (fn: () => Promise<unknown>, done: string) => {
@@ -125,9 +127,9 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
           <p className="text-3xl font-bold">{formatCurrency(Math.abs(totals.balance))}</p>
           <p className="text-xs text-muted-foreground">{balanceWords(totals.balance, mine)}</p>
         </div>
-        {mine && (
+        {canAdd && (
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => startAdding("bill")}>+ Add expense</Button>
+            <Button variant={mine ? "default" : "outline"} disabled={busy} onClick={() => startAdding("bill")}>{mine ? "+ Add expense" : "+ Add expense for them"}</Button>
             {cashInHand && <Button variant="outline" disabled={busy} onClick={() => startAdding("return")}>Return cash</Button>}
           </div>
         )}
@@ -162,7 +164,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Date</TableHead><TableHead>Particulars</TableHead>
+              <TableHead>Date</TableHead><TableHead>Particulars</TableHead><TableHead>Status</TableHead>
               <TableHead className="text-right">Debit (given)</TableHead>
               <TableHead className="text-right">Credit (spent/returned)</TableHead>
               <TableHead className="text-right">Balance</TableHead>
@@ -170,17 +172,17 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
           </TableHeader>
           <TableBody>
             <TableRow>
-              <TableCell /><TableCell className="text-muted-foreground">Balance brought forward</TableCell><TableCell /><TableCell />
+              <TableCell /><TableCell className="text-muted-foreground">Balance brought forward</TableCell><TableCell /><TableCell /><TableCell />
               <TableCell className="text-right tabular-nums">{signed(page.opening)}</TableCell>
             </TableRow>
             {page.rows.map((r) => <Row key={r.key} row={r} mine={mine} viewer={viewer} onOpen={() => setOpenKey(r.key)} />)}
             {page.rows.length === 0 && (
-              <TableRow><TableCell colSpan={5} className="py-6 text-center text-muted-foreground">Nothing in {monthLabel(shown)}.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="py-6 text-center text-muted-foreground">Nothing in {monthLabel(shown)}.</TableCell></TableRow>
             )}
           </TableBody>
           <TableFooter>
             <TableRow>
-              <TableCell /><TableCell>Total for the month</TableCell>
+              <TableCell /><TableCell>Total for the month</TableCell><TableCell />
               <TableCell className="text-right tabular-nums">{formatCurrency(pageTotals.debit)}</TableCell>
               <TableCell className="text-right tabular-nums">{formatCurrency(pageTotals.credit)}</TableCell>
               <TableCell className="text-right tabular-nums">{signed(page.rows.length ? page.rows[page.rows.length - 1].balance : page.opening)}</TableCell>
@@ -230,14 +232,16 @@ function Row({ row, mine, viewer, onOpen }: { row: LedgerRow; mine: boolean; vie
         <button type="button" className="text-left" onClick={onOpen}>
           {mine || line ? row.text : row.text.replace("to you", "to them")}
         </button>
-        {line && <Badge variant="secondary" className={`ml-2 text-xs ${STATUS_TONE[line.status]}`}>{PC_LINE_STATUS_LABELS[line.status]}</Badge>}
         {line && line.attachment_count > 0 && <Paperclip className="ml-1 inline h-3 w-3 text-muted-foreground" aria-label="Has a bill" />}
         {line?.head_name && line.status === "accepted" && <p className="text-xs text-muted-foreground">Head: {line.head_name}</p>}
         {!row.counted && <p className="text-xs text-red-700">Rejected because: {line?.review_note ?? "no reason recorded"} · not counted in the balance</p>}
         {!line && slip.kind === "cash" && slip.status === "with_person" && row.debit === slip.amount && (
           <p className="text-xs text-muted-foreground">Submit bills by {formatDate(slip.due_date)}</p>
         )}
-        {toReview && <p className="text-xs font-medium">Press to accept or reject</p>}
+        {toReview && <p className="text-xs font-medium">Press to approve or reject</p>}
+      </TableCell>
+      <TableCell className="whitespace-nowrap align-top">
+        {line && <Badge variant="secondary" className={`text-xs ${STATUS_TONE[line.status]}`}>{PC_LINE_STATUS_LABELS[line.status]}</Badge>}
       </TableCell>
       <TableCell className="text-right align-top tabular-nums">{row.debit ? formatCurrency(row.debit) : ""}</TableCell>
       <TableCell className={`text-right align-top tabular-nums ${row.counted ? "" : "line-through text-red-800"}`}>{row.credit ? formatCurrency(row.credit) : ""}</TableCell>

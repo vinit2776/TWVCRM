@@ -95,7 +95,7 @@ export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind =
       {(kind === "bill" || kind === "payment_proof") && (
         <AttachmentPicker files={files} onChange={setFiles}
           label={kind === "bill" ? "Photo or PDF of the bill" : "UPI or bank screenshot"}
-          help="You can add the line without it, but Accounts may send it back." />
+          help="You can add the line without it, but Accounts may reject it." />
       )}
       {confirmFirst && (
         <p className="text-sm text-amber-800">

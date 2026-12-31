@@ -89,11 +89,11 @@ export function SlipStatusChips({ slip, today }: { slip: PcSlip; today: string }
   if (slip.kind === "claim" && f.sent === 0 && f.draft === 0) return chip("Claim pending to send", "bg-gray-100 text-gray-700");
   return (
     <span className="inline-flex flex-wrap gap-1">
-      {f.draft > 0 && chip(`Pending to send ${formatCurrency(f.draft)}`, "bg-orange-100 text-orange-800")}
+      {f.draft > 0 && chip(`Not sent ${formatCurrency(f.draft)}`, "bg-orange-100 text-orange-800")}
       {f.overdue
         ? chip(`Overdue: ${formatCurrency(f.toSend)}`, "bg-red-100 text-red-800")
         : f.toSend > 0 && chip("Waiting on staff", "bg-amber-100 text-amber-800")}
-      {f.sent > 0 && chip(`Sent to Accounts ${formatCurrency(f.sent)}`, "bg-blue-100 text-blue-800")}
+      {f.sent > 0 && chip(`Not approved yet ${formatCurrency(f.sent)}`, "bg-blue-100 text-blue-800")}
     </span>
   );
 }

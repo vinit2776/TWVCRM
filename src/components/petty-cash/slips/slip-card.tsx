@@ -101,7 +101,7 @@ export function SlipCard({
         {editable && !adding && unsent.length > 0 && (
           <div className={cn("rounded-md border-2 border-orange-500 bg-orange-50 p-3 space-y-2", pastSteps && "sticky bottom-0 z-10 shadow-md")}>
             <p className="text-sm text-orange-900">
-              <strong>Pending to send.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
+              <strong>Not sent.</strong> Accounts will not check {unsent.length === 1 ? "this item" : "these items"} until {mine ? "you press" : "someone presses"} Submit.
               {confirmFirst && ` Submitting also confirms you received ${formatCurrency(slip.amount)}. If you did not, do not submit: tell Accounts.`}
             </p>
             <Button className="w-full h-auto whitespace-normal py-2" disabled={busy}

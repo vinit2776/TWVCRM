@@ -81,7 +81,7 @@ export function slipLifecycle(slip: PcSlip, handler: boolean, today: string): Li
     } else {
       at = "check"; turn = waitFor(handler);
       next = handler
-        ? "Open To check: accept each line under a head, or send it back."
+        ? "Open To check: approve each line under a head, or reject it."
         : "Nothing to do. Accounts is checking what you submitted.";
     }
   } else if (slip.status === "to_repay") {
@@ -90,7 +90,7 @@ export function slipLifecycle(slip: PcSlip, handler: boolean, today: string): Li
     else next = handler ? `Pay ${person} back ${formatCurrency(owed)} from Acc Payables.` : `Accounts will pay you back ${formatCurrency(owed)}.`;
   } else if (handler && unposted.length) {
     at = "tally"; turn = "you";
-    next = "Accepted. Enter it in Tally and record the voucher number.";
+    next = "Approved. Enter it in Tally and record the voucher number.";
   } else {
     next = "All accounted for. Nothing more to do.";
   }

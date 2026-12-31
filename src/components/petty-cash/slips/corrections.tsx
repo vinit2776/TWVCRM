@@ -82,7 +82,7 @@ export function ReopenLine({ slip, line, viewer, onChanged }: {
     <WithReason
       label="Reopen"
       title="Reopen this line"
-      description={`"${line.description}" goes back to To check, where you can choose another head or send it back.`}
+      description={`"${line.description}" goes back to To check, where you can choose another head or reject it.`}
       confirm="Reopen" placeholder="e.g. Wrong accounting head"
       url={`/api/petty-cash/slips/${slip.id}/lines/${line.id}/reopen`} method="POST" body={{}}
       done="Reopened. It is under To check." onChanged={onChanged}

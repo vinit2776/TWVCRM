@@ -51,7 +51,7 @@ export function CashDesk() {
       <PettySearch scope="all" version={data} onChanged={refetch} />
       <BoxCard viewer={data.viewer} version={data} />
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Pending to send. Chase these." />
+        <Stat label="Waiting on staff" value={total((x) => x.f.toSend)} note="Not sent yet. Chase these." />
         <Stat label="Waiting on Accounts" value={total((x) => x.f.sent)} note="Sent. Check them, do not chase." tone="text-blue-700" />
         <Stat label="Overdue from staff" value={overdue.reduce((t, x) => t + x.f.toSend, 0)} note={`${overdue.length} slip${overdue.length === 1 ? "" : "s"} past the date`} tone="text-red-600" />
       </div>

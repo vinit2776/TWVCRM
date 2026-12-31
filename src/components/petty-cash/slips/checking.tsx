@@ -75,8 +75,8 @@ export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSl
         </select>
       )}
       <div className="flex gap-2">
-        <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Accepted.")}>
-          {isReturn ? "I received this money back" : "Accept"}
+        <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Approved.")}>
+          {isReturn ? "I received this money back" : "Approve"}
         </Button>
         <Button size="sm" variant="outline" className="text-red-600" disabled={busy} onClick={() => { setNote(""); setRejecting(true); }}>
           {isReturn ? "Not received" : "Reject"}
@@ -110,7 +110,7 @@ export function CheckQueue({ data, onChanged }: Props) {
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Accept each line under an accounting head, or reject it with a reason. A slip clears by itself once everything given is explained. Entering it in Tally comes afterwards.
+        Approve each line under an accounting head, or reject it with a reason. A slip clears by itself once everything given is explained. Entering it in Tally comes afterwards.
       </p>
       {waiting.map((slip) => {
         const allowed = canReview(data.viewer.role, data.viewer.id, slip);
@@ -138,7 +138,7 @@ export function CheckQueue({ data, onChanged }: Props) {
                     {(line.kind === "bill" || line.kind === "payment_proof") && (
                       line.attachment_count > 0
                         ? <Button size="sm" variant="outline" className="h-7 mt-1 text-xs" onClick={() => setProof(line)}><Paperclip className="h-3 w-3 mr-1" />Look at the {line.kind === "bill" ? "bill" : "screenshot"}</Button>
-                        : <p className="text-xs text-amber-700">Nothing is attached. Reject it and ask for the photo, or accept if you have seen it.</p>
+                        : <p className="text-xs text-amber-700">Nothing is attached. Reject it and ask for the photo, or approve if you have seen it.</p>
                     )}
                   </div>
                   {allowed.ok && <LineReview slip={slip} line={line} onChanged={onChanged} />}

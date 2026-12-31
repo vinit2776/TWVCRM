@@ -13,7 +13,7 @@ export const PC_LINE_KIND_LABELS: Record<PcLineKind, string> = {
 };
 export type PcLineStatus = "draft" | "sent" | "accepted" | "sent_back";
 export const PC_LINE_STATUS_LABELS: Record<PcLineStatus, string> = {
-  draft: "Pending to send", sent: "Sent to Accounts", accepted: "Accepted", sent_back: "Rejected",
+  draft: "Not sent", sent: "Not approved yet", accepted: "Approved", sent_back: "Rejected",
 };
 export const PC_NO_BILL_FLAG_AMOUNT = 500;
 
