@@ -338,6 +338,7 @@ interface GstEntry {
   gst_source: "statement" | "payment" | null;
   gst_invoice_number: string | null;
   gst_invoice_path: string | null;
+  tally_uploaded?: boolean;
   gst_invoice_status: string | null;
   gst_invoice_sent_at: string | null;
   gst_invoice_sent_to: string | null;
@@ -1305,7 +1306,7 @@ function BillingPageInner() {
           {summaryLoading ? (
             <TableSkeleton />
           ) : (
-            <GstInvoiceEntry entries={gstEntries} onRefresh={fetchData} />
+            <GstInvoiceEntry entries={gstEntries} userRole={userRole} onRefresh={fetchData} />
           )}
         </TabsContent>
 

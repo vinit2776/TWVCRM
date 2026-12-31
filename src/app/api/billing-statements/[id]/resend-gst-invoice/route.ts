@@ -7,6 +7,7 @@ import { buildGstInvoiceEmail, gstInvoiceFilename } from "@/lib/gst-invoice-emai
 import { logCommunication } from "@/lib/communications-log";
 import type { SendPreview } from "@/lib/send-preview";
 import { canResendGst } from "@/lib/gst-resend";
+import { gstInvoiceWhatsAppPreview, sendGstInvoiceWhatsApp } from "@/lib/gst-invoice-whatsapp";
 
 /**
  * POST /api/billing-statements/[id]/resend-gst-invoice
@@ -16,7 +17,8 @@ import { canResendGst } from "@/lib/gst-resend";
  * explicit resend is intentional. Logs every attempt (success or failure)
  * to audit_trail.
  *
- * With { preview: true } it returns the email it would send and does nothing else.
+ * With { send_via_whatsapp: true } it also sends the PDF by WhatsApp, if the lead has a number.
+ * With { preview: true } it returns what it would send and does nothing else.
  */
 export const dynamic = "force-dynamic";
 
@@ -56,15 +58,15 @@ export async function POST(
       id, total_amount, payment_status, statement_number, period_start,
       contract:contracts!billing_statements_contract_id_fkey(
         contract_number,
-        lead:leads!contracts_lead_id_fkey(first_name, last_name, company, email, billing_emails)
+        lead:leads!contracts_lead_id_fkey(first_name, last_name, company, email, billing_emails, phone, mobile)
       ),
       proposal:proposals!billing_statements_proposal_id_fkey(
         proposal_number,
-        lead:leads!proposals_lead_id_fkey(first_name, last_name, company, email, billing_emails)
+        lead:leads!proposals_lead_id_fkey(first_name, last_name, company, email, billing_emails, phone, mobile)
       ),
       invoice:proforma_invoices!billing_statements_invoice_id_fkey(
         invoice_number,
-        lead:leads!proforma_invoices_lead_id_fkey(first_name, last_name, company, email, billing_emails)
+        lead:leads!proforma_invoices_lead_id_fkey(first_name, last_name, company, email, billing_emails, phone, mobile)
       )
     `)
     .eq("id", id)
@@ -82,15 +84,15 @@ export async function POST(
     period_start: string | null;
     contract: {
       contract_number: string | null;
-      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null } | null;
+      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null; phone: string | null; mobile: string | null } | null;
     } | null;
     proposal: {
       proposal_number: string | null;
-      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null } | null;
+      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null; phone: string | null; mobile: string | null } | null;
     } | null;
     invoice: {
       invoice_number: string | null;
-      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null } | null;
+      lead: { first_name: string | null; last_name: string | null; company: string | null; email: string | null; billing_emails: string[] | null; phone: string | null; mobile: string | null } | null;
     } | null;
   };
 
@@ -143,8 +145,16 @@ export async function POST(
     partyName, invoiceNumber, totalDisplay, contractNumber, isReceipt, isReplacement: replacement,
   });
 
+  const phone = lead?.phone || lead?.mobile;
+  const whatsApp = body.send_via_whatsapp === true && phone
+    ? { to: phone, customerName: partyName, invoiceNumber, amount: Number(statement.total_amount) }
+    : null;
+
   if (body.preview === true) {
-    const preview: SendPreview = { email: { to: toList.join(", "), cc: additionalCc, subject, html, attachments: [filename] } };
+    const preview: SendPreview = {
+      email: { to: toList.join(", "), cc: additionalCc, subject, html, attachments: [filename] },
+      ...(whatsApp ? { whatsapp: await gstInvoiceWhatsAppPreview(whatsApp) } : {}),
+    };
     return NextResponse.json({ preview });
   }
 
@@ -228,5 +238,11 @@ export async function POST(
     changes: { recipient: toList.join(", "), cc: additionalCc.length > 0 ? additionalCc : undefined, invoice_number: invoiceNumber, trigger: replacement ? "replaced_invoice_resend" : "resend_gst_invoice" },
   });
 
-  return NextResponse.json({ ok: true, emailed_to: toList.join(", ") });
+  const warnings: string[] = [];
+  if (whatsApp) {
+    const waError = await sendGstInvoiceWhatsApp(adminClient, whatsApp, upload.invoice_pdf_url as string, { type: "billing_statement", id });
+    if (waError) warnings.push(waError);
+  }
+
+  return NextResponse.json({ ok: true, emailed_to: toList.join(", "), warnings });
 }
