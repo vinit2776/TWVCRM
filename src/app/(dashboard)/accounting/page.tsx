@@ -2005,6 +2005,15 @@ export default function AccountingPage() {
                     </Select>
                   </div>
                 </div>
+                {batchMode === "cash" && (
+                  <BoxShortWarning
+                    amount={totalWithGst - selectedBills.reduce((s, b) => {
+                      const t = batchTds[b.id];
+                      return s + (t?.enabled && t.sectionCode && t.baseAmount && t.rate > 0
+                        ? Math.round(Number(t.baseAmount) * t.rate) / 100 : 0);
+                    }, 0)}
+                  />
+                )}
                 <div className="space-y-1.5">
                   <Label htmlFor="bp_ref">UTR / Reference Number <span className="text-red-500">*</span></Label>
                   <Input id="bp_ref" placeholder="e.g. UTR123456789012" value={batchRef} onChange={(e) => setBatchRef(e.target.value)} />
