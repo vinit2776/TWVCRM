@@ -2195,7 +2195,7 @@ export function ViewStatementDialog({
 
     {/* Reminder history dialog */}
     <Dialog open={showReminderHistory} onOpenChange={(o) => !o && setShowReminderHistory(false)}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>Reminder history — {statement?.statement_number}</DialogTitle>
         </DialogHeader>
