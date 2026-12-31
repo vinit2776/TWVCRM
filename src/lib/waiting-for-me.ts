@@ -449,6 +449,37 @@ export async function loadWaitingForMe(
     ),
   );
 
+  // 10a. One petty cash spend above the set amount — admin or manager, never their own.
+  if (isAdmin || user.role === "manager")
+    jobs.push(
+      kind(
+        "petty_line",
+        async () => {
+          const { data: setting } = await admin.from("app_settings").select("value").eq("key", "petty_cash_line_approval_above").maybeSingle();
+          return admin
+            .from("petty_cash_slip_lines")
+            .select("id, slip_id, amount, description, created_at, slip:petty_cash_slips!petty_cash_slip_lines_slip_id_fkey!inner(person_id, person_name, kind)")
+            .eq("status", "sent")
+            .neq("kind", "return")
+            .is("approved_at", null)
+            .is("task_spend_pr_id", null)
+            .gt("amount", Number(setting?.value || 5000))
+            .order("created_at", { ascending: true })
+            .limit(100);
+        },
+        (rows) =>
+          rows
+            .filter((r) => one(r.slip)?.person_id !== user.id && one(r.slip)?.kind !== "box")
+            .map((r) => mk("petty_line", "Petty cash spend", r.id, `${str(one(r.slip)?.person_name as string, "Someone")} — ${str(r.description, "spend")}`, inr(r.amount), "/petty-cash", r.created_at, false, {
+              approve: { url: `/api/petty-cash/slips/${r.slip_id}/lines/${r.id}/approve`, method: "POST", body: { approve: true } },
+              reject: { request: { url: `/api/petty-cash/slips/${r.slip_id}/lines/${r.id}/approve`, method: "POST", body: { approve: false } }, label: "Reject", reasonKeys: ["note"], minLength: 3 },
+            }, undefined, {
+              never_expires: true, amount: num(r.amount), purpose: join(r.description),
+              requested_by: str(one(r.slip)?.person_name as string) || null,
+            })),
+      ),
+    );
+
   // 10b. Petty cash slips past the monthly limit — admin, including ones they raised; never their own money.
   if (isAdmin)
     jobs.push(
@@ -464,7 +495,7 @@ export async function loadWaitingForMe(
         (rows) =>
           rows
             .filter((r) => r.person_id !== user.id)
-            .map((r) => mk("petty_slip", "Petty cash over limit", r.id, `${str(r.person_name, "Someone")} — past the monthly limit`, inr(r.amount), "/petty-cash?tab=cash-desk", r.created_at, false, {
+            .map((r) => mk("petty_slip", "Petty cash over limit", r.id, r.over_budget_by ? `${str(r.person_name, "Someone")} — past the monthly limit` : `${str(r.person_name, "Someone")} — large direct spend`, inr(r.amount), "/petty-cash?tab=cash-desk", r.created_at, false, {
               approve: patch(`/api/petty-cash/slips/${r.id}`, { action: "approve" }),
               reject: { request: patch(`/api/petty-cash/slips/${r.id}`, { action: "reject" }), label: "Reject", reasonKeys: ["note"], minLength: 3 },
             }, undefined, {
@@ -472,7 +503,7 @@ export async function loadWaitingForMe(
               purpose: join(r.purpose),
               requested_by: nameOf(r.creator),
               amount: num(r.amount),
-              warning: `${inr(r.over_budget_by)} past this month's petty cash limit`,
+              warning: r.over_budget_by ? `${inr(r.over_budget_by)} past this month's petty cash limit` : "A single spend this large needs approval",
             })),
       ),
     );

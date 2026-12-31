@@ -47,6 +47,7 @@ export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSl
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const isReturn = line.kind === "return";
+  const waitingApproval = !!line.needs_approval;
 
   const review = async (body: object, done: string) => {
     setBusy(true);
@@ -62,7 +63,8 @@ export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSl
 
   return (
     <div className="flex flex-col items-end gap-2">
-      {!isReturn && (
+      {waitingApproval && <p className="text-xs text-purple-800">Waiting for an admin or manager to approve it before it can be accounted.</p>}
+      {!isReturn && !waitingApproval && (
         <select
           aria-label={`Accounting head for ${line.description}`}
           className="h-8 rounded-md border bg-background px-2 text-sm"
@@ -75,9 +77,9 @@ export function LineReview({ slip, line, onChanged }: { slip: PcSlip; line: PcSl
         </select>
       )}
       <div className="flex gap-2">
-        <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Approved.")}>
+        {!waitingApproval && <Button size="sm" disabled={busy || (!isReturn && !head)} onClick={() => review({ accept: true, head_id: head }, "Approved.")}>
           {isReturn ? "I received this money back" : "Approve"}
-        </Button>
+        </Button>}
         <Button size="sm" variant="outline" className="text-red-600" disabled={busy} onClick={() => { setNote(""); setRejecting(true); }}>
           {isReturn ? "Not received" : "Reject"}
         </Button>

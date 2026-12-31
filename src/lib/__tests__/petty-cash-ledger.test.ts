@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildLedger, ledgerMonth, ledgerPeople, ledgerTotals, slipForNewLine, unexplained } from "@/lib/petty-cash-ledger";
-import type { PcSlip, PcSlipLine, PcLineStatus } from "@/lib/petty-cash-slips";
+import { needsSpendApproval, type PcSlip, type PcSlipLine, type PcLineStatus } from "@/lib/petty-cash-slips";
 
 const line = (amount: number, status: PcLineStatus, created_at = "2026-12-02T05:00:00Z", id = `${amount}-${status}`) =>
   ({ id, amount, status, created_at, description: "x", kind: "bill" }) as PcSlipLine;
@@ -59,5 +59,20 @@ describe("slipForNewLine", () => {
     const claim = slip({ id: "c", kind: "claim", amount: 0, given_at: null });
     expect(slipForNewLine([claim])?.id).toBe("c");
     expect(slipForNewLine([claim], true)).toBeNull();
+  });
+});
+
+describe("needsSpendApproval", () => {
+  const spend = { kind: "bill", amount: 5001 };
+  it("asks for one spend above the amount only", () => {
+    expect(needsSpendApproval(spend, "cash", 5000)).toBe(true);
+    expect(needsSpendApproval({ ...spend, amount: 5000 }, "cash", 5000)).toBe(false);
+    expect(needsSpendApproval(spend, "claim", 5000)).toBe(true);
+  });
+  it("leaves out returns, ticket spends, box spends and ones already approved", () => {
+    expect(needsSpendApproval({ ...spend, kind: "return" }, "cash", 5000)).toBe(false);
+    expect(needsSpendApproval({ ...spend, task_spend_pr_id: "pr" }, "cash", 5000)).toBe(false);
+    expect(needsSpendApproval({ ...spend, approved_at: "2026-12-31" }, "cash", 5000)).toBe(false);
+    expect(needsSpendApproval(spend, "box", 5000)).toBe(false);
   });
 });

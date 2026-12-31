@@ -1,3 +1,4 @@
+import { needsSpendApproval } from "@/lib/petty-cash-slips";
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -10,16 +11,17 @@ export interface SlipContext {
   settings: SlipSettings;
 }
 
-export interface SlipSettings { budget: number; dueDays: number }
+export interface SlipSettings { budget: number; dueDays: number; approvalAbove: number }
 
 /** Read directly (no cache): changing the limit must apply at once. */
 export async function getSlipSettings(admin: SupabaseClient): Promise<SlipSettings> {
   const { data } = await admin.from("app_settings").select("key, value")
-    .in("key", ["petty_cash_monthly_budget", "petty_cash_due_days"]);
+    .in("key", ["petty_cash_monthly_budget", "petty_cash_due_days", "petty_cash_line_approval_above"]);
   const v = Object.fromEntries((data ?? []).map((r) => [r.key, r.value]));
   return {
     budget: Number(v.petty_cash_monthly_budget) || 0,
     dueDays: Number(v.petty_cash_due_days) || 7,
+    approvalAbove: Number(v.petty_cash_line_approval_above) || 5000,
   };
 }
 
@@ -41,6 +43,7 @@ const SELECT = `*,
   lines:petty_cash_slip_lines(*, head:petty_cash_heads!petty_cash_slip_lines_head_id_fkey(name),
     adder:users!petty_cash_slip_lines_created_by_fkey(full_name),
     reviewer:users!petty_cash_slip_lines_reviewed_by_fkey(full_name),
+    approver:users!petty_cash_slip_lines_approved_by_fkey(full_name),
     attachments:petty_cash_attachments!petty_cash_attachments_slip_line_id_fkey(id))`;
 
 type Named = { full_name?: string } | { full_name?: string }[] | null;
@@ -60,6 +63,7 @@ export function toSlip(row: any): PcSlip {
       .map((l) => ({
         ...l, amount: Number(l.amount), attachment_count: l.attachments?.length ?? 0, head_name: l.head?.name ?? null,
         reviewed_by_name: name(l.reviewer ?? null),
+        approved_by_name: name(l.approver ?? null),
         // Named only when somebody else entered it for the person who took the money.
         added_by_name: l.created_by === row.person_id ? null : l.adder?.full_name ?? null,
       })),
@@ -113,6 +117,9 @@ export async function loadSlip(ctx: SlipContext, id: string): Promise<PcSlip | n
 
 /** Flags rejected lines that already have a copy (which may sit on another slip). */
 async function markReused(ctx: SlipContext, slips: PcSlip[]): Promise<PcSlip[]> {
+  for (const s of slips) {
+    for (const l of s.lines) l.needs_approval = needsSpendApproval(l, s.kind, ctx.settings.approvalAbove);
+  }
   const rejected = slips.flatMap((s) => s.lines).filter((l) => l.status === "sent_back");
   for (let i = 0; i < rejected.length; i += 100) {
     const batch = rejected.slice(i, i + 100);
@@ -145,6 +152,8 @@ const RPC_ERRORS: Record<string, [number, string]> = {
   HAS_ACCEPTED: [409, "A bill or returned cash on this slip is already accepted. Reopen it first, under Accounted."],
   ALREADY_PAID_BACK: [409, "This slip has already been paid back, so its bills cannot be reopened."],
   COUNT_REASON: [400, "The count does not match. Say why."],
+  NEEDS_LINE_APPROVAL: [409, "An admin or manager must approve this spend first."],
+  NOT_APPROVER: [403, "You are not allowed to do this."],
   NEEDS_APPROVAL: [409, "Paying this passes the month's limit. Send it to admin for approval first."],
 };
 

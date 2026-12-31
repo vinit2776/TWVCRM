@@ -38,6 +38,11 @@ export interface PcSlipLine {
   /** Who approved or rejected it, and when. */
   reviewed_by_name?: string | null;
   reviewed_at?: string | null;
+  task_spend_pr_id?: string | null;
+  /** A spend above the set amount, not yet approved by an admin or manager. */
+  needs_approval?: boolean;
+  approved_by_name?: string | null;
+  approved_at?: string | null;
   /** Set on a copy made with "Use again". */
   reused_from_id: string | null;
   /** A rejected line that has already been used again. */
@@ -180,3 +185,16 @@ export function needsReceiptConfirm(
 ): boolean {
   return slip.kind === "cash" && slip.person_id === userId && !!slip.given_at && !slip.confirmed_at;
 }
+
+/** Who may approve a large spend. Nobody approves their own (checked against the slip). */
+export const canApproveSpend = (role: string) => role === "admin" || role === "manager";
+
+/** Mirrors the database gate (00854): money handed back and ticket spends never need it. */
+export const needsSpendApproval = (
+  line: { kind: string; amount: number; task_spend_pr_id?: string | null; approved_at?: string | null },
+  slipKind: string, above: number,
+) => slipKind !== "box" && line.kind !== "return" && line.amount > above && !line.task_spend_pr_id && !line.approved_at;
+
+/** What the status chip says: a large spend says who it is waiting for. */
+export const lineStatusLabel = (line: { status: PcLineStatus; needs_approval?: boolean }) =>
+  line.status === "sent" && line.needs_approval ? "Needs admin/manager approval" : PC_LINE_STATUS_LABELS[line.status];

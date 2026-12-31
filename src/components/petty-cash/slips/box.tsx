@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
+import { BankDeposit } from "./booking-cash";
+import { canHandleCash } from "@/lib/petty-cash-slips";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -76,9 +78,12 @@ export function BoxCard({ viewer, version }: { viewer: SlipViewer; version: unkn
           <p className="text-sm font-medium">Cash in box <span className="font-normal text-muted-foreground">— notes you can count</span></p>
           <p className={`text-3xl font-bold ${data.balance < 0 ? "text-red-600" : ""}`}>{formatCurrency(data.balance)}</p>
         </div>
-        {canRequestCash(viewer.role) && (
-          <Button disabled={!!current} onClick={() => setAsking(true)}><Plus className="h-4 w-4 mr-1" />Request cash</Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canHandleCash(viewer.role) && <BankDeposit balance={data.balance} onDone={refetch} />}
+          {canRequestCash(viewer.role) && (
+            <Button disabled={!!current} onClick={() => setAsking(true)}><Plus className="h-4 w-4 mr-1" />Request cash</Button>
+          )}
+        </div>
       </div>
       <BoxCount viewer={viewer} balance={data.balance} last={data.lastCount} onChanged={refetch} />
       {data.balance < 0 && (

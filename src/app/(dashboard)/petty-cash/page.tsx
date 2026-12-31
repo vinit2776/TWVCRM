@@ -1,10 +1,11 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BarChart3, HandCoins, ReceiptText } from "lucide-react";
+import { SpendApprovals } from "@/components/petty-cash/slips/approvals";
 import { MyCash } from "@/components/petty-cash/slips/my-cash";
 import { CashDesk } from "@/components/petty-cash/slips/cash-desk";
 import { useFetch } from "@/hooks/use-fetch";
@@ -26,6 +27,8 @@ function PettyCashContent() {
   const requestedTab = useSearchParams().get("tab");
   // Accounts work from the Cash desk; their own page appears only when they hold company money
   // (or follow the claim link to it).
+  // Approving a spend changes the books below, so they are read again.
+  const [decided, setDecided] = useState(0);
   const isAccounts = user?.role === "accounts";
   const mine = useFetch<{ slips?: { status: string }[] } | null>("/api/petty-cash/slips", {
     params: { scope: "mine" },
@@ -50,6 +53,8 @@ function PettyCashContent() {
         </p>
       </div>
 
+      {(user?.role === "admin" || user?.role === "manager") && <SpendApprovals onDecided={() => setDecided((n) => n + 1)} />}
+
       {!user || (isAccounts && mine.loading) ? <div className="h-32 animate-pulse rounded-lg bg-muted" /> : (
       <Tabs defaultValue={initialTab}>
         <TabsList className="flex-wrap">
@@ -70,12 +75,12 @@ function PettyCashContent() {
 
         {showMine && (
           <TabsContent value="my-cash" className="mt-6">
-            <MyCash />
+            <MyCash key={decided} />
           </TabsContent>
         )}
         {handlesCash && (
           <TabsContent value="cash-desk" className="mt-6">
-            <CashDesk />
+            <CashDesk key={decided} />
           </TabsContent>
         )}
         <TabsContent value="analytics" className="mt-6">

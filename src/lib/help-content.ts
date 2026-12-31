@@ -1558,6 +1558,20 @@ export const HELP_CONTENT: HelpContentData = {
           ],
         },
         {
+          title: "A single spend above ₹5,000",
+          steps: [
+            { step: 1, title: "An admin or manager approves it", description: "It shows on Petty Cash and in Approvals for them. Nobody approves their own." },
+            { step: 2, title: "Then Accounts approves it", description: "Accounts cannot account or pay it back until the first approval is done." },
+          ],
+        },
+        {
+          title: "Cash taken for bookings",
+          steps: [
+            { step: 1, title: "Hand it over", description: "Petty Cash → My spends lists it by itself. Tick the bookings and press Hand over. It cannot be spent." },
+            { step: 2, title: "Accounts confirms", description: "On the Cash desk Accounts press \"I received it\", and the cash box goes up. \"Deposit to bank\" brings it down." },
+          ],
+        },
+        {
           title: "When you paid with your own money",
           steps: [
             { step: 1, title: "Claim it", description: "Go to Petty Cash → My spends and press \"+ Claim what I paid\"." },
