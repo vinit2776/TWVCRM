@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { BankDeposit } from "./booking-cash";
-import { canHandleCash } from "@/lib/petty-cash-slips";
+import { canGiveCash } from "@/lib/petty-cash-slips";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -79,7 +79,7 @@ export function BoxCard({ viewer, version }: { viewer: SlipViewer; version: unkn
           <p className={`text-3xl font-bold ${data.balance < 0 ? "text-red-600" : ""}`}>{formatCurrency(data.balance)}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canHandleCash(viewer.role) && <BankDeposit balance={data.balance} onDone={refetch} />}
+          {canGiveCash(viewer.role) && <BankDeposit balance={data.balance} onDone={refetch} />}
           {canRequestCash(viewer.role) && (
             <Button disabled={!!current} onClick={() => setAsking(true)}><Plus className="h-4 w-4 mr-1" />Request cash</Button>
           )}

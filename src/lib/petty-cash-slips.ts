@@ -91,7 +91,7 @@ export interface PcSlip {
 
 const HANDLERS = ["admin", "accounts"];
 export const canHandleCash = (role: string) => HANDLERS.includes(role);
-/** The cash box is with Accounts, so only they give cash out of it. Admin approves and checks. */
+/** The cash box is with Accounts, so only they give, count and deposit its cash. Admin approves and checks. */
 export const canGiveCash = (role: string) => role === "accounts";
 
 /** The person has the money and the slip is not finished. */

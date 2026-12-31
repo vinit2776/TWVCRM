@@ -14,13 +14,13 @@ import { canGiveCash, amountOwed, canDecideSlip, isOpen, notAcknowledged, slipFi
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GiveCashDialog } from "./give-cash-dialog";
 import { BoxCard } from "./box";
-import { BookingCashCard } from "./booking-cash";
+import { BookingCashCard, useBookingCash } from "./booking-cash";
 import { BoxSpendDialog } from "./box-spend";
 import { AccountedHistory, BoxSpendHistory, PettySearch } from "./history";
 import { CheckQueue, Heads, PostTally, postable } from "./checking";
 import { send, useRefetchOn, useSlips, type SlipsResponse } from "./shared";
-import { LedgerBook, balanceWords } from "./ledger";
-import type { LedgerPerson } from "@/lib/petty-cash-ledger";
+import { LedgerBook } from "./ledger";
+import { deskLine, type LedgerPerson } from "@/lib/petty-cash-ledger";
 import { useFetch } from "@/hooks/use-fetch";
 
 /** Who has company money, how much, since when — and giving more. */
@@ -262,6 +262,8 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
     select: (json) => (json as unknown as { people: LedgerPerson[] }).people,
   });
   useRefetchOn(data, books.refetch);
+  const booking = useBookingCash(true);
+  useRefetchOn(data, booking.refetch);
 
   const groups = new Map<string, PcSlip[]>();
   for (const s of data.slips.filter((x) => isOpen(x) || x.status === "to_repay")) {
@@ -269,17 +271,21 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
     groups.set(key, [...(groups.get(key) ?? []), s]);
   }
   for (const b of books.data) if (!groups.has(b.key)) groups.set(b.key, []);
+  // Someone holding only booking cash has no book yet, but still has notes to hand in.
+  const bookingItems = booking.data?.items ?? [];
+  for (const i of bookingItems) if (i.collected_by && !groups.has(i.collected_by)) groups.set(i.collected_by, []);
   const rows = [...groups.entries()].map(([key, slips]) => {
     const book = books.data.find((b) => b.key === key);
     const figures = slips.map((s) => slipFigures(s, data.today));
     const owing = slips.filter((_, i) => figures[i].toSend > 0);
     const first = slips[0];
+    const held = bookingItems.filter((i) => i.collected_by === key);
     return {
       key, slips, owing, book,
-      name: first?.person_name ?? book!.name,
+      line: deskLine(book?.balance ?? 0, slips, held),
+      name: first?.person_name ?? book?.name ?? held[0]?.collector?.full_name ?? "Unknown",
       phone: first?.person_phone ?? data.people?.find((p) => p.id === key)?.phone ?? null,
       toSend: figures.reduce((t, f) => t + f.toSend, 0),
-      sent: figures.reduce((t, f) => t + f.sent, 0),
       overdue: figures.some((f) => f.overdue),
       lateAmount: figures.reduce((t, f) => t + (f.overdue ? f.toSend : 0), 0),
       since: owing.map((s) => s.given_at!).sort()[0] ?? null,
@@ -318,34 +324,40 @@ function Holders({ data, onChanged }: { data: SlipsResponse; onChanged: () => vo
       </CardHeader>
       <CardContent className="divide-y">
         {rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No cash books yet.</p>}
+        {rows.length > 0 && (
+          <div className="hidden pb-2 text-xs text-muted-foreground sm:grid sm:grid-cols-[1.2fr_1fr_1.3fr] sm:gap-3">
+            <span>Person</span><span>Cash on hand now</span><span className="text-right">Waiting for Accounts</span>
+          </div>
+        )}
         {rows.map((r) => (
           <div key={r.key} className="py-2">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <button type="button" className="flex items-center gap-1 font-medium" aria-expanded={openKey === r.key} onClick={() => setOpenKey(openKey === r.key ? null : r.key)}>
-                {openKey === r.key ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{r.name}
+            <div className="grid items-center gap-2 sm:grid-cols-[1.2fr_1fr_1.3fr] sm:gap-3">
+              <button type="button" className="flex items-center gap-1 text-left font-medium" aria-expanded={openKey === r.key} onClick={() => setOpenKey(openKey === r.key ? null : r.key)}>
+                {openKey === r.key ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}{r.name}
               </button>
-              <div className="flex flex-wrap items-center gap-4 text-sm">
-                {r.book && (
-                  <>
-                    <span>Debit <strong>{formatCurrency(r.book.debit)}</strong></span>
-                    <span>Credit <strong>{formatCurrency(r.book.credit)}</strong></span>
-                    <span>Balance <strong className={r.book.balance < 0 ? "text-red-600" : ""}>{formatCurrency(Math.abs(r.book.balance))}</strong>{" "}
-                      <span className="text-xs text-muted-foreground">{balanceWords(r.book.balance, false)}</span></span>
-                  </>
+              <div>
+                <p className="text-xl font-bold">{formatCurrency(r.line.onHand)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {[
+                    r.line.petty > 0 && `petty cash ${formatCurrency(r.line.petty)}`,
+                    r.line.bookingCash > 0 && `booking cash ${formatCurrency(r.line.bookingCash)}`,
+                    r.line.owed > 0 && `we owe them ${formatCurrency(r.line.owed)}`,
+                    r.since && `held since ${formatDate(r.since)}`,
+                  ].filter(Boolean).join(" · ") || "nothing held"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 text-sm sm:justify-end">
+                {r.line.toApprove > 0 && <Badge variant="secondary" className="text-xs bg-blue-100 text-blue-800">{r.line.toApprove} to approve · {formatCurrency(r.line.toApproveAmount)}</Badge>}
+                {r.line.toReceive > 0 && <Badge variant="secondary" className="text-xs bg-orange-100 text-orange-800">{r.line.toReceive} booking cash to receive</Badge>}
+                {r.line.withAdmin > 0 && <Badge variant="secondary" className="text-xs bg-purple-100 text-purple-800">{r.line.withAdmin} with admin first</Badge>}
+                {r.unconfirmed.length > 0 && (
+                  <Badge variant="secondary" className="text-xs bg-purple-100 text-purple-800">
+                    Not acknowledged: {formatCurrency(r.unconfirmed.reduce((t, s) => t + s.amount, 0))}
+                  </Badge>
                 )}
-                {r.sent > 0 && <span className="text-blue-700">To check: {formatCurrency(r.sent)}</span>}
+                {r.overdue && <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>}
+                {r.line.toApprove + r.line.toReceive + r.line.withAdmin === 0 && <Badge variant="secondary" className="text-xs">Nothing waiting</Badge>}
                 {r.weOwe > 0 && <Link className="text-xs font-medium underline" href="/accounting?tab=vendor-payments">Pay {formatCurrency(r.weOwe)} in Acc Payables</Link>}
-                <span className="text-muted-foreground">{r.since ? `held since ${formatDate(r.since)}` : ""}</span>
-                <span className="inline-flex flex-wrap items-center gap-1">
-                  {r.unconfirmed.length > 0 && (
-                    <Badge variant="secondary" className="text-xs bg-purple-100 text-purple-800">
-                      Not acknowledged: {formatCurrency(r.unconfirmed.reduce((t, s) => t + s.amount, 0))}
-                    </Badge>
-                  )}
-                  {r.overdue
-                    ? <Badge variant="secondary" className="text-xs bg-red-100 text-red-800">Overdue: {formatCurrency(r.lateAmount)}</Badge>
-                    : r.toSend > 0 && <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800">Waiting on staff</Badge>}
-                </span>
                 {r.unconfirmed.length > 0 && <Button size="sm" variant="outline" onClick={() => askToConfirm(r)}>Ask to confirm</Button>}
                 {r.toSend > 0 && <Button size="sm" variant="outline" onClick={() => remind(r)}>Remind</Button>}
               </div>

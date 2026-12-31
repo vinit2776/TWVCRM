@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { canDecideCash, type PcBoxCount } from "@/lib/petty-cash-box";
-import { canHandleCash, type PcSlip, type PcSlipLine } from "@/lib/petty-cash-slips";
+import { canGiveCash, canHandleCash, type PcSlip, type PcSlipLine } from "@/lib/petty-cash-slips";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { send, type SlipViewer } from "./shared";
 
@@ -100,7 +100,6 @@ export function BoxCount({ viewer, balance, last, onChanged }: {
   if (!canHandleCash(viewer.role)) return null;
   const waiting = last?.status === "waiting" ? last : null;
   const difference = counted === "" ? 0 : Math.round((Number(counted) - balance) * 100) / 100;
-  const isAdmin = viewer.role === "admin";
 
   const act = async (url: string, method: "PATCH" | "POST", body: object, done: string) => {
     setBusy(true);
@@ -116,7 +115,9 @@ export function BoxCount({ viewer, balance, last, onChanged }: {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Button size="sm" variant="outline" disabled={!!waiting} onClick={() => { setCounted(""); setReason(""); setOpen(true); }}>Count the box</Button>
+        {canGiveCash(viewer.role) && (
+          <Button size="sm" variant="outline" disabled={!!waiting} onClick={() => { setCounted(""); setReason(""); setOpen(true); }}>Count the box</Button>
+        )}
         {last?.status === "matched" && <span>Matched on {formatDate(last.created_at)}</span>}
         {last?.status === "rejected" && <span className="text-red-700">Last count was not approved: {last.decision_note}</span>}
       </div>
@@ -148,15 +149,15 @@ export function BoxCount({ viewer, balance, last, onChanged }: {
             <>
               <p className="text-sm text-amber-700">
                 {formatCurrency(Math.abs(difference))} {difference < 0 ? "short" : "extra"}.
-                {isAdmin ? " The box figure changes as soon as you save." : " An admin must approve before the box figure changes."}
+                 An admin must approve before the box figure changes.
               </p>
               <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why does it differ?" aria-label="Why does it differ" />
             </>
           )}
           <Button disabled={busy || counted === "" || (difference !== 0 && reason.trim().length < 3)}
             onClick={() => act("/api/petty-cash/box/count", "POST", { counted: Number(counted), reason: reason.trim() || undefined },
-              difference === 0 ? "The box matches." : isAdmin ? "Box figure updated." : "Sent to admin.")}>
-            {difference === 0 || isAdmin ? "Save count" : "Send to admin"}
+              difference === 0 ? "The box matches." : "Sent to admin.")}>
+            {difference === 0 ? "Save count" : "Send to admin"}
           </Button>
         </DialogContent>
       </Dialog>
