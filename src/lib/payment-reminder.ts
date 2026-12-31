@@ -15,7 +15,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
-import { messaging } from "@/lib/whatsapp";
+import { messaging, phoneSendRecord, type SendResult } from "@/lib/whatsapp";
 import { totalPaid as settlementTotalPaid, balanceDue as settlementBalanceDue, settlementAmount } from "@/lib/settlement";
 import { fetchInvoiceAttachment, type ReminderAttachment } from "@/lib/reminder-invoice-attachment";
 import { splitAttachable } from "@/lib/reminder-consolidation";
@@ -443,12 +443,13 @@ export async function sendOneReminder(
 
   // WhatsApp (stage 1 onwards, only if customer has a phone)
   let whatsAppSent = false;
+  let phoneSend: SendResult | null = null;
   const phone = lead?.mobile || lead?.phone || null;
   if (stage.whatsApp && phone) {
     try {
-      const r = await messaging.paymentReminder(phone, customerName, customerRef, amountStr, dueStr, s.id);
-      whatsAppSent = r?.success === true;
-      if (!whatsAppSent) errors.push(`whatsapp: ${r?.error || "unknown"}`);
+      phoneSend = await messaging.paymentReminder(phone, customerName, customerRef, amountStr, dueStr, s.id);
+      whatsAppSent = phoneSend?.success === true;
+      if (!whatsAppSent) errors.push(`whatsapp: ${phoneSend?.error || "unknown"}`);
     } catch (err) {
       errors.push(`whatsapp: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -456,7 +457,7 @@ export async function sendOneReminder(
       billing_statement_id: s.id,
       stage_index: stageIdx,
       stage_label: stage.toneLabel,
-      channel: "whatsapp",
+      ...phoneSendRecord(phoneSend),
       recipient: phone,
       status: whatsAppSent ? "sent" : "failed",
       error: whatsAppSent ? null : errors[errors.length - 1] || "unknown",
@@ -696,13 +697,14 @@ export async function sendConsolidatedReminder(
   }
 
   let whatsAppSent = false;
+  let phoneSend: SendResult | null = null;
   const phone = lead?.mobile || lead?.phone || null;
   if (stage.whatsApp && phone) {
     const waRef = items.length === 1 ? oldest.ref : `${oldest.ref} and ${items.length - 1} more`;
     try {
-      const r = await messaging.paymentReminder(phone, customerName, waRef, totalStr, oldest.dueStr, oldest.statement.id);
-      whatsAppSent = r?.success === true;
-      if (!whatsAppSent) errors.push(`whatsapp: ${r?.error || "unknown"}`);
+      phoneSend = await messaging.paymentReminder(phone, customerName, waRef, totalStr, oldest.dueStr, oldest.statement.id);
+      whatsAppSent = phoneSend?.success === true;
+      if (!whatsAppSent) errors.push(`whatsapp: ${phoneSend?.error || "unknown"}`);
     } catch (err) {
       errors.push(`whatsapp: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -710,7 +712,7 @@ export async function sendConsolidatedReminder(
       billing_statement_id: it.statement.id,
       stage_index: stageIdx,
       stage_label: stage.toneLabel,
-      channel: "whatsapp",
+      ...phoneSendRecord(phoneSend),
       recipient: phone,
       status: whatsAppSent ? "sent" : "failed",
       error: whatsAppSent ? null : errors[errors.length - 1] || "unknown",

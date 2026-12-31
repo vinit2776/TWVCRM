@@ -1431,7 +1431,8 @@ export interface DepositHistoryItem {
    *  requests were logged, only the timestamp survives. */
   source: "request" | "manual_reminder" | "auto_reminder" | "legacy";
   channel: CommunicationChannel;
-  status: CommunicationStatus;
+  /** WhatsApp reminders also report delivered and read. */
+  status: CommunicationStatus | "delivered" | "read";
   recipient: string | null;
   cc: string[];
   created_at: string;
@@ -1442,6 +1443,8 @@ export interface DepositHistoryItem {
   attachment_name: string | null;
   error_message: string | null;
   reminder_label: string | null;
+  /** WhatsApp reminders: when it was delivered and read. */
+  delivery_note?: string | null;
 }
 
 // ==========================================
@@ -4583,7 +4586,7 @@ export interface StatementTimelineEvent {
   detail: string | null;
   channel: string | null;
   recipient: string | null;
-  /** sent | delivered | opened | failed | ok */
+  /** sent | delivered | read | opened | failed | ok */
   status: string | null;
   error: string | null;
   /** Resolved display name, or a sentinel like "Cron" / "System". */

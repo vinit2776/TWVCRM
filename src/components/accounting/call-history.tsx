@@ -14,7 +14,7 @@ interface History {
   available: boolean;
   calls: CollectionCall[];
   emails: Array<{ id: string; created_at: string; subject: string | null; recipient: string; status: string; sender: { full_name: string } | null }>;
-  reminders: Array<{ id: string; sent_at: string; stage_label: string; channel: string; recipient: string; status: string }>;
+  reminders: Array<{ id: string; sent_at: string; stage_label: string; channel: string; recipient: string; status: string; delivery_note: string | null }>;
 }
 
 export function CallHistory({ statementIds, issues }: { statementIds: string[]; issues: CustomerIssue[] }) {
@@ -59,6 +59,7 @@ export function CallHistory({ statementIds, issues }: { statementIds: string[]; 
             {call && ` · ${call.by ?? "Someone"} spoke to ${call.contact_name}${call.contact_phone ? ` (${call.contact_phone})` : ""}`}
             {email && ` · ${email.sender?.full_name ?? "Someone"} to ${email.recipient}`}
             {reminder && ` · ${reminder.channel} to ${reminder.recipient}`}
+            {reminder?.delivery_note && ` · ${reminder.delivery_note}`}
           </div>
           {call?.notes && <p className="mt-1 whitespace-pre-wrap">{call.notes}</p>}
           {call?.promised_date && (

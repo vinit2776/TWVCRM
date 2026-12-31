@@ -25,6 +25,7 @@ import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ReminderStatus } from "@/components/shared/reminder-status";
 import { INVOICE_TYPE_COLORS, INVOICE_TYPE_LABELS, describeInvoiceType, resolveCaseInvoiceType, type InvoiceType } from "@/lib/invoice-type";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -2175,6 +2176,7 @@ interface ReminderSend {
   recipient: string | null;
   status: string;
   error: string | null;
+  delivery_note: string | null;
   triggered_by: string;
   created_at: string;
   triggered_by_name: string | null;
@@ -2262,9 +2264,7 @@ function OtherReminderHistoryDialog({ row, onClose }: {
                     <td className="px-3 py-2">{s.channel}</td>
                     <td className="px-3 py-2 text-xs break-all">{s.recipient || "—"}</td>
                     <td className="px-3 py-2">
-                      {s.status === "sent"
-                        ? <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300">sent</Badge>
-                        : <Badge className="bg-red-100 text-red-800 border-red-300" title={s.error || ""}>failed</Badge>}
+                      <ReminderStatus status={s.status} error={s.error} note={s.delivery_note} />
                     </td>
                     <td className="px-3 py-2 text-xs">
                       {s.triggered_by === "cron" ? "Automated" : (s.triggered_by_name || "Manual")}

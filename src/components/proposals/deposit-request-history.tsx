@@ -20,7 +20,7 @@ function titleFor(item: DepositHistoryItem): string {
   if (item.source === "legacy") return "Email sent";
   if (item.channel === "manual") return "PDF downloaded to share manually";
   const noun = CHANNEL_NOUNS[item.channel];
-  const verb = item.status === "failed" ? "failed" : "sent";
+  const verb = item.status === "failed" ? "failed" : item.status === "read" || item.status === "delivered" ? item.status : "sent";
   if (item.source === "auto_reminder") return `Auto-reminder ${noun.toLowerCase()} ${verb}`;
   if (item.source === "manual_reminder") return `Reminder ${noun.toLowerCase()} ${verb}`;
   return `${noun} ${verb}`;
@@ -145,6 +145,7 @@ function HistoryRow({ item }: { item: DepositHistoryItem }) {
             </>
           )}
 
+          {item.delivery_note && <p className="text-muted-foreground">{item.delivery_note}</p>}
           {failed && item.error_message && <p className="break-words text-red-600">{item.error_message}</p>}
           {item.source.endsWith("reminder") && item.channel === "email" && !item.body && (
             <p className="text-muted-foreground">The wording of older reminders was not kept; only who, when and where.</p>

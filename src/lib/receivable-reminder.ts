@@ -20,11 +20,19 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resend, EMAIL_FROM, EMAIL_REPLY_TO } from "@/lib/mailer";
-import { messaging } from "@/lib/whatsapp";
+import { messaging, phoneSendRecord, type SendResult } from "@/lib/whatsapp";
 import { STAGES, SALES_CC_FROM_STAGE, ADMIN_CC_FROM_STAGE, type CcPools, fmtINR, fmtDate, pickStageIndex, resolveIntro } from "@/lib/payment-reminder";
 import { ladderMaxStageFor, type ReceivableKind } from "@/lib/receivables";
 import { fetchReceivableAttachment } from "@/lib/reminder-receivable-attachment";
 import { ensureReceivableLink, insertReminderHistory, LINK_UNAVAILABLE_NOTE } from "@/lib/payment-link-guard";
+
+/** The message log's name for the record each kind's id points at. */
+const MESSAGE_ENTITY = {
+  deposit: "proposal",
+  topup: "deposit_topup",
+  adhoc_invoice: "invoice",
+  booking_pi: "billing_statement",
+} as const;
 
 /** Where each kind keeps its due date and reminder bookkeeping. */
 const TABLE_MAP: Record<Exclude<ReceivableKind, "statement">, {
@@ -290,10 +298,11 @@ export async function sendReceivableReminder(
 
   let sentSubject: string | null = null;
   let sentHtml: string | null = null;
-  const logSend = async (channel: "email" | "whatsapp", ok: boolean, recipient: string | null) => {
+  const logSend = async (channel: "email" | "whatsapp", ok: boolean, recipient: string | null, phoneSend: SendResult | null = null) => {
     await insertReminderHistory(admin, "receivable_reminder_sends", [{
       kind, receivable_id: id, stage_index: stageIdx, stage_label: stage.toneLabel,
-      channel, recipient, status: ok ? "sent" : "failed",
+      ...(channel === "whatsapp" ? phoneSendRecord(phoneSend) : { channel }),
+      recipient, status: ok ? "sent" : "failed",
       error: ok ? null : errors[errors.length - 1] || "unknown",
       triggered_by: triggeredBy, triggered_by_user_id: triggeredByUserId || null,
       pay_link_url: channel === "email" ? payLinkUrl : null,
@@ -339,15 +348,16 @@ export async function sendReceivableReminder(
   }
 
   let whatsAppSent = false;
+  let phoneSend: SendResult | null = null;
   if (stage.whatsApp && phone) {
     try {
-      const r = await messaging.paymentReminder(phone, partyName, reference, amountStr, dueStr, id);
-      whatsAppSent = !!r?.success;
-      if (!whatsAppSent) errors.push(`whatsapp: ${r?.error || "unknown"}`);
+      phoneSend = await messaging.paymentReminder(phone, partyName, reference, amountStr, dueStr, id, MESSAGE_ENTITY[kind]);
+      whatsAppSent = !!phoneSend?.success;
+      if (!whatsAppSent) errors.push(`whatsapp: ${phoneSend?.error || "unknown"}`);
     } catch (err) {
       errors.push(`whatsapp: ${err instanceof Error ? err.message : String(err)}`);
     }
-    await logSend("whatsapp", whatsAppSent, phone);
+    await logSend("whatsapp", whatsAppSent, phone, phoneSend);
   }
 
   if (emailSent || whatsAppSent) {

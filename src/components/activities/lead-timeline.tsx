@@ -63,7 +63,9 @@ interface BillingCommEvent {
   contract_number: string | null;
   detail: string;
   recipient?: string;
-  status?: "sent" | "failed";
+  status?: "sent" | "delivered" | "read" | "failed";
+  /** Reminders: when WhatsApp delivered it and the customer read it. */
+  delivery_note?: string | null;
   amount?: number;
   /** Full content when this send went through logCommunication() — renders
    *  the same expandable row used in the post-send modal / inline card. */
@@ -642,6 +644,7 @@ function BillingCommItem({ event, isLast }: { event: BillingCommEvent; isLast?: 
                 event.amount != null ? formatCurrency(event.amount) : null,
               ].filter(Boolean).join(" · ")}
             </p>
+            {event.delivery_note && <p className="text-xs text-muted-foreground mt-0.5">{event.delivery_note}</p>}
           </div>
           <p className="text-xs text-muted-foreground shrink-0 whitespace-nowrap">
             {formatDate(event.occurred_at)}
