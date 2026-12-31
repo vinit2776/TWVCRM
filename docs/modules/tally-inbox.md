@@ -805,3 +805,10 @@ as deposit receipts. It reads the saved value, so older rows open too.
 The deposit credit and exception proofs on the proposal page use the same route.
 So does the exit settlement's transfer file, which opens for the roles that can
 see the settlement.
+
+## Deposit payment reports
+
+Recording a deposit (proposal, part or top-up) closes the open "Report paid" for
+it when the amount recorded covers the amount reported; the dates are not
+compared. A report on a deposit already recorded offers "Confirm payment already
+recorded" instead of "Record payment".

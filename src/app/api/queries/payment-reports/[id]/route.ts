@@ -132,6 +132,12 @@ export async function PATCH(
     return NextResponse.json({ status: "verified", settled: true, already: true });
   }
 
+  // The same for a deposit: recording it closes the report before the card's
+  // own "verify" arrives.
+  if (outcome === "verified" && report.status === "verified" && report.target_kind === "deposit") {
+    return NextResponse.json({ status: "verified", settled: true, already: true });
+  }
+
   if (report.status !== "reported") {
     return NextResponse.json(
       { error: `This report has already been settled as "${report.status}"` },

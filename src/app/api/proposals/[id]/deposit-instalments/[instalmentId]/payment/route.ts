@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { canRecordPayments } from "@/lib/constants";
 import { parseReceiptForm } from "@/lib/receipt-input";
 import { recordDepositReceipt } from "@/lib/deposit-receipt-server";
+import { closeDepositReportForRecordedPayment } from "@/lib/queries/close-report-on-payment";
 
 /**
  * POST /api/proposals/[id]/deposit-instalments/[instalmentId]/payment
@@ -35,10 +36,15 @@ export async function POST(
   const input = parseReceiptForm(await request.formData());
   if ("error" in input) return NextResponse.json({ error: input.error }, { status: 400 });
 
-  const result = await recordDepositReceipt(supabase, createAdminClient(), {
+  const admin = createAdminClient();
+  const result = await recordDepositReceipt(supabase, admin, {
     proposalId: id, instalmentId, actorId: actor.id, input,
   });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+
+  await closeDepositReportForRecordedPayment(admin, {
+    entityType: "proposal_deposit", entityId: id, amount: input.amount, actorId: actor.id,
+  });
 
   return NextResponse.json({ data: result });
 }
