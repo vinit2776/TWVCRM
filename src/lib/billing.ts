@@ -105,6 +105,9 @@ export interface GenerateResult {
    *  half-yearly / yearly contracts whose next_billing_date doesn't fall in the
    *  prepaid month (expected, not errors). */
   cycleSkipped: string[];
+  /** Rent only. Contract numbers not billed because an admin waived the
+   *  month(s) this run covers. */
+  waived: string[];
   /** Statement numbers of legacy combined drafts that were voided so a fresh
    *  rent + usage split could replace them. Cutover housekeeping — surfaced in
    *  the operator confirmation so they know what's being replaced. */
@@ -743,7 +746,7 @@ export async function generateRentProformas(
   const result: GenerateResult = {
     month: targetMonth, year: targetYear,
     generated: 0, skipped: 0, errors: [],
-    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
+    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], waived: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
   };
 
   // Fetch active contracts: include any contract that starts before/during the prepaid month
@@ -818,6 +821,18 @@ export async function generateRentProformas(
   }
   // If a contract has BOTH a sent statement and an unsent one, the sent one wins — drop from supersedable
   for (const cid of alreadySent) supersedable.delete(cid);
+
+  // A waived month is never raised, by any run. Fails loudly: billing without
+  // knowing the waivers would charge a customer for a month that was written off.
+  const { data: waiverRows, error: waiverError } = await supabase
+    .from("contract_rent_waivers")
+    .select("contract_id, waived_month")
+    .in("contract_id", contractIds)
+    .is("revoked_at", null);
+  if (waiverError) throw new Error(`rent waivers: ${waiverError.message}`);
+  const waivedMonthKeys = new Set(
+    (waiverRows ?? []).map((w) => `${w.contract_id}:${w.waived_month}`),
+  );
 
   // We need an admin client for dispatchProforma (bypasses RLS for the update step)
   const adminSupabase = createAdminClient();
@@ -972,7 +987,12 @@ export async function generateRentProformas(
       let billedForRenewal = false;
       let maxSegmentsInAMonth = 0;
 
+      let hasWaivedMonth = false;
       for (const w of windows) {
+        if (waivedMonthKeys.has(`${cid}:${w.first}`)) {
+          hasWaivedMonth = true;
+          continue;
+        }
         const split = computeRenewalSplitRentSegments(
           cid,
           contract.start_date as string,
@@ -1049,6 +1069,7 @@ export async function generateRentProformas(
       }
 
       if (prepaidRentAmount <= 0) {
+        if (hasWaivedMonth) result.waived.push(contractNumber);
         result.skipped++;
         continue;
       }
@@ -1335,7 +1356,7 @@ export async function generateUsageStatements(
   const result: GenerateResult = {
     month: targetMonth, year: targetYear,
     generated: 0, skipped: 0, errors: [],
-    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
+    statementIds: [], noContact: [], notDelivered: [], sendWarnings: [], cycleSkipped: [], waived: [], superseded: [], alreadySent: [], supplemental: [], preview: [],
   };
 
   // Fetch active contracts

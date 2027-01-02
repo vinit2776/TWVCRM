@@ -327,6 +327,15 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
   const opsYear = nowIst.getUTCFullYear();
   const nextMonth = opsMonth === 12 ? 1 : opsMonth + 1;
   const nextYear = opsMonth === 12 ? opsYear + 1 : opsYear;
+  // This month's rent is raised by LAST month's run. If that run was missed,
+  // the contracts still waiting get their own batch card.
+  const prevMonth = opsMonth === 1 ? 12 : opsMonth - 1;
+  const prevYear = opsMonth === 1 ? opsYear - 1 : opsYear;
+  const thisMonthFirst = `${opsYear}-${String(opsMonth).padStart(2, "0")}-01`;
+  const missedContracts = unbilledRows
+    .filter((r) => r.category === "rent_gap" && r.backfillTarget && r.gapMonth === thisMonthFirst)
+    .map((r) => r.contractNumber);
+  const refreshAfterRun = async () => { await Promise.all([loadUnbilled(), loadBilled()]); if (onFinalized) await onFinalized(); };
 
   // "Already sent" rows are shown for visibility only — they aren't unbilled.
   const totalUnbilled = (Object.entries(counts) as [UnbilledCategory, number][])
@@ -554,13 +563,24 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
 
   return (
     <div className="space-y-4">
+      {type === "rent" && canBill && (
+        <ProformaBillingCard
+          mode="rent"
+          periodLabel={monthLabel(opsYear, opsMonth)}
+          month={prevMonth}
+          year={prevYear}
+          missedContracts={missedContracts}
+          onSuccess={refreshAfterRun}
+        />
+      )}
+
       {type === "rent" && (
         <ProformaBillingCard
           mode="rent"
           periodLabel={monthLabel(nextYear, nextMonth)}
           month={opsMonth}
           year={opsYear}
-          onSuccess={async () => { await Promise.all([loadUnbilled(), loadBilled()]); if (onFinalized) await onFinalized(); }}
+          onSuccess={refreshAfterRun}
         />
       )}
 

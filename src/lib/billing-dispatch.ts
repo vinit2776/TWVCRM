@@ -156,6 +156,16 @@ export async function processDispatchRun(runId: string): Promise<DispatchProcess
             continue;
           }
 
+          if (genResult.waived?.includes(job.contract_number as string)) {
+            await admin.from("billing_dispatch_jobs").update({
+              status: "skipped",
+              completed_at: new Date().toISOString(),
+              error_suggestion: "This month is waived — not billed.",
+            }).eq("id", jid);
+            batch.skipped++;
+            continue;
+          }
+
           if (genResult.errors?.length > 0) {
             throw new Error(genResult.errors[0]);
           }

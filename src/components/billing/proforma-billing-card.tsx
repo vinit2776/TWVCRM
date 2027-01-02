@@ -3,6 +3,7 @@
 import { useState, useEffect, Fragment } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Receipt, Eye, Send, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
@@ -48,6 +49,12 @@ interface ProformaBillingCardProps {
    * the Generate Drafts flow (admin sees both pending and to-be-generated).
    */
   pendingDraftsCount?: number;
+  /**
+   * Rent only. Set to turn this into the card for a month whose run was
+   * missed: only these contracts can be sent, each can be unticked, and the
+   * card stays hidden while there are none.
+   */
+  missedContracts?: string[];
   /** Called when the live run completes successfully so the parent can refresh lists */
   onSuccess?: () => void | Promise<void>;
 }
@@ -71,9 +78,11 @@ export function ProformaBillingCard({
   showReminder = false,
   reminderText,
   pendingDraftsCount = 0,
+  missedContracts,
   onSuccess,
 }: ProformaBillingCardProps) {
   const isRent = mode === "rent";
+  const isMissed = isRent && !!missedContracts;
 
   const [previewItems, setPreviewItems] = useState<PreviewItem[] | null>(null);
   const [expandedRow, setExpandedRow]   = useState<string | null>(null);
@@ -83,6 +92,7 @@ export function ProformaBillingCard({
   const [previewed, setPreviewed]       = useState(false);
   const [previewedAt, setPreviewedAt]   = useState<number | null>(null);
   const [running, setRunning]           = useState(false);
+  const [unticked, setUnticked]         = useState<Set<string>>(new Set());
   const [confirmOpen, setConfirmOpen]   = useState(false);
   const [doneThisCycle, setDoneThisCycle] = useState<boolean | null>(null);
   // Background dispatch run state (rent mode only)
@@ -142,6 +152,7 @@ export function ProformaBillingCard({
         ? (json.rent_proformas?.already_sent ?? [])
         : (json.usage_statements?.already_sent ?? []);
       setPreviewItems(items);
+      setUnticked(new Set());
       setAlreadySent(skipped);
       setNewSinceLastRun(
         lastRunContractNumbers
@@ -167,7 +178,12 @@ export function ProformaBillingCard({
         const res = await fetch("/api/billing/dispatch-run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: "rent", ...(month ? { month } : {}), ...(year ? { year } : {}) }),
+          body: JSON.stringify({
+            mode: "rent",
+            ...(month ? { month } : {}),
+            ...(year ? { year } : {}),
+            ...(isMissed ? { contract_numbers: sendItems.map((i) => i.contract_number) } : {}),
+          }),
         });
         const json = await res.json();
         if (!res.ok) {
@@ -217,15 +233,32 @@ export function ProformaBillingCard({
     }
   };
 
-  const supersedeCount = previewItems
-    ? new Set(previewItems.map(i => i.supersedes).filter(Boolean) as string[]).size
-    : 0;
-  const rentTotal = previewItems
-    ? previewItems.reduce((s, i) => s + i.total_amount, 0)
-    : 0;
+  // A missed run only offers contracts on the missed list: the preview does not
+  // know about rent already collected on a proposal, the list does.
+  const missedSet = new Set(missedContracts ?? []);
+  const shownItems = (previewItems ?? []).filter((i) => !isMissed || missedSet.has(i.contract_number));
+  const sendItems = shownItems.filter((i) => !unticked.has(i.contract_number));
+  const leftOut = isMissed && previewItems
+    ? previewItems.filter((i) => !missedSet.has(i.contract_number)).map((i) => i.contract_number)
+    : [];
+  const notPriced = isMissed && previewItems
+    ? [...missedSet].filter((n) => !previewItems.some((i) => i.contract_number === n) && !alreadySent.includes(n))
+    : [];
+  const toggle = (contractNumber: string) => setUnticked((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(contractNumber)) next.add(contractNumber);
+    return next;
+  });
 
-  const title = isRent ? `Monthly Rent Proforma — ${periodLabel}` : `Monthly Usage Drafts — ${periodLabel}`;
-  const blurb = isRent
+  const supersedeCount = new Set(shownItems.map(i => i.supersedes).filter(Boolean) as string[]).size;
+  const rentTotal = sendItems.reduce((s, i) => s + i.total_amount, 0);
+
+  if (isMissed && missedSet.size === 0 && !activeRunId) return null;
+
+  const title = isMissed ? `Missed Rent Run — ${periodLabel}` : isRent ? `Monthly Rent Proforma — ${periodLabel}` : `Monthly Usage Drafts — ${periodLabel}`;
+  const blurb = isMissed
+    ? `${missedSet.size} contract${missedSet.size !== 1 ? "s were" : " was"} not billed in the month-end run. Preview, untick any you don't want, then send. Proformas are due 7 days after sending; direct GST invoices 7 days from the start of the month.`
+    : isRent
     ? "Auto-finalizes and sends rent proformas to clients with payment links. Run on the last working day before month-end."
     : "Creates usage drafts in the Pending Review queue. No client dispatch — admin reviews each draft and sends individually. Run after month-end so all charges are captured.";
   const runLabel = isRent ? "Run & Send" : "Generate Drafts";
@@ -267,7 +300,7 @@ export function ProformaBillingCard({
           </Button>
           <Button
             onClick={() => setConfirmOpen(true)}
-            disabled={!previewed || running}
+            disabled={!previewed || running || (isMissed && sendItems.length === 0)}
             title={runDisabledTitle}
           >
             <Send className="mr-2 h-4 w-4" />{runLabel}
@@ -279,7 +312,7 @@ export function ProformaBillingCard({
       {previewItems && (
         <div className="mt-4 rounded-md border overflow-x-auto">
           <div className="px-3 py-2 bg-muted/50 text-xs font-medium flex items-center justify-between">
-            <span>Preview — {previewItems.length} {isRent ? "rent proforma" : "usage draft"}{previewItems.length !== 1 ? "s" : ""} would be created (nothing {isRent ? "sent" : "generated"} yet)</span>
+            <span>Preview — {sendItems.length} {isRent ? "rent proforma" : "usage draft"}{sendItems.length !== 1 ? "s" : ""} would be created (nothing {isRent ? "sent" : "generated"} yet)</span>
             <span className="text-muted-foreground">Total {isRent ? "rent" : "usage"} value: ₹{rentTotal.toLocaleString("en-IN")}</span>
           </div>
           {alreadySent.length > 0 && (
@@ -287,12 +320,22 @@ export function ProformaBillingCard({
               ✓ {alreadySent.length} contract{alreadySent.length !== 1 ? "s" : ""} already billed (skipped to avoid double-billing): {alreadySent.join(", ")}
             </div>
           )}
+          {leftOut.length > 0 && (
+            <div className="px-3 py-2 bg-amber-50 border-b text-xs text-amber-900">
+              Not included, as they are not on the missed list for {periodLabel}: {leftOut.join(", ")}
+            </div>
+          )}
+          {notPriced.length > 0 && (
+            <div className="px-3 py-2 bg-amber-50 border-b text-xs text-amber-900">
+              On the missed list but the preview found nothing to bill — check these by hand: {notPriced.join(", ")}
+            </div>
+          )}
           {newSinceLastRun.size > 0 && (
             <div className="px-3 py-2 bg-amber-50 border-b text-xs text-amber-900 font-medium">
               ⚡ {newSinceLastRun.size} contract{newSinceLastRun.size !== 1 ? "s" : ""} detected since the last completed run — not covered by a previous Run &amp; Send (highlighted below): {[...newSinceLastRun].join(", ")}
             </div>
           )}
-          {previewItems.length === 0 ? (
+          {shownItems.length === 0 ? (
             <p className="text-xs text-muted-foreground px-3 py-3">Nothing to {isRent ? "generate" : "create"} — all contracts are already covered for this period.</p>
           ) : (
             <>
@@ -302,6 +345,15 @@ export function ProformaBillingCard({
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/30">
+                  {isMissed && (
+                    <th className="px-3 py-2 w-6">
+                      <Checkbox
+                        checked={sendItems.length === shownItems.length ? true : sendItems.length === 0 ? false : "indeterminate"}
+                        onCheckedChange={(v) => setUnticked(v === true ? new Set() : new Set(shownItems.map((i) => i.contract_number)))}
+                        aria-label="Select all"
+                      />
+                    </th>
+                  )}
                   <th className="px-3 py-2 text-left font-medium w-6"></th>
                   <th className="px-3 py-2 text-left font-medium">Contract</th>
                   <th className="px-3 py-2 text-left font-medium">Customer</th>
@@ -313,7 +365,7 @@ export function ProformaBillingCard({
                 </tr>
               </thead>
               <tbody>
-                {[...previewItems].sort((a, b) => a.contract_number.localeCompare(b.contract_number, undefined, { numeric: true })).map((it) => {
+                {[...shownItems].sort((a, b) => a.contract_number.localeCompare(b.contract_number, undefined, { numeric: true })).map((it) => {
                   const rowKey = it.contract_number;
                   const isExpanded = expandedRow === rowKey;
                   const hasBreakdown = (it.line_items?.length ?? 0) > 0;
@@ -324,6 +376,15 @@ export function ProformaBillingCard({
                         className={`border-b ${hasBreakdown ? "cursor-pointer hover:bg-muted/30" : ""} ${isNew ? "bg-amber-50/60" : ""}`}
                         onClick={() => hasBreakdown && setExpandedRow(isExpanded ? null : rowKey)}
                       >
+                        {isMissed && (
+                          <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={!unticked.has(it.contract_number)}
+                              onCheckedChange={() => toggle(it.contract_number)}
+                              aria-label={`Send ${it.contract_number}`}
+                            />
+                          </td>
+                        )}
                         <td className="px-3 py-2">
                           {hasBreakdown && (
                             <ChevronRight className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${isExpanded ? "rotate-90" : ""}`} />
@@ -347,7 +408,7 @@ export function ProformaBillingCard({
                       </tr>
                       {isExpanded && hasBreakdown && (
                         <tr className="border-b bg-blue-50/30">
-                          <td colSpan={8} className="px-6 py-3">
+                          <td colSpan={isMissed ? 9 : 8} className="px-6 py-3">
                             <div className="rounded-md bg-white border p-3">
                               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">
                                 Proforma Preview — {it.contract_number} · {it.period_label}
@@ -414,7 +475,7 @@ export function ProformaBillingCard({
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           periodLabel={periodLabel}
-          items={previewItems}
+          items={sendItems}
           alreadySent={alreadySent}
           newSinceLastRun={newSinceLastRun}
           previewedAt={previewedAt}
