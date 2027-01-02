@@ -53,6 +53,7 @@ const CRON_THRESHOLDS: Record<string, number> = {
   "cron/rent-gap-alert":          DAILY,
   "cron/voucher-expiry-alert":    DAILY,
   "cron/journey-nudge":           DAILY,
+  "cron/journey-late":            DAILY,
   "cron/inbox-digest":            DAILY,
   "cron/query-digest":            DAILY,
   "cron/approval-expiry":         DAILY,
