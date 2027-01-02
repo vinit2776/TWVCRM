@@ -24,7 +24,7 @@ export interface EscalationRejectRequest {
 export async function applyEscalationReject(
   admin: SupabaseClient,
   approvalReq: EscalationRejectRequest,
-  opts: { actorName: string | null; reason: string | null | undefined },
+  opts: { actorName: string | null; reason: string | null | undefined; silent?: boolean },
 ): Promise<void> {
   const contractId = approvalReq.entity_id;
 
@@ -91,7 +91,7 @@ export async function applyEscalationReject(
 
     // Tell the person who asked: the renewal can now go ahead at the
     // standard rate, or they can ask for a lower rate again.
-    if (approvalReq.requested_by) {
+    if (approvalReq.requested_by && !opts.silent) {
       const ref = String(approvalReq.entity_reference ?? "renewal");
       await createNotification({
         userId: approvalReq.requested_by,

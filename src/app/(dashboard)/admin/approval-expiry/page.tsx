@@ -49,7 +49,7 @@ export default async function ApprovalExpiryPage() {
         </div>
         <p className="text-sm text-muted-foreground">
           Approvals with no decision {APPROVAL_EXPIRY_DAYS} days after they were sent lapse, unless pinned: each is closed as a
-          reject and its requester is told. Comp bookings, voucher replacements and booking charge waivers keep their own short
+          reject, and its requester sees it as expired under My requests (no notification is sent). Comp bookings, voucher replacements and booking charge waivers keep their own short
           deadlines and are left out. Special clauses, zero-deposit waivers and deposit refunds are left for a person.
         </p>
       </div>

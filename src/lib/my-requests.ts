@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { withExpiry } from "@/lib/approval-expiry";
+import { EXPIRY_REASON } from "@/lib/approval-expiry-run-plan";
 import { loadApprovalPins } from "@/lib/approval-pins-server";
 import type { WaitingItem } from "@/lib/waiting-for-me-types";
 
@@ -57,6 +58,12 @@ export interface RequestKind {
   notNull?: string[];
   isNull?: string[];
   waitingOn: string;
+  /**
+   * How a lapsed one of these looks afterwards: the status the expiry leaves it
+   * in, the column holding the expiry reason and when it happened. Absent for
+   * kinds that never lapse. Raising it again changes the status, so it drops off.
+   */
+  lapsed?: { eq?: Record<string, string>; isNull?: string[]; reason: string; at: string; link?: (r: Row) => string };
   /** Null skips the row (e.g. an approval request that has already timed out). */
   show: (r: Row) => Shown | null;
 }
@@ -66,6 +73,7 @@ export const REQUEST_KINDS: RequestKind[] = [
     kind: "approval_request", label: "Approval request", table: "approval_requests", requester: "requested_by", clock: "requested_at",
     select: "id, approval_type, entity_type, entity_id, entity_reference, reason, requested_at, created_at, expires_at, metadata",
     eq: { status: "pending" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "rejected" }, reason: "rejection_reason", at: "acted_at" },
     show: (r) => {
       if (r.expires_at && new Date(r.expires_at as string).getTime() <= Date.now()) return null;
       const t = str(r.approval_type);
@@ -87,12 +95,14 @@ export const REQUEST_KINDS: RequestKind[] = [
     kind: "vendor_bill", label: "Vendor bill", table: "vendor_bills", requester: "created_by", clock: "submitted_at",
     select: "id, bill_number, total_amount, notes, created_at, submitted_at, procurement_vendors(name)",
     eq: { approval_status: "pending" }, waitingOn: ADMIN,
+    lapsed: { eq: { approval_status: "rejected" }, reason: "rejection_reason", at: "approved_at" },
     show: (r) => ({ title: str(r.bill_number, "Bill"), subtitle: `${ref(r.procurement_vendors, "name", "Vendor")} · ${inr(r.total_amount)}`, link: `/procurement/bills/${r.id}`, amount: num(r.total_amount), purpose: str(r.notes) || null }),
   },
   {
     kind: "material_request", label: "Material request", table: "purchase_requests", requester: "requested_by", clock: "submitted_at",
     select: "id, pr_number, total_estimated_amount, facility_issue_id, department, notes, service_item_name, created_at, submitted_at",
     eq: { status: "submitted" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "rejected" }, reason: "rejection_reason", at: "approved_at" },
     show: (r) => {
       const spend = Boolean(r.facility_issue_id);
       return {
@@ -110,18 +120,21 @@ export const REQUEST_KINDS: RequestKind[] = [
     kind: "po_advance", label: "PO advance", table: "purchase_orders", requester: "ordered_by", clock: "submitted_at",
     select: "id, po_number, advance_amount, advance_notes, created_at, submitted_at, procurement_vendors!purchase_orders_vendor_id_fkey(name)",
     eq: { advance_approval_status: "pending_review" }, waitingOn: ADMIN,
+    lapsed: { eq: { advance_approval_status: "rejected" }, reason: "advance_rejection_reason", at: "advance_rejected_at" },
     show: (r) => ({ title: `${str(r.po_number, "PO")} advance`, subtitle: `${ref(r.procurement_vendors, "name", "Vendor")} · ${inr(r.advance_amount)}`, link: `/procurement/orders/${r.id}`, amount: num(r.advance_amount), purpose: str(r.advance_notes) || null }),
   },
   {
     kind: "stock_transfer", label: "Stock transfer", table: "stock_transfers", requester: "initiated_by", clock: "submitted_at",
     select: "id, transfer_number, notes, created_at, submitted_at",
     eq: { status: "pending_approval" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "draft" }, reason: "approver_notes", at: "updated_at" },
     show: (r) => ({ title: str(r.transfer_number, "Transfer"), subtitle: "Stock transfer", link: `/procurement/transfers/${r.id}`, purpose: str(r.notes) || null }),
   },
   {
     kind: "electricity_bill", label: "Electricity bill", table: "electricity_bills", requester: "created_by", clock: "submitted_at",
     select: "id, landlord_bill_number, landlord_total_amount, bill_month, bill_year, created_at, submitted_at, locations(name)",
     eq: { bill_side: "landlord", status: "draft" }, isNull: ["rejected_at"], waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { bill_side: "landlord", status: "draft" }, reason: "rejection_reason", at: "rejected_at" },
     show: (r) => ({ title: str(r.landlord_bill_number, "Landlord bill"), subtitle: `${ref(r.locations, "name", "Location")} · ${r.bill_month}/${r.bill_year}`, link: "/procurement/electricity", amount: num(r.landlord_total_amount) }),
   },
   {
@@ -132,8 +145,9 @@ export const REQUEST_KINDS: RequestKind[] = [
   },
   {
     kind: "refund", label: "Cancellation refund", table: "refund_requests", requester: "requested_by", clock: "submitted_at",
-    select: "id, amount_requested, reason, details, requested_at, created_at, submitted_at, bookings(booking_number)",
+    select: "id, booking_id, amount_requested, reason, details, requested_at, created_at, submitted_at, bookings(booking_number)",
     eq: { status: "pending_approval" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "rejected" }, reason: "rejected_reason", at: "rejected_at", link: (r) => `/bookings/${r.booking_id}` },
     show: (r) => ({ title: `Refund · ${ref(r.bookings, "booking_number", "booking")}`, subtitle: inr(r.amount_requested), link: "/billing?tab=refunds", amount: num(r.amount_requested), purpose: str(r.details) || str(r.reason).replace(/_/g, " ") || null }),
   },
   {
@@ -144,32 +158,37 @@ export const REQUEST_KINDS: RequestKind[] = [
   },
   {
     kind: "exit_settlement", label: "Exit settlement", table: "exit_settlements", requester: "cleared_by", clock: "submitted_at",
-    select: "id, refund_amount, created_at, submitted_at, contracts(contract_number)",
+    select: "id, contract_id, refund_amount, created_at, submitted_at, contracts(contract_number)",
     eq: { status: "pending_approval" }, waitingOn: ADMIN,
+    lapsed: { eq: { status: "returned" }, reason: "return_reason", at: "returned_at", link: (r) => `/contracts/${r.contract_id}/exit` },
     show: (r) => ({ title: `Exit settlement · ${ref(r.contracts, "contract_number", "contract")}`, subtitle: inr(r.refund_amount), link: `/accounting/exit-settlements/${r.id}`, amount: num(r.refund_amount) }),
   },
   {
     kind: "exit_claims", label: "Exit claims", table: "contract_exits", requester: "claims_submitted_by", clock: "claims_submitted_at",
     select: "id, contract_id, created_at, claims_submitted_at, contracts(contract_number)",
     eq: { status: "completed" }, notNull: ["claims_submitted_at"], isNull: ["claims_approved_at"], waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "completed" }, isNull: ["claims_submitted_at"], reason: "claims_return_reason", at: "claims_returned_at" },
     show: (r) => ({ title: `Exit claims · ${ref(r.contracts, "contract_number", "contract")}`, subtitle: "Damage claims to verify", link: `/contracts/${r.contract_id}/exit#exit-verify` }),
   },
   {
     kind: "deposit_adjustment", label: "Deposit adjustment", table: "deposit_adjustments", requester: "requested_by", clock: "submitted_at",
     select: "id, contract_id, amount, notes, requested_at, created_at, submitted_at, contracts!deposit_adjustments_contract_id_fkey(contract_number)",
     eq: { status: "pending_approval" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "rejected" }, reason: "rejection_reason", at: "rejected_at" },
     show: (r) => ({ title: `Deposit adjustment · ${ref(r.contracts, "contract_number", "contract")}`, subtitle: inr(r.amount), link: `/contracts/${r.contract_id}`, amount: num(r.amount), purpose: str(r.notes) || null }),
   },
   {
     kind: "moratorium", label: "Billing moratorium", table: "contract_billing_moratoriums", requester: "requested_by", clock: "submitted_at",
     select: "id, contract_id, moratorium_month, reason, requested_at, created_at, submitted_at, contracts(contract_number)",
     eq: { status: "pending" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "rejected" }, reason: "authorization_note", at: "authorized_at" },
     show: (r) => ({ title: `Moratorium · ${ref(r.contracts, "contract_number", "contract")}`, subtitle: str(r.moratorium_month), link: `/contracts/${r.contract_id}`, purpose: str(r.reason) || null }),
   },
   {
     kind: "addendum", label: "Contract addendum", table: "contract_addenda", requester: "created_by", clock: "submitted_at",
     select: "id, contract_id, addendum_number, purpose, reason, created_at, submitted_at, contracts(contract_number)",
     eq: { status: "pending_approval" }, waitingOn: ADMIN_OR_MANAGER,
+    lapsed: { eq: { status: "changes_requested" }, reason: "decision_note", at: "decided_at" },
     show: (r) => ({ title: `Addendum · ${ref(r.contracts, "contract_number", "contract")}`, subtitle: `No. ${r.addendum_number ?? ""}`.trim(), link: `/contracts/${r.contract_id}`, purpose: str(r.reason) || str(r.purpose).replace(/_/g, " ") || null }),
   },
   {
@@ -177,6 +196,7 @@ export const REQUEST_KINDS: RequestKind[] = [
     kind: "case_addendum", label: "VO name change", table: "case_addenda", requester: "created_by", clock: "updated_at",
     select: "id, case_id, addendum_number, params, reason, created_at, updated_at, cases(case_number)",
     eq: { status: "pending_approval" }, waitingOn: "An approver",
+    lapsed: { eq: { status: "changes_requested" }, reason: "decision_note", at: "decided_at" },
     show: (r) => {
       const entity = ((r.params ?? {}) as { kind?: string }).kind === "new_entity";
       return { label: entity ? "VO entity change" : "VO name change", title: `${entity ? "VO entity change" : "VO name change"} · ${ref(r.cases, "case_number", "case")}`, subtitle: `Addendum ${r.addendum_number ?? ""}`.trim(), link: `/cases/${r.case_id}`, purpose: str(r.reason) || null };
@@ -259,5 +279,58 @@ export async function loadRequestsBy(admin: SupabaseClient, requesterId: string 
   const pins = await loadApprovalPins(admin);
   const items = rows.flat().map((i) => withExpiry(i, pins));
   items.sort((a, b) => new Date(a.clock_at ?? a.created_at).getTime() - new Date(b.clock_at ?? b.created_at).getTime());
+  return { items, failed_kinds: failed };
+}
+
+/** Lapsed requests stay visible to whoever asked for this long. */
+export const LAPSED_SHOWN_DAYS = 30;
+
+/** What this person asked for that lapsed undecided and has not been sent again. */
+export async function loadLapsedBy(admin: SupabaseClient, requesterId: string, now = Date.now()): Promise<MyRequests> {
+  const failed: string[] = [];
+  const since = new Date(now - LAPSED_SHOWN_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const rows = await Promise.all(
+    REQUEST_KINDS.map(async (k) => {
+      const l = k.lapsed;
+      if (!l) return [];
+      try {
+        let q = admin.from(k.table).select(`${k.select}, lapsed_at:${l.at}`).eq(k.requester, requesterId).eq(l.reason, EXPIRY_REASON).gte(l.at, since);
+        for (const [col, val] of Object.entries(l.eq ?? {})) q = q.eq(col, val);
+        for (const col of l.isNull ?? []) q = q.is(col, null);
+        const { data, error } = await q.order(l.at, { ascending: false }).limit(50);
+        if (error) {
+          const code = (error as { code?: string }).code ?? "";
+          failed.push(MISSING_SCHEMA.has(code) ? `${k.kind} (unavailable)` : k.kind);
+          if (!MISSING_SCHEMA.has(code)) console.error(`[my-requests] lapsed ${k.kind} failed`, error.message);
+          return [];
+        }
+        return ((data ?? []) as unknown as Row[]).flatMap((r) => {
+          // A lapsed row's own deadline is past, which must not hide it here.
+          const s = k.show({ ...r, expires_at: null });
+          if (!s) return [];
+          const kind = s.kind ?? k.kind;
+          const item: WaitingItem = {
+            id: `${kind}-${String(r.id)}`,
+            kind,
+            label: s.label ?? k.label,
+            title: s.title,
+            subtitle: s.subtitle,
+            link: l.link ? l.link(r) : s.link,
+            created_at: str(r.created_at, new Date(now).toISOString()),
+            inline: false,
+            amount: s.amount ?? null,
+            purpose: s.purpose ?? null,
+            lapsed_at: str(r.lapsed_at) || undefined,
+          };
+          return [item];
+        });
+      } catch (e) {
+        failed.push(k.kind);
+        console.error(`[my-requests] lapsed ${k.kind} failed`, e instanceof Error ? e.message : e);
+        return [];
+      }
+    }),
+  );
+  const items = rows.flat().sort((a, b) => String(b.lapsed_at ?? "").localeCompare(String(a.lapsed_at ?? "")));
   return { items, failed_kinds: failed };
 }

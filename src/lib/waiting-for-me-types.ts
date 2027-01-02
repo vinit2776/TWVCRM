@@ -94,6 +94,8 @@ export interface WaitingItem {
   expires_at?: string | null;
   /** Kinds with their own short deadline (comps, voucher replacements, OTP waivers) never lapse after 14 days. */
   never_expires?: boolean;
+  /** Set on a request that lapsed undecided (My requests only). */
+  lapsed_at?: string;
   /** Someone pinned this so it will not lapse. */
   pinned?: { by_name: string; at: string; note?: string | null } | null;
 }
