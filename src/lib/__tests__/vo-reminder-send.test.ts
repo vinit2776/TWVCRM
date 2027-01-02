@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("@/lib/mailer", () => ({ EMAIL_FROM: "x", EMAIL_REPLY_TO: "y", resend: { emails: { send: vi.fn() } } }));
 
@@ -94,6 +94,10 @@ const ctx = (rows: VoReminderRow[], goLiveAt: string | null = "2026-12-01T00:00:
 });
 
 describe("manualPlanFor", () => {
+  // manualPlanFor's stage and stamp lines use daysOverdueFromDueDate, which reads the
+  // wall clock rather than ctx.now, so pin the clock to NOW or the dates drift into the past.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(NOW); });
+  afterEach(() => { vi.useRealTimers(); });
   it("sends in any mode and ignores the 48h gap", () => {
     const r = manualPlanFor(ctx([row({ last_reminder_sent_at: "2026-12-10T01:00:00Z", reminder_count: 1 })]), "agg:a1");
     expect("plan" in r && r.plan.decision).toBe("send");
