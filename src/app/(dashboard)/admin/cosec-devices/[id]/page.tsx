@@ -856,7 +856,7 @@ export default function CosecDeviceDetailPage() {
                 const isLoading = actionLoading[user.id];
                 const isReprovLoading = actionLoading[`reprov_${user.id}`];
                 const isAssigningCard = cardAssigning === user.id;
-                const canAssignCard = !isBlocked && (user.enrollment_status === "biometric_enrolled" || user.enrollment_status === "provisioned" || user.enrollment_status === "card_enrolled" || user.enrollment_status === "fully_enrolled");
+                const canAssignCard = device?.supports_card !== false && !isBlocked && (user.enrollment_status === "biometric_enrolled" || user.enrollment_status === "provisioned" || user.enrollment_status === "card_enrolled" || user.enrollment_status === "fully_enrolled");
 
                 // Denial count from logs for this entity
                 const denials = logs.filter(l => l.direction === "DENIED" && l.entity_name === user.entity_name).length;
