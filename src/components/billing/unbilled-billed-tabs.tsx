@@ -31,7 +31,7 @@ import type { RentWaiverKind } from "@/lib/constants";
 import { ReviewSendStatementDialog, type ReviewSendTarget } from "@/components/billing/review-send-statement-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { StatementLifecycleBadge } from "@/components/accounting/statement-lifecycle";
-import type { UnbilledCategory, UnbilledRow } from "@/lib/unbilled-queue";
+import type { UnbilledCategory, UnbilledRow, RentMonthStats } from "@/lib/unbilled-queue";
 import { InvoiceTypeBadge } from "@/components/billing/invoice-type-badge";
 import { ActionTip } from "@/components/click-confidence/action-tip";
 import { BILLING_ACTIONS } from "@/lib/click-confidence/billing-actions";
@@ -155,6 +155,8 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
     current_cycle: 0, current_cycle_tally: 0, current_cycle_sent: 0, rent_gap: 0, renewal_drift: 0, no_renewal: 0,
   });
 
+  const [monthStats, setMonthStats] = useState<Record<string, RentMonthStats>>({});
+
   const loadUnbilled = useCallback(async () => {
     if (type === "usage") { setUnbilledLoading(false); return; }
     setUnbilledLoading(true);
@@ -163,6 +165,7 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to load");
       setUnbilledRows(json.data || []);
+      setMonthStats(json.monthStats || {});
       setCounts({ ...EMPTY_COUNTS, ...(json.counts || {}) });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to load unbilled queue");
@@ -487,6 +490,8 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
         {ordered.map(([key, g]) => {
           const isOpen = searchTerm ? true : (openGapGroups[key] ?? key === newestKey);
           const canSend = g.rows.filter((r) => r.backfillTarget).length;
+          // Whole-month figures: the search box does not narrow them.
+          const stats = monthStats[key];
           const estTotal = g.rows.reduce((sum, r) => sum + (r.estimate?.total ?? 0), 0);
           return (
             <div key={key}>
@@ -499,7 +504,15 @@ export function UnbilledBilledTabs({ type, userRole, onFinalized, onViewStatemen
                   {g.label}
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <Badge variant="outline" className="text-[11px] font-normal">{g.rows.length} gap{g.rows.length === 1 ? "" : "s"}</Badge>
+                  {stats ? (
+                    <>
+                      <Badge variant="outline" className="text-[11px] font-normal" title="Contracts with rent for this month: sent plus unsent">Total {stats.total}</Badge>
+                      <Badge variant="outline" className="text-[11px] font-normal text-green-800 border-green-200">Sent {stats.sent}</Badge>
+                      <Badge variant="outline" className="text-[11px] font-normal text-amber-900 border-amber-300" title="Not raised, or raised but not yet sent">Unsent {stats.unsent}</Badge>
+                    </>
+                  ) : (
+                    <Badge variant="outline" className="text-[11px] font-normal">{g.rows.length} gap{g.rows.length === 1 ? "" : "s"}</Badge>
+                  )}
                   {estTotal > 0 && (
                     <Badge variant="outline" className="text-[11px] font-normal font-mono" title="Sum of the estimated invoices (incl. GST) in this month">
                       ≈ {formatCurrency(estTotal)}

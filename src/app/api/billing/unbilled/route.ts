@@ -24,6 +24,6 @@ export async function GET(request: NextRequest) {
   }
 
   const admin = createAdminClient();
-  const { rows, counts } = await getUnbilledQueue(admin);
-  return NextResponse.json({ data: rows, counts });
+  const { rows, counts, monthStats } = await getUnbilledQueue(admin);
+  return NextResponse.json({ data: rows, counts, monthStats });
 }
