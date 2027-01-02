@@ -170,7 +170,7 @@ describe("runApprovalExpiry", () => {
     vi.clearAllMocks();
   });
 
-  it("rejects a pending vendor bill only while it is still pending, with the expiry reason", async () => {
+  it("rejects a pending vendor bill only while it is still pending, with the expiry reason and no notice", async () => {
     const { runApprovalExpiry } = await import("@/lib/approval-expiry-run");
     dryRunItems.push(item(1));
     const { db, ops } = fakeDb({ vendor_bills: { id: uuid(1), approval_status: "pending", electricity_bill_id: null, bill_number: "B-1", created_by: uuid(9) } });
@@ -180,10 +180,10 @@ describe("runApprovalExpiry", () => {
     expect(upd.patch).toMatchObject({ approval_status: "rejected", rejection_reason: EXPIRY_REASON, approved_by: null });
     expect(upd.filters).toContainEqual(["eq", "approval_status", "pending"]);
     const { notifyRequesterRejected } = await import("@/lib/notify-rejected");
-    expect(notifyRequesterRejected).toHaveBeenCalledWith(expect.objectContaining({ requesterId: uuid(9), actorName: "Auto-expiry", reason: EXPIRY_REASON, nextStep: "" }));
+    expect(notifyRequesterRejected).not.toHaveBeenCalled();
   });
 
-  it("treats zero rows updated as already decided, and sends no notice", async () => {
+  it("treats zero rows updated as already decided", async () => {
     const { runApprovalExpiry } = await import("@/lib/approval-expiry-run");
     dryRunItems.push(item(1));
     const { db } = fakeDb({ vendor_bills: { id: uuid(1), approval_status: "pending", electricity_bill_id: null } }, () => false);
@@ -192,6 +192,21 @@ describe("runApprovalExpiry", () => {
     expect(r.expired).toHaveLength(0);
     const { notifyRequesterRejected } = await import("@/lib/notify-rejected");
     expect(notifyRequesterRejected).not.toHaveBeenCalled();
+  });
+
+  it("lapses an electricity bill and a task spend silently", async () => {
+    const { runApprovalExpiry } = await import("@/lib/approval-expiry-run");
+    const { rejectElectricityBill } = await import("@/lib/electricity-reject");
+    const { recordSpendDecision } = await import("@/lib/task-spend-server");
+    vi.mocked(rejectElectricityBill).mockResolvedValue({ updated: true, payableRejected: false });
+    dryRunItems.push(item(1, { kind: "electricity_bill" }), item(2, { kind: "task_spend" }));
+    const { db } = fakeDb({
+      electricity_bills: { id: uuid(1), bill_side: "landlord", status: "draft", rejected_at: null },
+      purchase_requests: { id: uuid(2), status: "submitted", facility_issue_id: uuid(8), requested_by: uuid(9) },
+    });
+    await runApprovalExpiry(db, { dryRun: false, now: NOW });
+    expect(rejectElectricityBill).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ silent: true }));
+    expect(recordSpendDecision).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ silent: true }));
   });
 
   it("skips an electricity-linked vendor bill", async () => {

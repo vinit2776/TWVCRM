@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, Suspense } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   ClipboardCheck, CheckCircle2, XCircle, Clock, Loader2,
   Gift, RefreshCw, Percent,
@@ -21,7 +22,8 @@ import { ApprovalCard } from "@/components/approvals/approval-card";
 import { CleanUpOldDialog } from "@/components/approvals/clean-up-old-dialog";
 import { OnHoldSection } from "@/components/approvals/on-hold-section";
 import { ExpiryProvider } from "@/components/approvals/expiry-parts";
-import { MyRequests } from "@/components/approvals/my-requests";
+import { MyRequests, useMyRequests } from "@/components/approvals/my-requests";
+import { APPROVAL_LINK_PARAM, findLinked } from "@/lib/approval-link";
 import {
   LARGE_AMOUNT,
   PRIORITY_HINTS,
@@ -424,19 +426,19 @@ function EscalationApprovalRow({
 const PRIORITY_ORDER: ApprovalPriority[] = ["urgent", "week", "routine", "old"];
 
 /** Everything waiting for this approver, by priority: desk inbox on wide screens, cards on a phone. */
-function WaitingForMe() {
+function WaitingForMe({ linked }: { linked: string | null }) {
   const { expiryEnabled } = useWaitingForMe(true);
   const { user } = useCurrentUser();
   // Pins are open to admins and managers on any item (a sales rep here only sees VO addenda they didn't ask for).
   const canPin = user?.role === "admin" || user?.role === "manager";
   return (
     <ExpiryProvider enabled={expiryEnabled} canPin={canPin}>
-      <WaitingList />
+      <WaitingList linked={linked} />
     </ExpiryProvider>
   );
 }
 
-function WaitingList() {
+function WaitingList({ linked }: { linked: string | null }) {
   const { items, loaded, failedKinds, onHold } = useWaitingForMe(true);
   const [kind, setKind] = useState<string>("all");
   const [showOld, setShowOld] = useState(false);
@@ -446,6 +448,17 @@ function WaitingList() {
   const isAdmin = user?.role === "admin";
   // Fixed when the page opens: priorities shift by days, not while you look.
   const [now] = useState(() => Date.now());
+
+  // A shared link: show the request it points at, unfolding its group if needed.
+  const linkedItem = findLinked(items, linked);
+  const linkedPriority = linkedItem ? priorityOf(linkedItem, now) : null;
+  const linkedId = linkedItem?.id ?? null;
+  useEffect(() => {
+    if (!linkedId || !linkedPriority) return;
+    setPhoneTab(linkedPriority);
+    if (linkedPriority === "old") setShowOld(true);
+    requestAnimationFrame(() => document.getElementById(`card-${linkedId}`)?.scrollIntoView({ block: "start" }));
+  }, [linkedId, linkedPriority]);
 
   const kinds = useMemo(() => {
     const m = new Map<string, number>();
@@ -536,6 +549,7 @@ function WaitingList() {
       <div className="hidden md:block">
         <ApprovalInbox
           groups={groups}
+          initialId={linkedId}
           showOld={showOld}
           onShowOld={() => setShowOld(true)}
           onCleanUp={canCleanUp ? () => setCleanUpOpen(true) : undefined}
@@ -563,6 +577,14 @@ function WaitingList() {
 }
 
 export default function ApprovalsPage() {
+  return (
+    <Suspense fallback={null}>
+      <Approvals />
+    </Suspense>
+  );
+}
+
+function Approvals() {
   const { user, loading: userLoading } = useCurrentUser();
   const userRole = user?.role ?? null;
   const userId = user?.id ?? null;
@@ -570,13 +592,20 @@ export default function ApprovalsPage() {
   const [history, setHistory] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const { reload } = useWaitingForMe(false);
 
   const isApprover = userRole === "admin" || userRole === "manager";
   // A sales rep keeps the requester view below and gets a Waiting for me tab for the VO addenda they may approve.
   const isSalesRep = userRole === "sales_rep";
   const [tab, setTab] = useState<string | null>(null);
-  const activeTab = tab ?? (isApprover || isSalesRep ? "waiting" : "pending");
+  // ?item=<id> is a shared link to one request. It opens on whichever tab holds it for this viewer.
+  const linked = useSearchParams().get(APPROVAL_LINK_PARAM);
+  const mine = useMyRequests();
+  const waiting = useWaitingForMe(false);
+  const inWaiting = Boolean(findLinked(waiting.items, linked));
+  const inMine = Boolean(findLinked(mine.data?.items ?? [], linked) || findLinked(mine.data?.lapsed ?? [], linked));
+  const linkedGone = Boolean(linked) && waiting.loaded && mine.data !== null && !inWaiting && !inMine;
+  const lapsedCount = mine.data?.lapsed.length ?? 0;
+  const activeTab = tab ?? (inMine && !inWaiting ? "mine" : isApprover || isSalesRep ? "waiting" : "pending");
 
   const fetchData = useCallback(async () => {
     try {
@@ -619,7 +648,7 @@ export default function ApprovalsPage() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchData(), isApprover || isSalesRep ? reload() : Promise.resolve()]);
+    await Promise.all([fetchData(), mine.reload(), isApprover || isSalesRep ? waiting.reload() : Promise.resolve()]);
     setRefreshing(false);
   };
 
@@ -642,6 +671,12 @@ export default function ApprovalsPage() {
         </Button>
       </div>
 
+      {linkedGone && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          The request in that link isn&apos;t waiting for you. It may already have been decided or have expired.
+        </p>
+      )}
+
       {loading && !isApprover ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" />
@@ -659,7 +694,12 @@ export default function ApprovalsPage() {
                 )}
               </TabsTrigger>
             )}
-            <TabsTrigger value="mine" className={isApprover ? "" : "flex-1"}>My requests</TabsTrigger>
+            <TabsTrigger value="mine" className={isApprover ? "" : "flex-1"}>
+              My requests
+              {lapsedCount > 0 && (
+                <Badge className="ml-2 bg-red-700 text-[10px] text-white hover:bg-red-700" title={`${lapsedCount} expired`}>{lapsedCount}</Badge>
+              )}
+            </TabsTrigger>
             <TabsTrigger value="history" className={isApprover ? "" : "flex-1"}>
               Decided
               {history.length > 0 && <Badge variant="secondary" className="ml-2 text-[10px]">{history.length}</Badge>}
@@ -668,7 +708,7 @@ export default function ApprovalsPage() {
 
           {isApprover || isSalesRep ? (
             <TabsContent value="waiting" className="mt-4">
-              <WaitingForMe />
+              <WaitingForMe linked={linked} />
             </TabsContent>
           ) : null}
           {isApprover ? null : (
@@ -688,7 +728,7 @@ export default function ApprovalsPage() {
           )}
 
           <TabsContent value="mine" className="mt-4">
-            <MyRequests />
+            <MyRequests data={mine.data} error={mine.error} linked={linked} />
           </TabsContent>
 
           <TabsContent value="history" className="mt-4 space-y-3">

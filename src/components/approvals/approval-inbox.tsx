@@ -30,6 +30,7 @@ import {
   sendDecision,
 } from "./approval-parts";
 import { ExpiryPill, PinControl } from "./expiry-parts";
+import { CopyLinkButton } from "./copy-link-button";
 
 export interface PrioritisedGroup {
   priority: ApprovalPriority;
@@ -46,19 +47,25 @@ export function ApprovalInbox({
   showOld,
   onShowOld,
   onCleanUp,
+  initialId,
 }: {
   groups: PrioritisedGroup[];
   showOld: boolean;
   onShowOld: () => void;
   /** Set for admins: opens "Clean up…" on the over-60-days group. */
   onCleanUp?: () => void;
+  /** The request a shared link points at: selected when the list opens. */
+  initialId?: string | null;
 }) {
   const visible = useMemo(
     () => groups.flatMap((g) => (g.priority === "old" && !showOld ? [] : g.items)),
     [groups, showOld],
   );
   // Remember the position too: after an item is decided and drops off, the one that took its place is selected.
-  const [sel, setSel] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
+  const [sel, setSel] = useState<{ id: string | null; index: number }>({ id: initialId ?? null, index: 0 });
+  useEffect(() => {
+    if (initialId) document.getElementById(`inbox-${initialId}`)?.scrollIntoView({ block: "nearest" });
+  }, [initialId]);
   const selected = visible.find((i) => i.id === sel.id) ?? visible[Math.min(sel.index, visible.length - 1)] ?? null;
   const select = (id: string) => setSel({ id, index: Math.max(0, visible.findIndex((i) => i.id === id)) });
 
@@ -245,7 +252,10 @@ function ApprovalDetail({ item, priority }: { item: WaitingItem; priority: Appro
 
       <div className="mt-auto space-y-2 border-t pt-4">
         <DecisionBar item={item} />
-        <PinControl item={item} />
+        <div className="flex flex-wrap items-center gap-1">
+          <CopyLinkButton item={item} />
+          <PinControl item={item} />
+        </div>
       </div>
       <p className="text-[11px] text-muted-foreground">Press j / k to move down / up the list</p>
     </div>

@@ -27,7 +27,7 @@ export const ELECTRICITY_REJECT_SELECT = "id, bill_side, status, rejected_at, bi
 export async function rejectElectricityBill(
   supabase: SupabaseClient,
   bill: ElectricityRejectBill,
-  opts: { actorId: string | null; auditBy: string; reason: string },
+  opts: { actorId: string | null; auditBy: string; reason: string; silent?: boolean },
 ): Promise<{ updated: false } | { updated: true; payableRejected: boolean }> {
   const { reason } = opts;
   const now = new Date().toISOString();
@@ -67,7 +67,7 @@ export async function rejectElectricityBill(
     },
   });
 
-  if (bill.created_by && bill.created_by !== opts.actorId) {
+  if (!opts.silent && bill.created_by && bill.created_by !== opts.actorId) {
     const loc = (Array.isArray(bill.locations) ? bill.locations[0] : bill.locations) as { name?: string } | null;
     await createNotification({
       userId: bill.created_by,

@@ -151,7 +151,7 @@ export function summariseByIssue(
 export async function recordSpendDecision(
   pr: { facility_issue_id: string; requested_by: string; pr_number: string; total_estimated_amount: number },
   /** decidedBy null with an actorLabel: decided by the system (the 14-day approval expiry). */
-  decision: { approved: boolean; poRequired: boolean; reason: string | null; decidedBy: string | null; actorLabel?: string }
+  decision: { approved: boolean; poRequired: boolean; reason: string | null; decidedBy: string | null; actorLabel?: string; silent?: boolean }
 ) {
   try {
     const admin = createAdminClient();
@@ -166,6 +166,7 @@ export async function recordSpendDecision(
       ...(decision.actorLabel ? { actorLabel: decision.actorLabel } : {}),
       message,
     });
+    if (decision.silent) return;
     await createNotificationsForUsers([pr.requested_by], {
       type: decision.approved ? "task_spend_approved" : "task_spend_rejected",
       title: decision.approved ? `${amount} approved` : `${amount} rejected`,

@@ -104,7 +104,7 @@ export async function loadSettlementForAction(admin: SupabaseClient, id: string)
 export async function returnExitSettlement(
   admin: SupabaseClient,
   loaded: { settlement: SettlementRow; contractNumber: string; customer: string },
-  opts: { actorId: string | null; auditBy: string; reason: string },
+  opts: { actorId: string | null; auditBy: string; reason: string; silent?: boolean },
 ): Promise<boolean> {
   const { settlement, contractNumber, customer } = loaded;
   const { data: updated, error } = await admin
@@ -118,7 +118,7 @@ export async function returnExitSettlement(
     entityType: "contract", entityId: settlement.contract_id, action: "exit_returned", performedBy: opts.auditBy,
     changes: { status: { old: "pending_approval", new: "returned" }, reason: { old: null, new: opts.reason } },
   });
-  await notifyRoles(admin, [], [settlement.cleared_by], {
+  if (!opts.silent) await notifyRoles(admin, [], [settlement.cleared_by], {
     title: `Exit returned for changes: ${customer} (${contractNumber})`,
     body: opts.reason, url: `/contracts/${settlement.contract_id}/exit`, contractId: settlement.contract_id,
   });

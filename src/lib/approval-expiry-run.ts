@@ -4,6 +4,10 @@
  * reject with EXPIRY_REASON (rent: cancelled). Used by the nightly cron and the
  * admin "Run now" button; both check app_settings.approval_expiry_enabled first.
  *
+ * A lapse is silent (owner's rule): nobody is notified. The requester sees it as
+ * expired under Approvals > My requests, so the shared reject helpers are called
+ * with silent set.
+ *
  * Every write is guarded by the waiting condition, so a decision made after the
  * list was read is never overwritten: zero rows updated is "already decided".
  * The actor is the system: *_by columns are left null (none of them is NOT NULL)
@@ -11,14 +15,11 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { logAudit } from "@/lib/audit";
-import { notifyRequesterRejected, type RejectNoticeParams } from "@/lib/notify-rejected";
 import { loadExpiryDryRun } from "@/lib/approval-expiry-dry-run";
 import { applyEscalationReject } from "@/lib/escalation-reject";
 import { ELECTRICITY_REJECT_SELECT, rejectElectricityBill } from "@/lib/electricity-reject";
 import { loadSettlementForAction, getLiveSettlement, returnExitSettlement } from "@/lib/exit-settlement-server";
 import { recordSpendDecision } from "@/lib/task-spend-server";
-import { caseAddendumReference } from "@/lib/addendum/case-addendum";
-import { formatDate } from "@/lib/utils";
 import {
   EXPIRY_ACTOR_NAME,
   EXPIRY_AUDIT_ACTOR,
@@ -51,7 +52,6 @@ const ALREADY: ExpireOutcome = { status: "already_decided" };
 const WOULD: ExpireOutcome = { status: "expired", note: "dry run: nothing written" };
 const done = (note?: string): ExpireOutcome => (note ? { status: "expired", note } : { status: "expired" });
 const skip = (why: string): ExpireOutcome => ({ status: "skipped", why });
-const one = (v: unknown): Row | null => (Array.isArray(v) ? ((v[0] as Row) ?? null) : ((v as Row) ?? null));
 const s = (v: unknown, fallback = "") => (typeof v === "string" && v ? v : fallback);
 
 async function readOne(admin: SupabaseClient, table: string, select: string, id: string): Promise<Row | null> {
@@ -74,11 +74,6 @@ function audit(ctx: Ctx, entityType: Parameters<typeof logAudit>[1]["entityType"
     performedBy: EXPIRY_AUDIT_ACTOR,
     changes: { ...changes, auto_expiry: { old: null, new: EXPIRY_REASON } },
   });
-}
-
-/** The requester notice every kind sends: "Auto-expiry rejected it: "<reason>"." with an Open link. */
-function tell(p: Omit<RejectNoticeParams, "actorId" | "actorName" | "reason">) {
-  return notifyRequesterRejected({ nextStep: "", ...p, actorId: null, actorName: EXPIRY_ACTOR_NAME, reason: EXPIRY_REASON });
 }
 
 // ── Per kind ────────────────────────────────────────────────────────────────
@@ -106,19 +101,8 @@ async function expireApprovalRequest(ctx: Ctx, t: ExpiryTarget): Promise<ExpireO
   if (!changed(res, "approval_requests")) return ALREADY;
 
   if (escalation) {
-    // Re-prices the renewal back to the default rate and tells the requester, exactly as a person's reject does.
-    await applyEscalationReject(ctx.admin, r as unknown as Parameters<typeof applyEscalationReject>[1], { actorName: EXPIRY_ACTOR_NAME, reason: EXPIRY_REASON });
-  } else {
-    const meta = (r.metadata ?? {}) as Row;
-    await tell({
-      requesterId: s(r.requested_by) || null,
-      thing: "WiFi voucher request",
-      reference: String(meta.note || meta.location_name || "ad hoc voucher"),
-      type: "adhoc_voucher_rejected",
-      url: "/vouchers",
-      entityType: "approval_request",
-      entityId: t.id,
-    });
+    // Re-prices the renewal back to the default rate exactly as a person's reject does, without the notice.
+    await applyEscalationReject(ctx.admin, r as unknown as Parameters<typeof applyEscalationReject>[1], { actorName: EXPIRY_ACTOR_NAME, reason: EXPIRY_REASON, silent: true });
   }
   await audit(ctx, "approval_request", t.id, "update", { status: { old: "pending", new: "rejected" }, rejection_reason: { old: null, new: EXPIRY_REASON } });
   return done(escalation ? "renewal back on the default rate" : undefined);
@@ -148,15 +132,6 @@ async function expireVendorBill(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcom
     .select("id");
   if (!changed(res, "vendor_bills")) return ALREADY;
 
-  await tell({
-    requesterId: s(r.created_by) || null,
-    thing: "Vendor bill",
-    reference: s(r.bill_number, "bill"),
-    type: "vendor_bill_rejected",
-    url: `/procurement/bills/${t.id}`,
-    entityType: "vendor_bill",
-    entityId: t.id,
-  });
   await audit(ctx, "vendor_bill", t.id, "update", { approval_status: { old: "pending", new: "rejected" }, rejection_reason: { old: null, new: EXPIRY_REASON } });
   return done();
 }
@@ -182,18 +157,8 @@ async function expirePurchaseRequest(ctx: Ctx, t: ExpiryTarget): Promise<ExpireO
   if (r.facility_issue_id) {
     await recordSpendDecision(
       { facility_issue_id: String(r.facility_issue_id), requested_by: String(r.requested_by), pr_number: s(r.pr_number, "MR"), total_estimated_amount: Number(r.total_estimated_amount ?? 0) },
-      { approved: false, poRequired: false, reason: EXPIRY_REASON, decidedBy: null, actorLabel: EXPIRY_ACTOR_NAME },
+      { approved: false, poRequired: false, reason: EXPIRY_REASON, decidedBy: null, actorLabel: EXPIRY_ACTOR_NAME, silent: true },
     );
-  } else {
-    await tell({
-      requesterId: s(r.requested_by) || null,
-      thing: "Material request",
-      reference: s(r.pr_number, "MR"),
-      type: "material_request_rejected",
-      url: `/procurement/requests/${t.id}`,
-      entityType: "purchase_request",
-      entityId: t.id,
-    });
   }
   return done();
 }
@@ -214,15 +179,6 @@ async function expirePoAdvance(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome
   if (!changed(res, "purchase_orders")) return ALREADY;
 
   await audit(ctx, "purchase_order", t.id, "update", { advance_approval_status: { old: "pending_review", new: "rejected" }, advance_rejection_reason: { old: null, new: EXPIRY_REASON } });
-  await tell({
-    requesterId: s(r.ordered_by) || null,
-    thing: "PO advance",
-    reference: s(r.po_number, "PO"),
-    type: "po_advance_rejected",
-    url: `/procurement/orders/${t.id}`,
-    entityType: "purchase_order",
-    entityId: t.id,
-  });
   return done();
 }
 
@@ -242,16 +198,6 @@ async function expireStockTransfer(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOut
   if (!changed(res, "stock_transfers")) return ALREADY;
 
   await audit(ctx, "stock_transfer", t.id, "update", { status: { old: "pending_approval", new: "draft" }, rejection_notes: { old: null, new: EXPIRY_REASON } });
-  await tell({
-    requesterId: s(r.initiated_by) || null,
-    thing: "Stock transfer",
-    reference: s(r.transfer_number, "transfer"),
-    nextStep: "It is back in draft.",
-    type: "transfer_rejected",
-    url: `/procurement/transfers/${t.id}`,
-    entityType: "stock_transfer",
-    entityId: t.id,
-  });
   return done();
 }
 
@@ -263,7 +209,7 @@ async function expireElectricityBill(ctx: Ctx, t: ExpiryTarget): Promise<ExpireO
   if (r.status !== "draft" || r.rejected_at) return ALREADY;
   if (ctx.dryRun) return WOULD;
 
-  const out = await rejectElectricityBill(ctx.admin, r as unknown as Parameters<typeof rejectElectricityBill>[1], { actorId: null, auditBy: EXPIRY_AUDIT_ACTOR, reason: EXPIRY_REASON });
+  const out = await rejectElectricityBill(ctx.admin, r as unknown as Parameters<typeof rejectElectricityBill>[1], { actorId: null, auditBy: EXPIRY_AUDIT_ACTOR, reason: EXPIRY_REASON, silent: true });
   if (!out.updated) return ALREADY;
   return done(out.payableRejected ? "its vendor bill was rejected with it" : undefined);
 }
@@ -283,16 +229,6 @@ async function expireLeave(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
     .select("id");
   if (!changed(res, "employee_leave_requests")) return ALREADY;
 
-  const emp = one(r.employee);
-  await tell({
-    requesterId: s(emp?.crm_user_id) || null,
-    thing: "Leave",
-    reference: `${String(r.leave_type ?? "").toUpperCase()} from ${r.from_date ? formatDate(String(r.from_date)) : "?"}`,
-    type: "leave_rejected",
-    url: "/payroll/leaves",
-    entityType: "leave_request",
-    entityId: t.id,
-  });
   await audit(ctx, "leave_request", t.id, "update", { status: { old: "pending", new: "rejected" }, review_note: { old: null, new: EXPIRY_REASON } });
   return done();
 }
@@ -318,15 +254,6 @@ async function expireRefund(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome> {
 
   await audit(ctx, "refund_request", t.id, "update", { status: { old: "pending_approval", new: "rejected" }, rejected_reason: { old: null, new: EXPIRY_REASON } });
   await audit(ctx, "booking", bookingId, "update", { gst_invoice_required: { old: false, new: true }, reason: { old: null, new: `Refund request rejected (#${t.id})` } });
-  await tell({
-    requesterId: s(r.requested_by) || null,
-    thing: "Refund",
-    reference: s(one(r.bookings)?.booking_number, "booking"),
-    type: "refund_request_rejected",
-    url: `/bookings/${bookingId}`,
-    entityType: "refund_request",
-    entityId: t.id,
-  });
   return done("booking marked as needing a GST invoice");
 }
 
@@ -337,7 +264,7 @@ async function expireExitSettlement(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOu
   if (loaded.settlement.status !== "pending_approval") return ALREADY;
   if (ctx.dryRun) return WOULD;
 
-  const returned = await returnExitSettlement(ctx.admin, loaded, { actorId: null, auditBy: EXPIRY_AUDIT_ACTOR, reason: EXPIRY_REASON });
+  const returned = await returnExitSettlement(ctx.admin, loaded, { actorId: null, auditBy: EXPIRY_AUDIT_ACTOR, reason: EXPIRY_REASON, silent: true });
   if (!returned) return ALREADY;
   return done(Number(loaded.settlement.transfer_amount) > 0 ? "returned; its deposit transfer was rejected with it" : "returned for changes");
 }
@@ -352,10 +279,11 @@ async function expireExitClaims(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcom
   if (ctx.dryRun) return WOULD;
 
   const contractId = String(r.contract_id);
+  // claims_submitted_by is kept (a person's return clears it): it is how the submitter sees the expiry.
   const res = await ctx.admin
     .from("contract_exits")
     .update({
-      claims_submitted_at: null, claims_submitted_by: null, inspection_done_at: null, inspection_done_by: null,
+      claims_submitted_at: null, inspection_done_at: null, inspection_done_by: null,
       claims_returned_at: ctx.now, claims_returned_by: null, claims_return_reason: EXPIRY_REASON, updated_at: ctx.now,
     })
     .eq("id", t.id)
@@ -365,16 +293,6 @@ async function expireExitClaims(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcom
   if (!changed(res, "contract_exits")) return ALREADY;
 
   await audit(ctx, "contract", contractId, "exit_claims_returned", { reason: { old: null, new: EXPIRY_REASON } });
-  await tell({
-    requesterId: s(r.claims_submitted_by) || null,
-    thing: "Exit claims",
-    reference: s(one(r.contracts)?.contract_number, "contract"),
-    verb: "sent back",
-    type: "exit_claims_returned",
-    url: `/contracts/${contractId}/exit`,
-    entityType: "contract",
-    entityId: contractId,
-  });
   return done();
 }
 
@@ -398,17 +316,7 @@ async function expireDepositAdjustment(ctx: Ctx, t: ExpiryTarget): Promise<Expir
     .select("id");
   if (!changed(res, "deposit_adjustments")) return ALREADY;
 
-  const contractId = String(r.contract_id);
   await audit(ctx, "deposit_adjustment", t.id, "deposit_adjustment_rejected", { status: { old: "pending_approval", new: "rejected" }, reason: { old: null, new: EXPIRY_REASON } });
-  await tell({
-    requesterId: s(r.requested_by) || null,
-    thing: "Deposit adjustment",
-    reference: s(one(r.statement)?.statement_number) || s(one(r.contract)?.contract_number, "contract"),
-    type: "deposit_adjustment_rejected",
-    url: `/contracts/${contractId}`,
-    entityType: "contract",
-    entityId: contractId,
-  });
   return done();
 }
 
@@ -427,20 +335,7 @@ async function expireMoratorium(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcom
     .select("id");
   if (!changed(res, "contract_billing_moratoriums")) return ALREADY;
 
-  const contractId = String(r.contract_id);
   await audit(ctx, "contract_billing_moratorium", t.id, "moratorium_rejected", { status: { old: "pending", new: "rejected" }, note: { old: null, new: EXPIRY_REASON } });
-  const month = r.moratorium_month
-    ? new Date(`${String(r.moratorium_month)}T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })
-    : "";
-  await tell({
-    requesterId: s(r.requested_by) || null,
-    thing: "Billing moratorium",
-    reference: [s(one(r.contracts)?.contract_number, "contract"), month].filter(Boolean).join(" · "),
-    type: "moratorium_rejected",
-    url: `/contracts/${contractId}`,
-    entityType: "contract",
-    entityId: contractId,
-  });
   return done();
 }
 
@@ -461,16 +356,6 @@ async function expireAddendum(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutcome>
 
   const contractId = String(r.contract_id);
   await audit(ctx, "contract", contractId, "update", { addendum_action: { old: null, new: `ADD-${r.addendum_number} sent back` } });
-  await tell({
-    requesterId: s(r.created_by) || null,
-    thing: "Addendum",
-    reference: `ADD-${r.addendum_number}`,
-    verb: "sent back",
-    type: "addendum_sent_back",
-    url: `/contracts/${contractId}`,
-    entityType: "contract",
-    entityId: contractId,
-  });
   return done();
 }
 
@@ -491,16 +376,6 @@ async function expireCaseAddendum(ctx: Ctx, t: ExpiryTarget): Promise<ExpireOutc
 
   const caseId = String(r.case_id);
   await audit(ctx, "case", caseId, "update", { addendum_action: { old: null, new: `ADD-${r.addendum_number} sent back` } });
-  await tell({
-    requesterId: s(r.created_by) || null,
-    thing: "VO addendum",
-    reference: caseAddendumReference(s(one(r.cases)?.case_number), Number(r.addendum_number ?? 0)),
-    verb: "sent back",
-    type: "case_addendum_sent_back",
-    url: `/cases/${caseId}`,
-    entityType: "case",
-    entityId: caseId,
-  });
   return done();
 }
 
