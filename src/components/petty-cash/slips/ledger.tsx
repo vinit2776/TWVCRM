@@ -10,7 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useFetch } from "@/hooks/use-fetch";
-import { buildLedger, ledgerMonth, ledgerTotals, monthOf, slipForNewLine, type LedgerRow } from "@/lib/petty-cash-ledger";
+import { unexplained, buildLedger, ledgerMonth, ledgerTotals, monthOf, slipForNewLine, type LedgerRow } from "@/lib/petty-cash-ledger";
 import {
   PC_LINE_KIND_LABELS, lineStatusLabel, canEditLines, canHandleCash, canReview, needsReceiptConfirm, notAcknowledged, slipFigures,
   type PcLineKind, type PcSlip,
@@ -76,7 +76,8 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
   const toConfirm = slips.filter((s) => notAcknowledged(s));
   const overdue = slips.map((s) => ({ s, f: slipFigures(s, today) })).filter((x) => x.f.overdue);
   const addingSlip = slips.find((s) => s.id === adding?.slipId) ?? null;
-  const cashInHand = !!slipForNewLine(slips, true);
+  // Offered only while the book says cash is actually held.
+  const canReturn = totals.balance > 0 && !!slipForNewLine(slips, true);
   // Accounts may enter for someone, on cash that person already has or a claim they opened.
   const canAdd = mine || (canHandleCash(viewer.role) && !!slipForNewLine(slips));
 
@@ -130,7 +131,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
         {canAdd && (
           <div className="flex flex-wrap gap-2">
             <Button variant={mine ? "default" : "outline"} disabled={busy} onClick={() => startAdding("bill")}>{mine ? "+ Add expense" : "+ Add expense for them"}</Button>
-            {cashInHand && <Button variant="outline" disabled={busy} onClick={() => startAdding("return")}>Return cash</Button>}
+            {canReturn && <Button variant="outline" disabled={busy} onClick={() => startAdding("return")}>Return cash</Button>}
           </div>
         )}
       </CardContent></Card>
@@ -146,7 +147,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
       ))}
       {overdue.map(({ s, f }) => (
         <p key={s.id} className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
-          {formatCurrency(f.toSend)} from {formatDate(s.given_at!)} was due by {formatDate(s.due_date)}. Add the expense or return the cash.
+          {formatCurrency(f.toSend)} from {formatDate(s.given_at!)} was due by {formatDate(s.due_date)}. Add the expense{canReturn ? " or return the cash" : ""}.
         </p>
       ))}
 
@@ -211,7 +212,7 @@ export function LedgerBook({ person, version, onChanged }: { person?: string; ve
             <DialogDescription>It goes to Accounts as soon as you send it, and cannot be edited after that.</DialogDescription>
           </DialogHeader>
           {addingSlip ? (
-            <AddLineForm slip={addingSlip} initialKind={adding!.kind} confirmFirst={needsReceiptConfirm(addingSlip, viewer.id)}
+            <AddLineForm slip={addingSlip} initialKind={adding!.kind} canReturn={canReturn && unexplained(addingSlip) > 0} confirmFirst={needsReceiptConfirm(addingSlip, viewer.id)}
               onDone={() => stopAdding(true)} onClose={() => stopAdding(false)} />
           ) : <div className="h-24 animate-pulse rounded-lg bg-muted" />}
         </DialogContent>
