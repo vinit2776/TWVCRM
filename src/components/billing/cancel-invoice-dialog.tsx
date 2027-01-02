@@ -18,7 +18,7 @@ interface CancelInvoiceDialogProps {
   customerName: string;
   amountLabel: string;
   hasPaymentLink: boolean;
-  /** pi = cancel now; gst = ask Accounts to issue a credit note. */
+  /** pi = ask another admin to approve; gst = ask Accounts to issue a credit note. */
   kind: "pi" | "gst";
   onSuccess: () => void;
 }
@@ -46,7 +46,7 @@ export function CancelInvoiceDialog({
       toast.success(
         kind === "gst"
           ? `Cancellation requested. Reminders have stopped and Accounts has a credit note to issue.`
-          : `${statementNumber} cancelled. Reminders have stopped.`,
+          : `Cancellation of ${statementNumber} sent to another admin for approval. The invoice stays live until then.`,
       );
       onOpenChange(false);
       setReason("");
@@ -63,26 +63,28 @@ export function CancelInvoiceDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-red-700">
-            <Ban className="h-5 w-5 shrink-0" /> {kind === "gst" ? "Request cancellation of" : "Cancel"} {statementNumber}?
+            <Ban className="h-5 w-5 shrink-0" /> {kind === "gst" ? "Request cancellation of" : "Ask to cancel"} {statementNumber}?
           </DialogTitle>
           <DialogDescription>{customerName} · {amountLabel}</DialogDescription>
         </DialogHeader>
 
         <div className="rounded-lg border bg-muted/40 p-4 space-y-2 text-sm">
-          <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>Payment reminders stop right away</span></div>
-          {hasPaymentLink && (
-            <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>The payment link is cancelled</span></div>
-          )}
           {kind === "gst" ? (
             <>
+              <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>Payment reminders stop right away</span></div>
+              {hasPaymentLink && (
+                <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>The payment link is cancelled</span></div>
+              )}
               <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>Accounts gets a task in the <b>Tally Inbox</b> to issue a credit note and cancel the GST invoice</span></div>
               <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>The invoice stays on Receivables as <b>Cancellation requested</b> until the credit note is uploaded</span></div>
               <p className="text-xs text-amber-700 pt-1">A GST invoice is a legal document. It is not cancelled until Accounts uploads the credit note. Nothing is sent to the customer.</p>
             </>
           ) : (
             <>
-              <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>The proforma is marked cancelled and leaves Receivables</span></div>
-              <p className="text-xs text-muted-foreground pt-1">Nothing is sent to the customer. No Tally action is needed for a proforma.</p>
+              <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>Another admin must approve before anything changes</span></div>
+              <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>Until then the proforma stays live and reminders keep going</span></div>
+              <div className="flex items-start gap-2"><X className="h-4 w-4 text-destructive mt-0.5 shrink-0" /><span>On approval it is marked cancelled, its payment link is cancelled and it leaves Receivables</span></div>
+              <p className="text-xs text-muted-foreground pt-1">Nothing is sent to the customer. You can withdraw the request any time before it is approved.</p>
             </>
           )}
         </div>
@@ -102,7 +104,7 @@ export function CancelInvoiceDialog({
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={loading}>Keep invoice</Button>
           <Button variant="destructive" onClick={handleConfirm} disabled={!reasonValid || loading}>
-            {loading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} {kind === "gst" ? "Request cancellation" : "Cancel invoice"}
+            {loading && <Loader2 className="h-4 w-4 animate-spin mr-1" />} {kind === "gst" ? "Request cancellation" : "Send for approval"}
           </Button>
         </DialogFooter>
       </DialogContent>

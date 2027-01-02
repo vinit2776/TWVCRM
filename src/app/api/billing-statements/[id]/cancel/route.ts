@@ -3,14 +3,17 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { canCancelInvoice, classifyForCancel } from "@/lib/invoice-cancel";
 import { createNotificationsForUsers } from "@/lib/in-app-notifications";
+import { cancelPaymentLink } from "@/lib/invoice-cancel-execute";
 
 /**
  * POST /api/billing-statements/[id]/cancel
  *
- * Cancels a proforma invoice (PI) from Accounts Receivable: reminders stop,
- * the payment link is killed and the PI leaves the receivables list. Nothing
- * is sent to the customer. Unlike /void, no replacement draft is created —
- * the person asked for it to go away, not to be corrected and re-issued.
+ * Starts the cancellation of an invoice from Accounts Receivable.
+ *
+ * A CRM proforma (PI) is only *requested* here: it stays live until a
+ * different admin approves it (POST .../approve-cancel), which then voids it,
+ * kills the payment link and frees its usage. Nothing is sent to the customer.
+ * Unlike /void, no replacement draft is created.
  *
  * Roles: admin, manager. Accounts cannot cancel.
  * Blocked when any payment is recorded (reverse it first).
@@ -23,29 +26,6 @@ import { createNotificationsForUsers } from "@/lib/in-app-notifications";
  * Body (JSON): { reason: string } — at least 10 characters, audited.
  */
 export const dynamic = "force-dynamic";
-
-/** Best-effort: a link that is already expired/paid fails here and that is
- *  fine — the payments webhook also refuses voided statements. */
-async function cancelPaymentLink(admin: ReturnType<typeof createAdminClient>, linkId: string | null) {
-  if (!linkId) return;
-  try {
-    const { data: rzpSettings } = await admin
-      .from("app_settings").select("key, value")
-      .in("key", ["razorpay_enabled", "razorpay_key_id", "razorpay_key_secret"]);
-    const rzp: Record<string, string> = {};
-    (rzpSettings || []).forEach((r: { key: string; value: string }) => { rzp[r.key] = r.value; });
-    if (rzp.razorpay_enabled === "true" && rzp.razorpay_key_id && rzp.razorpay_key_secret) {
-      const auth = Buffer.from(`${rzp.razorpay_key_id}:${rzp.razorpay_key_secret}`).toString("base64");
-      const res = await fetch(
-        `https://api.razorpay.com/v1/payment_links/${linkId}/cancel`,
-        { method: "POST", headers: { Authorization: `Basic ${auth}` } },
-      );
-      if (!res.ok) console.warn("[statement cancel] Razorpay link cancel failed (non-fatal)");
-    }
-  } catch {
-    console.warn("[statement cancel] Razorpay cancel error (non-fatal)");
-  }
-}
 
 export async function POST(
   request: NextRequest,
@@ -73,7 +53,7 @@ export async function POST(
     .from("billing_statements")
     .select(
       "id, status, payment_status, voided_at, statement_number, notes, gst_invoice_number, tally_invoice_number, " +
-      "issuance_channel, cancellation_requested_at, statement_number, proposal_id, case_id, aggregator_id, invoice_id, razorpay_payment_link_id",
+      "issuance_channel, cancellation_requested_at, pi_cancel_requested_at, statement_number, proposal_id, case_id, aggregator_id, invoice_id, razorpay_payment_link_id",
     )
     .eq("id", id)
     .maybeSingle();
@@ -138,39 +118,37 @@ export async function POST(
     return NextResponse.json({ success: true, requested: true });
   }
 
-  const now = new Date().toISOString();
-  const { error: updErr } = await admin
+  // Park the request; the proforma stays live until another admin approves.
+  const { data: parked, error: reqErr } = await admin
     .from("billing_statements")
     .update({
-      status: "voided",
-      lifecycle_stage: "cancelled",
-      voided_at: now,
-      voided_by: dbUser.id,
-      void_reason: reason,
-      notes: [s.notes, `--- CANCELLED ${new Date().toLocaleDateString("en-IN")} ---`, `Reason: ${reason}`]
-        .filter(Boolean).join("\n"),
+      pi_cancel_requested_at: new Date().toISOString(),
+      pi_cancel_requested_by: dbUser.id,
+      pi_cancel_reason: reason,
     })
     .eq("id", id)
-    .is("voided_at", null);
-  if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+    .is("pi_cancel_requested_at", null)
+    .is("voided_at", null)
+    .select("id");
+  if (reqErr) return NextResponse.json({ error: reqErr.message }, { status: 500 });
+  if (!parked || parked.length === 0) {
+    return NextResponse.json({ error: "A cancellation is already waiting for approval on this invoice." }, { status: 409 });
+  }
 
-  await cancelPaymentLink(admin, s.razorpay_payment_link_id);
-
-  // Release usage so it can be billed again (same four tables void releases;
-  // missing one silently loses revenue).
-  const released: Record<string, number> = {};
-  const release = async (table: string, patch: Record<string, unknown>) => {
-    const { data } = await admin.from(table).update(patch).eq("billing_statement_id", id).select("id");
-    released[table] = data?.length ?? 0;
-  };
-  await release("usage_charges", { billing_statement_id: null, status: "pending" });
-  await release("bookings", { billing_statement_id: null });
-  await release("service_usage_records", { billing_statement_id: null, is_billed: false });
-  await release("facility_usage_records", { billing_statement_id: null });
-
-  // An ad-hoc invoice carries its own status; keep it in step.
-  if (s.invoice_id) {
-    await admin.from("proforma_invoices").update({ status: "cancelled" }).eq("id", s.invoice_id).neq("status", "paid");
+  // Tell the other admins. Failure to notify must not undo the request — the
+  // Receivables row shows it either way.
+  try {
+    const { data: admins } = await admin.from("users").select("id").eq("role", "admin").eq("is_active", true).neq("id", dbUser.id);
+    await createNotificationsForUsers((admins || []).map((u: { id: string }) => u.id), {
+      type: "invoice_cancel_approval_needed",
+      title: `Approve cancelling ${s.statement_number}?`,
+      body: `Reason: ${reason}`,
+      url: "/accounting/receivables",
+      entityType: "billing_statement",
+      entityId: id,
+    });
+  } catch {
+    console.warn("[statement cancel] admin notification failed (non-fatal)");
   }
 
   logAudit(supabase, {
@@ -178,12 +156,8 @@ export async function POST(
     entityId: id,
     action: "update",
     performedBy: dbUser.id,
-    changes: {
-      status: { old: s.status, new: "voided" },
-      cancel_reason: { old: null, new: reason },
-      ...(Object.values(released).some((n) => n > 0) ? { released_usage: { old: null, new: released } } : {}),
-    },
+    changes: { pi_cancel_requested: { old: null, new: reason } },
   });
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true, awaitingApproval: true });
 }
