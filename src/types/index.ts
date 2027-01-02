@@ -3779,7 +3779,7 @@ export interface FacilityIssue {
   linked_feedback_id?: string | null;
   task_type: FacilityTaskType;
   assigned_to?: string | null;
-  assignee?: { id: string; full_name: string } | null;
+  assignee?: { id: string; full_name: string; role?: string | null } | null;
   assigned_at?: string | null;
   assigned_by?: string | null;
   reported_at: string;

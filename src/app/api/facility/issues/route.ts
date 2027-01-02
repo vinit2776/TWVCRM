@@ -39,8 +39,11 @@ export async function GET(request: NextRequest) {
   const dateTo = searchParams.get("date_to");
   const limit = Math.min(Number(searchParams.get("limit") ?? 100), 500);
   const onlyOpen = searchParams.get("only_open") === "true";
+  // The list page asks for this: every open ticket however old, plus the newest
+  // `limit` finished ones. A single newest-first limit drops old open tickets.
+  const allOpen = searchParams.get("all_open") === "true";
 
-  let query = supabase
+  const build = () => supabase
     .from("facility_issues")
     .select(`
       *,
@@ -50,38 +53,41 @@ export async function GET(request: NextRequest) {
       asset:facility_assets(id, name, asset_code),
       category:facility_asset_categories!facility_issues_category_id_fkey(id, name, slug, scope, icon),
       reporter:users!facility_issues_reported_by_fkey(id, full_name),
-      assignee:users!facility_issues_assigned_to_fkey(id, full_name)
+      assignee:users!facility_issues_assigned_to_fkey(id, full_name, role)
     `)
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .order("id");
 
-  if (scope) query = query.eq("scope", scope);
-  if (status.length) query = query.in("status", status);
-  else if (onlyOpen) query = query.in("status", ["new", "acknowledged", "in_progress", "reopened"]);
-  if (priority) query = query.eq("priority", priority);
-  if (locationId) query = query.eq("location_id", locationId);
+  let query = build();
+  const filters: ((q: ReturnType<typeof build>) => ReturnType<typeof build>)[] = [];
+
+  if (scope) filters.push((q) => q.eq("scope", scope));
+  if (status.length) filters.push((q) => q.in("status", status));
+  else if (onlyOpen) filters.push((q) => q.in("status", ["new", "acknowledged", "in_progress", "reopened"]));
+  if (priority) filters.push((q) => q.eq("priority", priority));
+  if (locationId) filters.push((q) => q.eq("location_id", locationId));
   let currentDbUserId: string | null = null;
   if (assignedTo === "me" || reportedBy === "me") {
     const { data: dbUser } = await supabase.from("users").select("id").eq("auth_id", user.id).single();
     currentDbUserId = dbUser?.id ?? null;
   }
   if (assignedTo === "me") {
-    if (currentDbUserId) query = query.eq("assigned_to", currentDbUserId);
+    if (currentDbUserId) filters.push((q) => q.eq("assigned_to", currentDbUserId));
   } else if (assignedTo === "unassigned") {
-    query = query.is("assigned_to", null);
+    filters.push((q) => q.is("assigned_to", null));
   } else if (assignedTo) {
-    query = query.eq("assigned_to", assignedTo);
+    filters.push((q) => q.eq("assigned_to", assignedTo));
   }
   if (reportedBy === "me") {
-    if (currentDbUserId) query = query.eq("reported_by", currentDbUserId);
+    if (currentDbUserId) filters.push((q) => q.eq("reported_by", currentDbUserId));
   } else if (reportedBy) {
-    query = query.eq("reported_by", reportedBy);
+    filters.push((q) => q.eq("reported_by", reportedBy));
   }
-  if (categoryId) query = query.eq("category_id", categoryId);
-  if (assetId) query = query.eq("asset_id", assetId);
-  if (slaBreached === "true") query = query.eq("sla_breached", true);
-  if (dateFrom) query = query.gte("created_at", dateFrom);
-  if (dateTo) query = query.lte("created_at", dateTo);
+  if (categoryId) filters.push((q) => q.eq("category_id", categoryId));
+  if (assetId) filters.push((q) => q.eq("asset_id", assetId));
+  if (slaBreached === "true") filters.push((q) => q.eq("sla_breached", true));
+  if (dateFrom) filters.push((q) => q.gte("created_at", dateFrom));
+  if (dateTo) filters.push((q) => q.lte("created_at", dateTo));
   if (search) {
     const s = `%${search}%`;
     const orParts = [`title.ilike.${s}`, `issue_number.ilike.${s}`, `description.ilike.${s}`];
@@ -97,12 +103,37 @@ export async function GET(request: NextRequest) {
     if (commentIssueIds.length > 0) {
       orParts.push(`id.in.(${commentIssueIds.join(",")})`);
     }
-    query = query.or(orParts.join(","));
+    filters.push((q) => q.or(orParts.join(",")));
   }
 
-  const { data, error } = await query;
+  for (const apply of filters) query = apply(query);
+
+  const OPEN = ["new", "acknowledged", "in_progress", "reopened"];
+  let data: unknown[] = [];
+  let error: { message: string } | null = null;
+  if (allOpen && status.length === 0) {
+    const PAGE = 1000;
+    for (let from = 0; !error; from += PAGE) {
+      let openQuery = build().in("status", OPEN);
+      for (const apply of filters) openQuery = apply(openQuery);
+      const res = await openQuery.range(from, from + PAGE - 1);
+      error = res.error;
+      data.push(...(res.data ?? []));
+      if ((res.data?.length ?? 0) < PAGE) break;
+    }
+    if (!error && !onlyOpen) {
+      const res = await query.in("status", ["resolved", "closed"]).limit(limit);
+      error = res.error;
+      data = data.concat(res.data ?? []);
+    }
+  } else {
+    const res = await query.limit(limit);
+    error = res.error;
+    data = res.data ?? [];
+  }
+
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ data: data || [] });
+  return NextResponse.json({ data });
 }
 
 export async function POST(request: NextRequest) {
