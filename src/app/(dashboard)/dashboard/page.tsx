@@ -22,6 +22,7 @@ import { RenewalPipelineWidget } from "@/components/dashboard/widgets/renewal-pi
 import { CashAgingWidget } from "@/components/dashboard/widgets/cash-aging-widget";
 import { RevenuePulseWidget } from "@/components/dashboard/widgets/revenue-pulse-widget";
 import { SalesWidget } from "@/components/dashboard/widgets/sales-widget";
+import { SalesDayWidget } from "@/components/dashboard/widgets/sales-day-widget";
 import { ProcurementPoWidget } from "@/components/dashboard/widgets/procurement-po-widget";
 import { FacilityWidget } from "@/components/dashboard/widgets/facility-widget";
 import { MeterTelemetryWidget } from "@/components/dashboard/widgets/meter-telemetry-widget";
@@ -217,6 +218,8 @@ export default function DashboardPage() {
         return <RenewalPipelineWidget key="renewal_pipeline" locationFilter={locationFilter} />;
       case "cash_aging":
         return <CashAgingWidget key="cash_aging" />;
+      case "sales_day":
+        return <SalesDayWidget key="sales_day" />;
       case "sales":
         return <SalesWidget key="sales" locationFilter={locationFilter} />;
       case "procurement_po":
@@ -271,7 +274,7 @@ export default function DashboardPage() {
   }
 
   // live_enquiries and kpi_stats always render full-width outside the grid
-  const FULL_WIDTH: WidgetId[] = ["pending_actions", "live_enquiries", "kpi_stats", "week_in_review", "accounts_overview", "accounts_work_queue", "it_work_queue", "sales", "procurement_po", "facility", "meter_telemetry"];
+  const FULL_WIDTH: WidgetId[] = ["pending_actions", "live_enquiries", "kpi_stats", "week_in_review", "accounts_overview", "accounts_work_queue", "it_work_queue", "sales_day", "sales", "procurement_po", "facility", "meter_telemetry"];
   const topWidgets = widgetIds.filter((id) => FULL_WIDTH.includes(id));
   const gridWidgets = widgetIds.filter((id) => !FULL_WIDTH.includes(id));
 
