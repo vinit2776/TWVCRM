@@ -11,7 +11,7 @@ Status: built (2 Jan 2027).
 2. Acted upon: a person logged a call, note, email, meeting or tour after it came in, or an
    `enquiry_updates` row exists. "No answer" and "not interested" count as acted.
    Not counted: message delivery logs, "Claimed", "Reassigned", "Follow-up closed", room booking entries
-   and booking-desk messages. A proposal made for the lead also counts.
+   and booking-desk messages. A proposal made for the lead or a room booking also counts (owner, 2 Jan 2027).
 3. Not acted upon: everything else. Stays in the "still waiting" list until acted on.
 
 ## What counts as a lead that came in

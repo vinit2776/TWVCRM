@@ -30,7 +30,7 @@ export interface SalesDayActivity {
   created_at: string;
   created_by: string | null;
 }
-/** A proposal or an enquiry update: someone did something for the lead. */
+/** A proposal, room booking or enquiry update: the lead has been dealt with. */
 export interface SalesDayTouch {
   lead_id: string;
   at: string;

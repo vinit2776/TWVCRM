@@ -85,12 +85,14 @@ export async function GET(request: NextRequest) {
     const countOnDay = (column: "follow_up_date" | "meeting_start_at") =>
       admin.from("activities").select("id", { count: "exact", head: true }).gte(column, dayStart).lt(column, dayEnd);
 
-    const [activities, proposals, updates, workRows, dayProposals, due, dueDone, tours, users] = await Promise.all([
+    const [activities, proposals, bookings, updates, workRows, dayProposals, due, dueDone, tours, users] = await Promise.all([
       fetchInChunks<SalesDayActivity>("activities", leadIds, (ids, a, b) =>
         admin.from("activities").select("lead_id, type, subject, call_outcome, created_at, created_by").in("lead_id", ids).order("id").range(a, b)),
       fetchInChunks<{ lead_id: string; proposal_number: string; created_at: string; created_by: string | null }>(
         "proposals", leadIds, (ids, a, b) =>
           admin.from("proposals").select("lead_id, proposal_number, created_at, created_by").in("lead_id", ids).order("id").range(a, b)),
+      fetchInChunks<{ lead_id: string; created_at: string }>("bookings", leadIds, (ids, a, b) =>
+        admin.from("bookings").select("lead_id, created_at").in("lead_id", ids).order("id").range(a, b)),
       fetchInChunks<{ enquiry_id: string; created_at: string }>("enquiry_updates", [...enquiryLead.keys()], (ids, a, b) =>
         admin.from("enquiry_updates").select("enquiry_id, created_at").in("enquiry_id", ids).order("id").range(a, b)),
       fetchAllPages<WorkActivity>("day activities", (a, b) =>
@@ -117,6 +119,8 @@ export async function GET(request: NextRequest) {
     }));
     const touches: SalesDayTouch[] = [
       ...proposals.filter((p) => p.created_by).map((p) => ({ lead_id: p.lead_id, at: p.created_at, label: `Proposal ${p.proposal_number} made` })),
+      // A walk-in who books a room has been dealt with, as on the Leads list.
+      ...bookings.map((bk) => ({ lead_id: bk.lead_id, at: bk.created_at, label: "Room booking" })),
       ...updates.map((u) => ({ lead_id: enquiryLead.get(u.enquiry_id)!, at: u.created_at, label: "Enquiry update" })),
     ];
     const all = buildSalesDayRows(

@@ -65,6 +65,15 @@ describe("buildSalesDayRows", () => {
     expect(build([lead("a")], [act("a", { subject: null, call_outcome: "no_answer" })])[0].done?.label).toBe("Call: no answer");
   });
 
+  it("counts a room booking as acted upon", () => {
+    const [row] = buildSalesDayRows(
+      { leads: [lead("walkin")], activities: [], enquiries: [], touches: [{ lead_id: "walkin", at: "2026-12-29T05:00:00Z", label: "Room booking" }] },
+      DAY,
+      DAY,
+    );
+    expect(row).toMatchObject({ bucket: "acted", done: { label: "Room booking" } });
+  });
+
   it("uses the IST day", () => {
     // 00:30 IST on the 29th is the 28th in UTC.
     expect(build([lead("early", { created_at: "2026-12-28T19:00:00Z" })])).toHaveLength(1);
