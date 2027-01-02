@@ -241,6 +241,7 @@ export interface SendDocumentOptions {
    *   proposal_send_doc        — Header: Document | Body: "Hi {{1}}, please find the proposal {{2}} from The Work Villa."
    *   booking_confirmation_doc — Header: Document | Body: "Hi {{1}}, your proposal {{2}} has been accepted. Please pay the security deposit of Rs.{{3}} here: {{4}} to confirm your booking."
    *   gst_invoice_doc          — Header: Document | Body: "Hi {{1}}, invoice {{2}} of Rs.{{3}} from The Work Villa is attached. Click to pay: {{4}}. Thank you!"
+   *   gst_invoice_copy_doc     — Header: Document | Body: "Hi {{1}}, your GST tax invoice {{2}} for Rs.{{3}} from The Work Villa is attached for your records. Thank you!"
    */
   template: string;
   /** Public URL of the PDF document that MSG91/WhatsApp will fetch and deliver */
@@ -923,7 +924,29 @@ export const messaging = {
   },
 
   /**
-   * GST invoice PDF → lead phone.
+   * GST tax invoice, for the customer's records. No payment link.
+   * Template: gst_invoice_copy_doc
+   * Header: Document  |  Body: "Hi {{1}}, your GST tax invoice {{2}} for Rs.{{3}} from The Work Villa is attached for your records. Thank you!"
+   */
+  gstInvoiceCopy(
+    to: string,
+    [customerName, invoiceNumber, amount]: [string, string, string],
+    pdfUrl: string,
+    entity: InvoiceDocumentEntity
+  ) {
+    return sendWhatsAppDocument({
+      to,
+      template: "gst_invoice_copy_doc",
+      documentUrl: pdfUrl,
+      documentFilename: `${invoiceNumber.replace(/\//g, "-")}.pdf`,
+      params: [customerName, invoiceNumber, amount],
+      entityType: entity.type,
+      entityId: entity.id,
+    });
+  },
+
+  /**
+   * Invoice PDF with a payment link (proformas, proposal invoices, VO renewals) → lead phone.
    * Template: gst_invoice_doc
    * Header: Document  |  Body: "Hi {{1}}, invoice {{2}} of Rs.{{3}} from The Work Villa is attached. Pay here: {{4}}"
    */

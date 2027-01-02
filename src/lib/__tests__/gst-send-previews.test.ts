@@ -8,7 +8,7 @@ import { fakeDb, type Row } from "./helpers/fake-db";
 interface Mail { to: string[]; subject: string; html: string; attachments?: { filename: string }[] }
 const send = vi.fn();
 const upload = vi.fn(async () => ({ error: null }));
-const invoiceDocument = vi.fn();
+const gstInvoiceCopy = vi.fn();
 const routeToTally = vi.fn(async () => false);
 const logged = vi.fn(async () => null);
 let crmGst = true;
@@ -30,9 +30,9 @@ vi.mock("@/lib/tally/enqueue", () => ({
   isCrmGstEnabled: async () => crmGst,
   isTallyIssuanceActive: async () => tallyIssuing,
 }));
-vi.mock("@/lib/whatsapp", () => ({ messaging: { invoiceDocument: (...a: unknown[]) => invoiceDocument(...a) } }));
+vi.mock("@/lib/whatsapp", () => ({ messaging: { gstInvoiceCopy: (...a: unknown[]) => gstInvoiceCopy(...a) } }));
 vi.mock("@/lib/whatsapp-template-text", () => ({
-  renderWhatsAppTemplate: async (_: string, p: string[]) => ({ text: p.join("|"), approved: true }),
+  renderWhatsAppTemplate: async (name: string, p: string[]) => ({ text: [name, ...p].join("|"), approved: true }),
 }));
 
 import { POST as generate } from "@/app/api/billing-statements/[id]/generate-gst-invoice/route";
@@ -75,13 +75,13 @@ const mail = () => send.mock.calls[0][0] as Mail;
 beforeEach(() => {
   crmGst = true; tallyIssuing = false; userDb = null;
   send.mockReset().mockResolvedValue({ data: { id: "m" }, error: null });
-  invoiceDocument.mockReset().mockResolvedValue({ success: true });
+  gstInvoiceCopy.mockReset().mockResolvedValue({ success: true });
   for (const f of [upload, routeToTally, logged]) f.mockClear();
 });
 
 function expectNoSideEffects(before: string) {
   expect(JSON.stringify(tables)).toBe(before);
-  for (const f of [send, upload, routeToTally, logged, invoiceDocument]) expect(f).not.toHaveBeenCalled();
+  for (const f of [send, upload, routeToTally, logged, gstInvoiceCopy]) expect(f).not.toHaveBeenCalled();
 }
 
 describe("preview = the email sent, with no side effects", () => {
@@ -155,10 +155,12 @@ describe("a failed send is reported", () => {
     world({ gst_invoice_number: "TWV/77", gst_invoice_path: "x.pdf" });
     const body = { ...who, send_via_whatsapp: true };
     const p = await call(route, { ...body, preview: true });
-    expect(invoiceDocument).not.toHaveBeenCalled();
-    invoiceDocument.mockResolvedValue({ success: false, error: "bad number" });
+    expect(gstInvoiceCopy).not.toHaveBeenCalled();
+    gstInvoiceCopy.mockResolvedValue({ success: false, error: "bad number" });
     const r = await call(route, body);
-    expect(p.json.preview.whatsapp.text).toBe(invoiceDocument.mock.calls[0].slice(1, 5).join("|"));
+    expect(p.json.preview.whatsapp.text).toBe(["gst_invoice_copy_doc", ...gstInvoiceCopy.mock.calls[0][1]].join("|"));
+    // The approved wording has three values and no payment link.
+    expect(gstInvoiceCopy.mock.calls[0][1]).toHaveLength(3);
     expect(p.json.preview.whatsapp.text).toContain("1,180");
     expect(r.json.warnings[0]).toContain("bad number");
   });

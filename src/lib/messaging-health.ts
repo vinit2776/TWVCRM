@@ -185,6 +185,7 @@ export const MONITORED_WA_TEMPLATES = [
   "booking_checkout",
   "booking_confirmation",
   "booking_confirmation_doc",
+  "gst_invoice_copy_doc",
   "gst_invoice_doc",
   "internal_new_lead",
   "lead_followup_reminder",
