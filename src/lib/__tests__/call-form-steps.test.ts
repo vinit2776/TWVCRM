@@ -1,14 +1,15 @@
 import { describe, it, expect } from "vitest";
 import { stepsMissing } from "../call-form-steps";
 
-const ready = { real: "real" as const, reached: "spoke" as const, hasLocation: true, hasType: true, contactOk: true, hasWhen: true, hasWhat: true };
+const ready = { real: "real" as const, reached: "spoke" as const, hasLocation: true, hasType: true, contactOk: true, hasWhen: true, hasWhat: true, hasJunkReason: false };
 
 describe("stepsMissing", () => {
   it("asks first whether it is real", () => {
     expect(stepsMissing({ ...ready, real: null })).toEqual(["Is this a real enquiry?"]);
   });
-  it("needs nothing more to mark an enquiry as not real", () => {
-    expect(stepsMissing({ ...ready, real: "junk", reached: null, hasLocation: false, hasWhen: false })).toEqual([]);
+  it("needs only a reason to mark an enquiry as not real", () => {
+    expect(stepsMissing({ ...ready, real: "junk", reached: null, hasLocation: false, hasWhen: false })).toEqual(["Why it is not an enquiry"]);
+    expect(stepsMissing({ ...ready, real: "junk", reached: null, hasLocation: false, hasWhen: false, hasJunkReason: true })).toEqual([]);
   });
   it("asks whether they were reached, and then nothing else until that is answered", () => {
     expect(stepsMissing({ ...ready, reached: null, hasLocation: false, hasWhen: false })).toEqual(["Did you reach them?"]);
