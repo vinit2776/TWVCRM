@@ -33,6 +33,7 @@ import type { PropertyLease, LeasePayment, LeaseEscalation, LeaseAsset, LeaseDoc
 import { AssetManager } from "@/components/rent-management/AssetManager";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { pushTrailEntry } from "@/lib/nav-trail";
+import { emitApprovalChanged } from "@/lib/approval-events";
 
 interface LeaseHandover {
   id: string;
@@ -146,6 +147,7 @@ export default function LeaseDetailPage() {
       body: JSON.stringify({}),
     });
     if (r.ok) {
+      emitApprovalChanged();
       toast.success("Payment approved");
       const updated = await fetch(`/api/rent-management/leases/${id}/payments`);
       if (updated.ok) setPayments((await updated.json()).data || []);
@@ -165,6 +167,7 @@ export default function LeaseDetailPage() {
     });
     setSubmitting(false);
     if (r.ok) {
+      emitApprovalChanged();
       toast.success("Payment put on hold");
       setHoldDialog({ open: false, paymentId: null });
       setHoldReason("");
@@ -189,6 +192,7 @@ export default function LeaseDetailPage() {
     });
     setSubmitting(false);
     if (r.ok) {
+      emitApprovalChanged();
       toast.success("Payment recorded");
       setPaymentDialog(false);
       setPaymentForm({ payment_month: "", due_date: "", gross_rent_amount: "", tds_amount: "", notes: "" });
@@ -210,6 +214,7 @@ export default function LeaseDetailPage() {
     });
     setSubmitting(false);
     if (r.ok) {
+      emitApprovalChanged();
       toast.success("Payment cancelled — add the month again with Add Payment Entry if it is still owed");
       setCancelDialog({ open: false, paymentId: null, month: "" });
       setCancelReason("");
@@ -228,6 +233,7 @@ export default function LeaseDetailPage() {
       body: JSON.stringify({}),
     });
     if (r.ok) {
+      emitApprovalChanged();
       toast.success("Hold lifted — payment returned to pending");
       const updated = await fetch(`/api/rent-management/leases/${id}/payments`);
       if (updated.ok) setPayments((await updated.json()).data || []);
