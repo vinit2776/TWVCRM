@@ -18,8 +18,8 @@ const CHOICES: { kind: PcLineKind; label: string }[] = [
 ];
 
 /** One spend (or money going back) on a slip, sent to Accounts as soon as it is added. */
-export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind = "bill" }: {
-  slip: PcSlip; initialKind?: PcLineKind; confirmFirst: boolean; onDone: () => void; onClose: () => void;
+export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind = "bill", canReturn }: {
+  slip: PcSlip; initialKind?: PcLineKind; confirmFirst: boolean; canReturn: boolean; onDone: () => void; onClose: () => void;
 }) {
   const [kind, setKind] = useState<PcLineKind>(initialKind);
   const [amount, setAmount] = useState("");
@@ -63,7 +63,7 @@ export function AddLineForm({ slip, confirmFirst, onDone, onClose, initialKind =
   return (
     <div className="rounded-lg bg-muted/50 p-3 space-y-3">
       <div className="flex flex-wrap gap-2">
-        {CHOICES.filter((c) => slip.kind !== "claim" || c.kind !== "return").map((c) => (
+        {CHOICES.filter((c) => c.kind !== "return" || canReturn).map((c) => (
           <Button key={c.kind} type="button" size="sm" variant={kind === c.kind ? "default" : "outline"} onClick={() => { setKind(c.kind); setFiles([]); }}>
             {c.label}
           </Button>

@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { slipLifecycle } from "@/lib/petty-cash-lifecycle";
 import { PC_SLIP_METHOD_LABELS, canEditLines, canHandleCash, isOpen, needsReceiptConfirm, type PcSlip } from "@/lib/petty-cash-slips";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { unexplained } from "@/lib/petty-cash-ledger";
 import { AddLineForm } from "./add-line-form";
 import { SlipLifecycle } from "./lifecycle";
 import { SlipLines, SlipProgress, SlipStatusChips, send, slipSubtitle, type SlipViewer } from "./shared";
@@ -83,7 +84,7 @@ export function SlipCard({
         )}
         {(isOpen(slip) || slip.lines.length > 0) && <SlipLines slip={slip} viewer={viewer} onChanged={onChanged} />}
         {editable && (adding ? (
-          <AddLineForm slip={slip} confirmFirst={confirmFirst} onDone={() => { setAdding(false); onChanged(); }} onClose={() => setAdding(false)} />
+          <AddLineForm slip={slip} canReturn={unexplained(slip) > 0} confirmFirst={confirmFirst} onDone={() => { setAdding(false); onChanged(); }} onClose={() => setAdding(false)} />
         ) : (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
