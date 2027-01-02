@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
+import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { processDispatchRun, triggerDispatchContinuation } from "@/lib/billing-dispatch";
 
 type Mode = "rent" | "usage" | "both";
+
+const contractNumbersSchema = z.array(z.string().min(1)).min(1).max(1000).optional();
 
 /**
  * POST /api/billing/dispatch-run
@@ -11,7 +14,10 @@ type Mode = "rent" | "usage" | "both";
  * Starts a background billing dispatch run. Returns immediately with { run_id }
  * — the page is NOT locked. The pump cron processes jobs in the background.
  *
- * Body: { month, year, mode }
+ * Body: { month, year, mode, contract_numbers? }
+ *
+ * contract_numbers limits the run to exactly those contracts (the missed-month
+ * card's ticked list).
  *
  * Guards against concurrent runs for the same month/mode:
  * if a run is already queued or running for this month, returns 409.
@@ -32,6 +38,12 @@ export async function POST(request: NextRequest) {
   const year: number  = body.year  ? parseInt(String(body.year))  : new Date().getFullYear();
   const modeIn = String(body.mode || "rent").toLowerCase();
   const mode: Mode = (modeIn === "rent" || modeIn === "usage" || modeIn === "both") ? modeIn : "rent";
+
+  const picked = contractNumbersSchema.safeParse(body.contract_numbers);
+  if (!picked.success) {
+    return NextResponse.json({ error: "Pick at least one contract to send." }, { status: 400 });
+  }
+  const contractNumbers = picked.data;
 
   const admin = createAdminClient();
 
@@ -70,7 +82,7 @@ export async function POST(request: NextRequest) {
   const periodFirst = mode === "usage" ? targetFirst : prepaidFirst;
   const periodLast  = mode === "usage" ? targetLast  : prepaidLast;
 
-  const { data: contracts, error: contractsErr } = await admin
+  let contractsQuery = admin
     .from("contracts")
     .select(`
       id, contract_number, billing_mode,
@@ -80,8 +92,14 @@ export async function POST(request: NextRequest) {
     // own end_date) stay billable for their own remaining days — the
     // end_date.gte gate below already excludes them once that date lapses.
     .in("status", ["active", "renewal_in_progress", "renewed"])
-    .lte("start_date", periodLast)
-    .gte("end_date", periodFirst);
+    .lte("start_date", periodLast);
+  // A picked list skips the end-date gate: a renewal_in_progress parent stays
+  // billable past its end date, and the generator applies that rule itself.
+  contractsQuery = contractNumbers
+    ? contractsQuery.in("contract_number", contractNumbers)
+    : contractsQuery.gte("end_date", periodFirst);
+
+  const { data: contracts, error: contractsErr } = await contractsQuery;
 
   if (contractsErr) {
     return NextResponse.json({ error: contractsErr.message }, { status: 500 });
