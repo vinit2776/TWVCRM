@@ -1,5 +1,6 @@
 "use client";
 
+import { paymentProofHref } from "@/lib/payment-proof-files";
 import { amountLeftToCollect, isCancelledPayment } from "@/lib/booking-payment-rules";
 import { use, useState, useEffect, useCallback, useRef } from "react";
 import { useCurrentUser } from "@/providers/current-user-provider";
@@ -1530,7 +1531,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                       {c.notes && <p><span className="text-muted-foreground">Reason:</span> {c.notes}</p>}
                       {c.proof_path && (
                         <p>
-                          <a href={`/api/documents/view?path=${encodeURIComponent(c.proof_path)}`} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                          <a href={paymentProofHref("usage", c.id)} target="_blank" rel="noopener noreferrer" className="text-primary underline">
                             View Proof Photo
                           </a>
                         </p>
