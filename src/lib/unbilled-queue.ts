@@ -21,7 +21,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { unbilledMonths, backfillableRentMonths, RENT_BACKFILL_FLOOR, type RentCoverage, type BillingMonth } from "@/lib/billing-months";
+import { unbilledMonths, backfillableRentMonths, monthsCoveredByStatement, RENT_BACKFILL_FLOOR, type RentCoverage, type BillingMonth } from "@/lib/billing-months";
 import { computeRenewalSplitRentSegments, fetchRatePhasesByContract } from "@/lib/billing";
 import { computeGstAndRounding } from "@/lib/gst-math";
 import { fetchProrataCoverageByProposal } from "@/lib/renewal-chain";
@@ -570,17 +570,81 @@ async function getNoRenewalOnFile(supabase: SupabaseClient): Promise<InternalRow
   });
 }
 
+// ─── Month header counts ─────────────────────────────────────────────────────
+
+export interface RentMonthStats { total: number; sent: number; unsent: number }
+
+export type MonthStatStatement = RentCoverage & CurrentCycleStatement;
+
+/**
+ * Total / sent / unsent rent invoices for each month that has a gap, counted in
+ * contracts. Sent = an invoice reached the customer. Unsent = gaps plus
+ * invoices raised but not sent (drafts, or waiting with accounts).
+ */
+export function rentMonthStats(
+  statements: MonthStatStatement[],
+  gaps: Array<{ contractId: string; gapMonth?: string; beforeCrmBilling?: boolean }>,
+): Record<string, RentMonthStats> {
+  const months = new Map<string, { sent: Set<string>; unsent: Set<string> }>();
+  for (const g of gaps) {
+    // Before CRM billing the CRM has no record of what was sent.
+    if (!g.gapMonth || g.beforeCrmBilling) continue;
+    const entry = months.get(g.gapMonth) ?? { sent: new Set<string>(), unsent: new Set<string>() };
+    entry.unsent.add(g.contractId);
+    months.set(g.gapMonth, entry);
+  }
+
+  for (const s of statements) {
+    if (s.status === "discarded") continue;
+    const contractId = s.billed_on_behalf_of_contract_id ?? s.contract_id;
+    if (!contractId) continue;
+    const group = classifyCurrentCycleStatement(s)?.group;
+    if (!group) continue;
+    for (const m of monthsCoveredByStatement(s)) {
+      const entry = months.get(`${m.year}-${String(m.month).padStart(2, "0")}-01`);
+      if (entry) (group === "sent" ? entry.sent : entry.unsent).add(contractId);
+    }
+  }
+
+  return Object.fromEntries([...months].map(([month, { sent, unsent }]) => {
+    const pending = [...unsent].filter((id) => !sent.has(id)).length;
+    return [month, { total: sent.size + pending, sent: sent.size, unsent: pending }];
+  }));
+}
+
+/** Every live rent-bearing statement from CRM billing onward, past the API's row cap. */
+async function getRentStatements(supabase: SupabaseClient): Promise<MonthStatStatement[]> {
+  const floor = `${RENT_BACKFILL_FLOOR.year}-${String(RENT_BACKFILL_FLOOR.month).padStart(2, "0")}-01`;
+  const pageSize = 1000;
+  const all: MonthStatStatement[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from("billing_statements")
+      .select("contract_id, billed_on_behalf_of_contract_id, statement_type, status, period_start, period_end, prepaid_month, prepaid_year, voided_at, proforma_sent_at, gst_invoice_sent_at, gst_invoice_number, handoff_state, finalized_at")
+      .in("statement_type", ["rent", "combined"])
+      .is("voided_at", null)
+      .gte("period_end", floor)
+      .order("id")
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`rent statements: ${error.message}`);
+    all.push(...((data ?? []) as MonthStatStatement[]));
+    if ((data ?? []).length < pageSize) return all;
+  }
+}
+
 // ─── Combined ────────────────────────────────────────────────────────────────
 
 export async function getUnbilledQueue(supabase: SupabaseClient): Promise<{
   rows: UnbilledRow[];
   counts: Record<UnbilledCategory, number>;
+  monthStats: Record<string, RentMonthStats>;
 }> {
-  const [currentCycle, rentGaps, renewalDrift, noRenewal] = await Promise.all([
+  const [currentCycle, rentGaps, renewalDrift, noRenewal, rentStatements] = await Promise.all([
     getCurrentCycle(supabase),
     getRentGaps(supabase),
     getRenewalDrift(supabase),
     getNoRenewalOnFile(supabase),
+    getRentStatements(supabase),
   ]);
 
   const byCategory: Record<UnbilledCategory, InternalRow[]> = {
@@ -600,5 +664,5 @@ export async function getUnbilledQueue(supabase: SupabaseClient): Promise<{
   );
   const counts = Object.fromEntries(CATEGORY_ORDER.map((cat) => [cat, byCategory[cat].length])) as Record<UnbilledCategory, number>;
 
-  return { rows, counts };
+  return { rows, counts, monthStats: rentMonthStats(rentStatements, rentGaps) };
 }

@@ -57,7 +57,7 @@ const monthAfter = (m: BillingMonth): BillingMonth =>
   m.month === 12 ? { year: m.year + 1, month: 1 } : { year: m.year, month: m.month + 1 };
 
 /** Every month a statement charged rent for. */
-function monthsCoveredByStatement(s: RentCoverage): BillingMonth[] {
+export function monthsCoveredByStatement(s: RentCoverage): BillingMonth[] {
   if (s.voided_at) return [];
   // Only rent-bearing statements count. A usage/electricity/reimbursement
   // statement for a month says nothing about whether rent was billed.
