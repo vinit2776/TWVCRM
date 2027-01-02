@@ -10,6 +10,8 @@ import { FollowUpDateTimeInput } from "@/components/shared/followup-datetime-inp
 import {
   NOT_INTERESTED_REASONS,
   NOT_INTERESTED_REASON_LABELS,
+  JUNK_REASONS,
+  JUNK_REASON_LABELS,
   NO_ANSWER_REASONS,
   LEAD_HANDLER_ROLES,
   type NotInterestedReason,
@@ -87,6 +89,7 @@ export function LeadQuickActions({
   const [followUp, setFollowUp] = useState("");
   const [followUpNote, setFollowUpNote] = useState("");
   const [reason, setReason] = useState("");
+  const [junkReason, setJunkReason] = useState("");
   const [tourAt, setTourAt] = useState("");
   const [tourHost, setTourHost] = useState("");
   const [outcome, setOutcome] = useState<Outcome | "">("");
@@ -99,6 +102,7 @@ export function LeadQuickActions({
     setNote("");
     setFollowUpNote("");
     setReason("");
+    setJunkReason("");
     setTourAt("");
     setTourHost("");
     setOutcome("");
@@ -183,6 +187,17 @@ export function LeadQuickActions({
     </div>
   );
 
+  // A junk lead also says why, so the admin's day view can show it.
+  const needsJunkReason =
+    reason === NOT_INTERESTED_REASON_LABELS.junk && (panel === "not_interested" || (panel === "spoke" && outcome === "not_continuing"));
+  const pickedJunkReason = needsJunkReason ? JUNK_REASONS.find((r) => JUNK_REASON_LABELS[r] === junkReason) : undefined;
+  const junkChips = needsJunkReason && (
+    <>
+      <div className="text-sm font-medium">Why is it junk?</div>
+      {chips(JUNK_REASONS.map((r) => JUNK_REASON_LABELS[r]), junkReason, setJunkReason)}
+    </>
+  );
+
   const actions: { key: Panel; label: string; danger?: boolean }[] = [
     { key: "spoke", label: "Spoke" },
     { key: "no_answer", label: "No answer" },
@@ -253,6 +268,7 @@ export function LeadQuickActions({
                     reason,
                     setReason,
                   )}
+                  {junkChips}
                   <div className="text-xs text-muted-foreground">
                     No next step is needed. The lead is closed, and stays in the list so it can be reopened.
                   </div>
@@ -336,13 +352,16 @@ export function LeadQuickActions({
                   reason,
                   setReason,
                 )}
+                {junkChips}
               </div>
               <Input
                 placeholder="Anything to add? (optional)"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
-              <div className="text-xs text-muted-foreground">The lead is marked Lost and stays in the list, so it can be reviewed or reopened.</div>
+              <div className="text-xs text-muted-foreground">
+                The lead is marked {needsJunkReason ? "Junk" : "Lost"} and stays in the list, so it can be reviewed or reopened.
+              </div>
             </>
           )}
 
@@ -359,7 +378,8 @@ export function LeadQuickActions({
                 (panel === "no_answer" && (!reason || !followUp || !followUpReady)) ||
                 (panel === "tour" && (!tourAt || isPast(tourAt))) ||
                 (panel === "quote" && (!followUp || !followUpReady)) ||
-                (panel === "not_interested" && !reason)
+                (panel === "not_interested" && !reason) ||
+                (needsJunkReason && !junkReason)
               }
               onClick={() => {
                 if (panel === "spoke" && outcome === "not_continuing") {
@@ -374,7 +394,7 @@ export function LeadQuickActions({
                     const res = await fetch(`/api/leads/${lead.id}/not-interested`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ reason: key }),
+                      body: JSON.stringify({ reason: key, junk_reason: pickedJunkReason }),
                     });
                     if (!res.ok) {
                       const err = await res.json().catch(() => ({}));
@@ -446,7 +466,7 @@ export function LeadQuickActions({
                     const res = await fetch(`/api/leads/${lead.id}/not-interested`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ reason: key, note: note.trim() || undefined }),
+                      body: JSON.stringify({ reason: key, junk_reason: pickedJunkReason, note: note.trim() || undefined }),
                     });
                     if (!res.ok) {
                       const err = await res.json().catch(() => ({}));

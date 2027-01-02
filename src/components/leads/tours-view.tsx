@@ -14,6 +14,8 @@ import {
   LEAD_HANDLER_ROLES,
   NOT_INTERESTED_REASONS,
   NOT_INTERESTED_REASON_LABELS,
+  JUNK_REASONS,
+  JUNK_REASON_LABELS,
   WORKSPACE_TYPE_LABELS,
   type NotInterestedReason,
 } from "@/lib/constants";
@@ -149,10 +151,12 @@ function TourPanel({
   const [when, setWhen] = useState("");
   const [nextText, setNextText] = useState(mode === "came" ? "" : "Call to rebook the tour");
   const [reason, setReason] = useState("");
+  const [junkReason, setJunkReason] = useState("");
   const [host, setHost] = useState(row.hostId ?? "");
   const [busy, setBusy] = useState(false);
 
   const closing = choice === "Not continuing" || choice === "Close the lead";
+  const needsJunkReason = closing && reason === NOT_INTERESTED_REASON_LABELS.junk;
   const isOutcome = mode === "came" || mode === "no_show" || mode === "cancelled";
   // Judged from the value itself: a quick pick sets it without the date input reporting a status.
   const dateOk = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when) && new Date(`${when}:00+05:30`).getTime() > Date.now();
@@ -163,7 +167,7 @@ function TourPanel({
       ? dateOk
       : mode === "host"
         ? true
-        : (mode !== "came" || !!note.trim()) && (closing ? !!reason : dateOk && !!nextText.trim()));
+        : (mode !== "came" || !!note.trim()) && (closing ? !!reason && (!needsJunkReason || !!junkReason) : dateOk && !!nextText.trim()));
 
   const pickChoice = (c: string) => {
     setChoice(c);
@@ -190,7 +194,10 @@ function TourPanel({
         let followError: string | null;
         if (closing) {
           const key = NOT_INTERESTED_REASONS.find((r) => NOT_INTERESTED_REASON_LABELS[r] === reason) as NotInterestedReason;
-          followError = await call(`/api/leads/${row.leadId}/not-interested`, "POST", { reason: key });
+          followError = await call(`/api/leads/${row.leadId}/not-interested`, "POST", {
+            reason: key,
+            junk_reason: needsJunkReason ? JUNK_REASONS.find((r) => JUNK_REASON_LABELS[r] === junkReason) : undefined,
+          });
         } else {
           followError = await call(`/api/leads/${row.leadId}/activities`, "POST", {
             type: "note",
@@ -244,6 +251,12 @@ function TourPanel({
         <div className="space-y-1">
           <div className="text-sm font-medium">Why?</div>
           <Chips options={NOT_INTERESTED_REASONS.map((r) => NOT_INTERESTED_REASON_LABELS[r])} selected={reason} onPick={setReason} />
+          {needsJunkReason && (
+            <>
+              <div className="text-sm font-medium">Why is it junk?</div>
+              <Chips options={JUNK_REASONS.map((r) => JUNK_REASON_LABELS[r])} selected={junkReason} onPick={setJunkReason} />
+            </>
+          )}
           <div className="text-xs text-muted-foreground">No date needed. The lead is closed, and stays in the list so it can be reopened.</div>
         </div>
       )}

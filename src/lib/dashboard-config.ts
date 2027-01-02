@@ -22,6 +22,7 @@ export type WidgetId =
   | "cash_aging"
   | "revenue_pulse"
   | "sales"
+  | "sales_day"
   | "procurement_po"
   | "facility"
   | "meter_telemetry"
@@ -73,6 +74,7 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
   revenue_pulse:          { id: "revenue_pulse",          title: "Revenue Pulse" },
   sales:                  { id: "sales",                  title: "Sales" },
   procurement_po:         { id: "procurement_po",         title: "Procurement POs" },
+  sales_day:              { id: "sales_day",              title: "Leads by day" },
   facility:               { id: "facility",               title: "Facilities" },
   meter_telemetry:        { id: "meter_telemetry",        title: "Live Meter Telemetry" },
   occupancy:              { id: "occupancy",              title: "Occupancy" },
@@ -102,8 +104,9 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
 // insert its WidgetId into the role's array.
 
 export const DASHBOARD_ROLE_WIDGETS: Record<UserRole, WidgetId[]> = {
-  // Admin sees only these four management widgets. Every other role keeps its own set.
+  // Admin sees only these management widgets. Every other role keeps its own set.
   admin: [
+    "sales_day",
     "sales",
     "procurement_po",
     "facility",
